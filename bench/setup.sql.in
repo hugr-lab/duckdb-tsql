@@ -1,0 +1,49 @@
+-- Capture databases (capdb: the remote side, localdb: local tables) and the DUCK linked server through the
+-- logging proxy. Rendered by setup.sh: {{SA_PASSWORD}} and {{BENCH}} come from bench/.env.
+SET NOCOUNT ON;
+IF DB_ID('capdb') IS NULL CREATE DATABASE capdb;
+IF DB_ID('localdb') IS NULL CREATE DATABASE localdb;
+GO
+USE capdb;
+IF OBJECT_ID('dbo.t2') IS NOT NULL DROP TABLE dbo.t2;
+IF OBJECT_ID('dbo.v1') IS NOT NULL DROP VIEW dbo.v1;
+IF OBJECT_ID('dbo.t1') IS NOT NULL DROP TABLE dbo.t1;
+CREATE TABLE dbo.t1 (
+    id int NOT NULL PRIMARY KEY,
+    name nvarchar(50) COLLATE SQL_Latin1_General_CP1_CI_AS NULL,
+    code varchar(10) COLLATE Latin1_General_100_BIN2 NULL,
+    amount decimal(18,4) NULL,
+    created datetime2(3) NULL,
+    flag bit NULL,
+    uid uniqueidentifier NULL,
+    data varbinary(16) NULL,
+    f float NULL,
+    d date NULL,
+    big bigint NULL,
+    note nvarchar(max) NULL
+);
+CREATE INDEX ix_t1_name ON dbo.t1(name);
+INSERT INTO dbo.t1
+SELECT n, CONCAT(N'row ', n), CONCAT('C', n), n * 1.5, DATEADD(day, n, '2026-01-01'), n % 2, NEWID(),
+       CAST(n AS varbinary(16)), n / 3.0, DATEADD(day, n, '2026-01-01'), CAST(n AS bigint) * 1000000000, REPLICATE(N'x', n)
+FROM (SELECT TOP 20 ROW_NUMBER() OVER (ORDER BY (SELECT 1)) AS n FROM sys.objects) s;
+CREATE TABLE dbo.t2 (id int NOT NULL PRIMARY KEY, t1_id int NOT NULL REFERENCES dbo.t1(id), qty int NOT NULL);
+INSERT INTO dbo.t2 SELECT id, id, id * 10 FROM dbo.t1 WHERE id <= 10;
+GO
+CREATE VIEW dbo.v1 AS SELECT id, name FROM dbo.t1;
+GO
+USE localdb;
+IF OBJECT_ID('dbo.l1') IS NOT NULL DROP TABLE dbo.l1;
+CREATE TABLE dbo.l1 (id int NOT NULL PRIMARY KEY, label nvarchar(20) NOT NULL);
+INSERT INTO dbo.l1 VALUES (1, N'one'), (2, N'two'), (3, N'three');
+GO
+USE master;
+IF EXISTS (SELECT 1 FROM sys.servers WHERE name = N'DUCK') EXEC sp_dropserver N'DUCK', 'droplogins';
+EXEC sp_addlinkedserver @server = N'DUCK', @srvproduct = N'', @provider = N'MSOLEDBSQL',
+     @datasrc = N'{{BENCH}}-proxy,14330', @provstr = N'Encrypt=Optional;TrustServerCertificate=Yes';
+EXEC sp_addlinkedsrvlogin @rmtsrvname = N'DUCK', @useself = N'FALSE', @locallogin = NULL,
+     @rmtuser = N'sa', @rmtpassword = N'{{SA_PASSWORD}}';
+EXEC sp_serveroption N'DUCK', 'rpc out', 'true';
+EXEC sp_serveroption N'DUCK', 'rpc', 'true';
+SELECT name, product, provider, data_source, provider_string, is_collation_compatible, uses_remote_collation,
+       lazy_schema_validation, is_rpc_out_enabled FROM sys.servers WHERE name = N'DUCK';

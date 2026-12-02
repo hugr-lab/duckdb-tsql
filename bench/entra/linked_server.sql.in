@@ -1,0 +1,22 @@
+-- DUCK_ENTRA: MSOLEDBSQL with Authentication=ActiveDirectoryServicePrincipal to the FEDAUTH proxy, used by an Agent job
+-- whose owner is hugr_automation (not sysadmin). Rendered by entra/run.sh from .env and .env.entra.
+--  * User ID in the provider string: without it a login that is not sysadmin gets error 7416 with any provider string.
+--  * The default self-mapping is dropped: with Entra in the provider string it would send a login's own SQL name and
+--    password to Entra as client id and secret.
+SET NOCOUNT ON;
+IF SUSER_ID(N'hugr_automation') IS NULL CREATE LOGIN hugr_automation WITH PASSWORD = N'{{AUTO_PASSWORD}}', CHECK_POLICY = OFF;
+IF EXISTS (SELECT 1 FROM sys.servers WHERE name = N'DUCK_ENTRA') EXEC sp_dropserver N'DUCK_ENTRA', 'droplogins';
+EXEC sp_addlinkedserver @server = N'DUCK_ENTRA', @srvproduct = N'', @provider = N'MSOLEDBSQL',
+     @datasrc = N'{{BENCH}}-proxy-fed,14333',
+     @provstr = N'Authentication=ActiveDirectoryServicePrincipal;Encrypt=Mandatory;TrustServerCertificate=Yes;User ID={{AGENT_APP}}';
+EXEC sp_droplinkedsrvlogin @rmtsrvname = N'DUCK_ENTRA', @locallogin = NULL;
+EXEC sp_addlinkedsrvlogin @rmtsrvname = N'DUCK_ENTRA', @useself = N'FALSE', @locallogin = N'hugr_automation',
+     @rmtuser = N'{{AGENT_APP}}', @rmtpassword = N'{{AGENT_SECRET}}';
+EXEC sp_serveroption N'DUCK_ENTRA', 'rpc out', 'true';
+GO
+USE msdb;
+IF EXISTS (SELECT 1 FROM msdb.dbo.sysjobs WHERE name = N'hugr_probe') EXEC sp_delete_job @job_name = N'hugr_probe';
+EXEC sp_add_job @job_name = N'hugr_probe', @owner_login_name = N'hugr_automation';
+EXEC sp_add_jobstep @job_name = N'hugr_probe', @step_name = N'fourpart', @subsystem = N'TSQL', @database_name = N'master',
+     @command = N'SELECT SUSER_SNAME() AS local_login, (SELECT COUNT(*) FROM DUCK_ENTRA.capdb.dbo.t1 WHERE id <= 4) AS n, (SELECT who FROM OPENQUERY(DUCK_ENTRA, ''SELECT SUSER_SNAME() AS who'')) AS remote_login';
+EXEC sp_add_jobserver @job_name = N'hugr_probe';

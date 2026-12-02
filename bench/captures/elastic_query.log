@@ -1,0 +1,348 @@
+tds proxy :1433 -> 127.0.0.1:14331, logs in /cap/logs
+[09:34:01.237] [] #1 -- CONNECT: ('10.92.0.10', 49442)
+[09:34:01.243] [] #1 -- UPSTREAM_ERROR: [Errno 111] Connect call failed ('127.0.0.1', 14331)
+[09:34:02.279] [] #2 -- CONNECT: ('10.92.0.11', 54790)
+[09:34:02.279] [] #2 -- UPSTREAM_ERROR: [Errno 111] Connect call failed ('127.0.0.1', 14331)
+[09:34:16.232] [] #3 -- CONNECT: ('10.92.0.10', 49524)
+[09:34:17.286] [] #4 -- CONNECT: ('10.92.0.11', 54910)
+[09:34:31.231] [] #3 -- TLS_ERROR: 0 bytes read on a total of 8 expected bytes
+[09:34:31.236] [] #5 -- CONNECT: ('10.92.0.10', 49605)
+[09:34:32.286] [] #4 -- TLS_ERROR: 0 bytes read on a total of 8 expected bytes
+[09:34:32.289] [] #6 -- CONNECT: ('10.92.0.11', 55024)
+[09:34:46.236] [] #5 -- TLS_ERROR: 0 bytes read on a total of 8 expected bytes
+[09:34:46.239] [] #7 -- CONNECT: ('10.92.0.10', 49687)
+[09:34:47.294] [] #6 -- TLS_ERROR: 0 bytes read on a total of 8 expected bytes
+[09:34:47.295] [] #8 -- CONNECT: ('10.92.0.11', 55125)
+[09:35:01.244] [] #7 -- TLS_ERROR: 0 bytes read on a total of 8 expected bytes
+[09:35:01.248] [] #9 -- CONNECT: ('10.92.0.10', 49765)
+[09:35:02.297] [] #8 -- TLS_ERROR: 0 bytes read on a total of 8 expected bytes
+[09:35:02.302] [] #10 -- CONNECT: ('10.92.0.11', 55235)
+[09:35:16.260] [] #9 -- TLS_ERROR: 0 bytes read on a total of 8 expected bytes
+[09:35:16.264] [] #11 -- CONNECT: ('10.92.0.10', 49841)
+[09:35:17.302] [] #10 -- TLS_ERROR: 0 bytes read on a total of 8 expected bytes
+[09:35:17.308] [] #12 -- CONNECT: ('10.92.0.11', 55344)
+[09:35:31.271] [] #11 -- TLS_ERROR: 0 bytes read on a total of 8 expected bytes
+[09:35:31.274] [] #13 -- CONNECT: ('10.92.0.10', 49910)
+[09:35:32.305] [] #12 -- TLS_ERROR: 0 bytes read on a total of 8 expected bytes
+[09:35:32.310] [] #14 -- CONNECT: ('10.92.0.11', 55452)
+[09:35:46.281] [] #13 -- TLS_ERROR: 0 bytes read on a total of 8 expected bytes
+[09:35:46.286] [] #15 -- CONNECT: ('10.92.0.10', 49984)
+[09:35:47.319] [] #14 -- TLS_ERROR: 0 bytes read on a total of 8 expected bytes
+[09:35:47.322] [] #16 -- CONNECT: ('10.92.0.11', 55565)
+[09:36:01.287] [] #15 -- TLS_ERROR: 0 bytes read on a total of 8 expected bytes
+[09:36:01.290] [] #17 -- CONNECT: ('10.92.0.10', 50057)
+[09:36:02.335] [] #16 -- TLS_ERROR: 0 bytes read on a total of 8 expected bytes
+[09:36:02.338] [] #18 -- CONNECT: ('10.92.0.11', 55676)
+[09:36:16.289] [] #17 -- TLS_ERROR: 0 bytes read on a total of 8 expected bytes
+[09:36:16.294] [] #19 -- CONNECT: ('10.92.0.10', 50135)
+[09:36:16.625] [] #20 -- CONNECT: ('10.92.0.11', 55790)
+[09:36:16.627] [] #20 C>S PRELOGIN: client ENCRYPTION=01
+[09:36:16.632] [] #20 S>C PRELOGIN_RESPONSE: to client ENCRYPTION=01
+[09:36:16.752] [] #20 -- TLS: TLSv1.2 ECDHE-ECDSA-AES256-GCM-SHA384
+[09:36:16.775] [] #20 C>S LOGIN7: {"tds_version": "0x74000004", "packet_size": 4096, "client_prog_ver": "0x07000000", "option_flags": [224, 3, 0, 16], "lcid": 1033, "HostName": "dbcc51ad460d", "UserName": "sa", "Password": "<24 chars>", "AppName": "SQLCMD", "ServerName": "tdscap-eq-bd0db2.germanywestcentral.azurecontainer.io,1433", "features": [{"id": "0x10", "len": 124, "data": "31007c004d0053002d004f004400420043007c00310038002e0036002e0032002e0031007c007800"}, {"id": "0x01", "len": 0, "data": ""}, {"id": "0x09", "len": 1, "data": "01"}, {"id": "0x0A", "len": 1, "data": "01"}, {"id": "0x0B", "len": 0, "data": ""}], "CltIntName": "ODBC", "Language": "", "Database": ""}
+[09:36:16.857] [] #20 S>C RESPONSE: {"tok": "ENVCHANGE", "type": 1, "data": ["master", "master"]}
+        {"tok": "INFO", "number": 5701, "class": 0, "msg": "Changed database context to 'master'.", "proc": "", "line": 1}
+        {"tok": "ENVCHANGE", "type": 7, "data": "050904d0003400"}
+        {"tok": "ENVCHANGE", "type": 2, "data": ["us_english", ""]}
+        {"tok": "INFO", "number": 5703, "class": 0, "msg": "Changed language setting to us_english.", "proc": "", "line": 1}
+        {"tok": "LOGINACK", "tds": "74000004", "prog": "Microsoft SQL Server\u0000\u0000"}
+        {"tok": "ENVCHANGE", "type": 4, "data": ["4096", "4096"]}
+        {"tok": "FEATUREEXTACK", "features": [["0x01", "000900608114ffe7ffff00020207010401000504"], ["0x09", "0101"], ["0x0A", "01"], ["0x0B", "00"]]}
+        {"tok": "DONE", "status": "0x0000", "cmd": 0, "rows": 0}
+[09:36:16.881] [] #20 C>S SQL_BATCH: SET QUOTED_IDENTIFIER OFF
+[09:36:16.885] [] #20 S>C RESPONSE: {"tok": "SESSIONSTATE"}
+        {"tok": "DONE", "status": "0x0000", "cmd": 253, "rows": 0}
+[09:36:16.902] [] #20 C>S SQL_BATCH: SET TEXTSIZE 4096
+[09:36:16.903] [] #20 S>C RESPONSE: {"tok": "SESSIONSTATE"}
+        {"tok": "DONE", "status": "0x0000", "cmd": 190, "rows": 0}
+[09:36:16.921] [] #20 C>S SQL_BATCH: SET NOCOUNT ON; SELECT CAST(SERVERPROPERTY('ProductVersion') AS varchar(20))
+[09:36:16.924] [] #20 S>C RESPONSE: {"tok": "DONE", "status": "0x0001", "cmd": 185, "rows": 0}
+        COLMETADATA  varchar(20)
+          ROW ["17.0.5035.5"]
+        {"tok": "SESSIONSTATE"}
+        {"tok": "DONE", "status": "0x0000", "cmd": 193, "rows": 1}
+[09:36:16.945] [] #20 -- CLOSE: 
+[09:36:17.070] [] #21 -- CONNECT: ('10.92.0.10', 50139)
+[09:36:17.071] [] #21 C>S PRELOGIN: client ENCRYPTION=01
+[09:36:17.077] [] #21 S>C PRELOGIN_RESPONSE: to client ENCRYPTION=01
+[09:36:17.175] [] #21 -- TLS: TLSv1.2 ECDHE-ECDSA-AES256-GCM-SHA384
+[09:36:17.193] [] #21 C>S LOGIN7: {"tds_version": "0x74000004", "packet_size": 4096, "client_prog_ver": "0x07000000", "option_flags": [224, 3, 0, 16], "lcid": 1033, "HostName": "dbcc51ad460d", "UserName": "sa", "Password": "<24 chars>", "AppName": "SQLCMD", "ServerName": "tdscap-eq-bd0db2.germanywestcentral.azurecontainer.io,1433", "features": [{"id": "0x10", "len": 124, "data": "31007c004d0053002d004f004400420043007c00310038002e0036002e0032002e0031007c007800"}, {"id": "0x01", "len": 0, "data": ""}, {"id": "0x09", "len": 1, "data": "01"}, {"id": "0x0A", "len": 1, "data": "01"}, {"id": "0x0B", "len": 0, "data": ""}], "CltIntName": "ODBC", "Language": "", "Database": ""}
+[09:36:17.270] [] #21 S>C RESPONSE: {"tok": "ENVCHANGE", "type": 1, "data": ["master", "master"]}
+        {"tok": "INFO", "number": 5701, "class": 0, "msg": "Changed database context to 'master'.", "proc": "", "line": 1}
+        {"tok": "ENVCHANGE", "type": 7, "data": "050904d0003400"}
+        {"tok": "ENVCHANGE", "type": 2, "data": ["us_english", ""]}
+        {"tok": "INFO", "number": 5703, "class": 0, "msg": "Changed language setting to us_english.", "proc": "", "line": 1}
+        {"tok": "LOGINACK", "tds": "74000004", "prog": "Microsoft SQL Server\u0000\u0000"}
+        {"tok": "ENVCHANGE", "type": 4, "data": ["4096", "4096"]}
+        {"tok": "FEATUREEXTACK", "features": [["0x01", "000900608114ffe7ffff00020207010401000504"], ["0x09", "0101"], ["0x0A", "01"], ["0x0B", "00"]]}
+        {"tok": "DONE", "status": "0x0000", "cmd": 0, "rows": 0}
+[09:36:17.293] [] #21 C>S SQL_BATCH: SET QUOTED_IDENTIFIER OFF
+[09:36:17.293] [] #21 S>C RESPONSE: {"tok": "SESSIONSTATE"}
+        {"tok": "DONE", "status": "0x0000", "cmd": 253, "rows": 0}
+[09:36:17.311] [] #21 C>S SQL_BATCH: SET TEXTSIZE 4096
+[09:36:17.312] [] #21 S>C RESPONSE: {"tok": "SESSIONSTATE"}
+        {"tok": "DONE", "status": "0x0000", "cmd": 190, "rows": 0}
+[09:36:17.331] [] #21 C>S SQL_BATCH: SET NOCOUNT ON;
+        IF DB_ID('capdb') IS NULL CREATE DATABASE capdb;
+        
+[09:36:17.352] [] #18 -- TLS_ERROR: 0 bytes read on a total of 8 expected bytes
+[09:36:17.354] [] #22 -- CONNECT: ('10.92.0.11', 55793)
+[09:36:17.920] [] #21 S>C RESPONSE: {"tok": "DONE", "status": "0x0001", "cmd": 185, "rows": 0}
+        {"tok": "DONE", "status": "0x0001", "cmd": 192, "rows": 0}
+        {"tok": "SESSIONSTATE"}
+        {"tok": "DONE", "status": "0x0000", "cmd": 203, "rows": 0}
+[09:36:17.940] [] #21 C>S SQL_BATCH: USE capdb;
+        IF OBJECT_ID('dbo.t2') IS NOT NULL DROP TABLE dbo.t2;
+        IF OBJECT_ID('dbo.v1') IS NOT NULL DROP VIEW dbo.v1;
+        IF OBJECT_ID('dbo.t1') IS NOT NULL DROP TABLE dbo.t1;
+        CREATE TABLE dbo.t1 (
+            id int NOT NULL PRIMARY KEY,
+            name nvarchar(50) COLLATE SQL_Latin1_General_CP1_CI_AS NULL,
+            code varchar(10) COLLATE Latin1_General_100_BIN2 NULL,
+            amount decimal(18,4) NULL,
+            created datetime2(3) NULL,
+            flag bit NULL,
+            uid uniqueidentifier NULL,
+            data varbinary(16) NULL,
+            f float NULL,
+            d date NULL,
+            big bigint NULL,
+            note nvarchar(max) NULL
+        );
+        CREATE INDEX ix_t1_name ON dbo.t1(name);
+        INSERT INTO dbo.t1
+        SELECT n, CONCAT(N'row ', n), CONCAT('C', n), n * 1.5, DATEADD(day, n, '2026-01-01'), n % 2, NEWID(),
+               CAST(n AS varbinary(16)), n / 3.0, DATEADD(day, n, '2026-01-01'), CAST(n AS bigint) * 1000000000, REPLICATE(N'x', n)
+        FROM (SELECT TOP 20 ROW_NUMBER() OVER (ORDER BY (SELECT 1)) AS n FROM sys.objects) s;
+        CREATE TABLE dbo.t2 (id int NOT NULL PRIMARY KEY, t1_id int NOT NULL REFERENCES dbo.t1(id), qty int NOT NULL);
+        INSERT INTO dbo.t2 SELECT id, id, id * 10 FROM dbo.t1 WHERE id <= 10;
+        
+[09:36:18.101] [] #21 S>C RESPONSE: {"tok": "ENVCHANGE", "type": 1, "data": ["capdb", "master"]}
+        {"tok": "INFO", "number": 5701, "class": 0, "msg": "Changed database context to 'capdb'.", "proc": "", "line": 1}
+        {"tok": "ENVCHANGE", "type": 7, "data": "050904d0003400"}
+        {"tok": "DONE", "status": "0x0001", "cmd": 226, "rows": 0}
+        {"tok": "DONE", "status": "0x0001", "cmd": 192, "rows": 0}
+        {"tok": "DONE", "status": "0x0001", "cmd": 192, "rows": 0}
+        {"tok": "DONE", "status": "0x0001", "cmd": 192, "rows": 0}
+        {"tok": "DONE", "status": "0x0001", "cmd": 198, "rows": 0}
+        {"tok": "DONE", "status": "0x0001", "cmd": 200, "rows": 0}
+        {"tok": "DONE", "status": "0x0001", "cmd": 195, "rows": 20}
+        {"tok": "DONE", "status": "0x0001", "cmd": 198, "rows": 0}
+        {"tok": "DONE", "status": "0x0000", "cmd": 195, "rows": 10}
+[09:36:18.124] [] #21 C>S SQL_BATCH: CREATE VIEW dbo.v1 AS SELECT id, name FROM dbo.t1;
+        
+[09:36:18.133] [] #21 S>C RESPONSE: {"tok": "DONE", "status": "0x0000", "cmd": 207, "rows": 0}
+[09:36:18.152] [] #21 C>S SQL_BATCH: USE master;
+        IF SUSER_ID('eq_user') IS NULL CREATE LOGIN eq_user WITH PASSWORD = '<redacted>', CHECK_POLICY = OFF;
+        
+[09:36:18.237] [] #21 S>C RESPONSE: {"tok": "ENVCHANGE", "type": 1, "data": ["master", "capdb"]}
+        {"tok": "INFO", "number": 5701, "class": 0, "msg": "Changed database context to 'master'.", "proc": "", "line": 1}
+        {"tok": "ENVCHANGE", "type": 7, "data": "050904d0003400"}
+        {"tok": "DONE", "status": "0x0001", "cmd": 226, "rows": 0}
+        {"tok": "DONE", "status": "0x0000", "cmd": 192, "rows": 0}
+[09:36:18.270] [] #21 C>S SQL_BATCH: USE capdb;
+        IF USER_ID('eq_user') IS NULL CREATE USER eq_user FOR LOGIN eq_user;
+        ALTER ROLE db_datareader ADD MEMBER eq_user;
+        GRANT VIEW DEFINITION TO eq_user;
+        
+[09:36:18.295] [] #21 S>C RESPONSE: {"tok": "ENVCHANGE", "type": 1, "data": ["capdb", "master"]}
+        {"tok": "INFO", "number": 5701, "class": 0, "msg": "Changed database context to 'capdb'.", "proc": "", "line": 1}
+        {"tok": "ENVCHANGE", "type": 7, "data": "050904d0003400"}
+        {"tok": "DONE", "status": "0x0001", "cmd": 226, "rows": 0}
+        {"tok": "DONE", "status": "0x0000", "cmd": 192, "rows": 0}
+[09:36:18.312] [] #21 C>S SQL_BATCH: SELECT COUNT(*) AS t1_rows FROM capdb.dbo.t1;
+        
+[09:36:18.314] [] #21 S>C RESPONSE: COLMETADATA t1_rows intN[4]
+          ROW [20]
+        {"tok": "DONE", "status": "0x0000", "cmd": 193, "rows": 1}
+[09:36:18.343] [] #21 -- CLOSE: 
+[09:36:18.878] [] #23 -- CONNECT: ('10.92.0.10', 50147)
+[09:36:18.878] [] #23 C>S PRELOGIN: client ENCRYPTION=01
+[09:36:18.880] [] #23 S>C PRELOGIN_RESPONSE: to client ENCRYPTION=01
+[09:36:18.936] [] #23 -- TLS: TLSv1.2 ECDHE-ECDSA-AES256-GCM-SHA384
+[09:36:18.939] [] #23 C>S LOGIN7: {"tds_version": "0x74000004", "packet_size": 0, "client_prog_ver": "0x07000000", "option_flags": [224, 3, 0, 16], "lcid": 1033, "HostName": "DB00000Q", "UserName": "eq_user", "Password": "<24 chars>", "AppName": "Microsoft SQL Server", "ServerName": "tdscap-eq-bd0db2.germanywestcentral.azurecontainer.io", "features": [{"id": "0x0B", "len": 0, "data": ""}, {"id": "0x09", "len": 1, "data": "01"}, {"id": "0x0A", "len": 1, "data": "01"}, {"id": "0x01", "len": 0, "data": ""}], "CltIntName": "ODBC", "Language": "", "Database": "capdb"}
+[09:36:19.026] [] #23 S>C RESPONSE: {"tok": "ENVCHANGE", "type": 1, "data": ["capdb", "master"]}
+        {"tok": "INFO", "number": 5701, "class": 0, "msg": "Changed database context to 'capdb'.", "proc": "", "line": 1}
+        {"tok": "ENVCHANGE", "type": 7, "data": "050904d0003400"}
+        {"tok": "ENVCHANGE", "type": 2, "data": ["us_english", ""]}
+        {"tok": "INFO", "number": 5703, "class": 0, "msg": "Changed language setting to us_english.", "proc": "", "line": 1}
+        {"tok": "LOGINACK", "tds": "74000004", "prog": "Microsoft SQL Server\u0000\u0000"}
+        {"tok": "ENVCHANGE", "type": 4, "data": ["4096", "4096"]}
+        {"tok": "FEATUREEXTACK", "features": [["0x0B", "00"], ["0x09", "0101"], ["0x0A", "01"], ["0x01", "000900608114ffe7ffff00020207010401000504"]]}
+        {"tok": "DONE", "status": "0x0000", "cmd": 0, "rows": 0}
+[09:36:19.030] [] #23 C>S SQL_BATCH: SET NUMERIC_ROUNDABORT OFF;SET DATEFIRST 7;SET DATEFORMAT mdy;SET LANGUAGE N'us_english';SET ANSI_NULLS ON; SET ANSI_WARNINGS ON; SET ANSI_PADDING ON; SET ARITHABORT ON; SET CONCAT_NULL_YIELDS_NULL ON;  SELECT [Tbl1002].[id] [Col1004],[Tbl1002].[name] [Col1005] FROM [dbo].[t1] [Tbl1002]
+[09:36:19.081] [] #23 S>C RESPONSE: {"tok": "DONE", "status": "0x0001", "cmd": 186, "rows": 0}
+        {"tok": "DONE", "status": "0x0001", "cmd": 249, "rows": 0}
+        {"tok": "DONE", "status": "0x0001", "cmd": 249, "rows": 0}
+        {"tok": "ENVCHANGE", "type": 2, "data": ["us_english", "us_english"]}
+        {"tok": "INFO", "number": 5703, "class": 0, "msg": "Changed language setting to us_english.", "proc": "", "line": 1}
+        {"tok": "DONE", "status": "0x0001", "cmd": 249, "rows": 0}
+        {"tok": "DONE", "status": "0x0001", "cmd": 185, "rows": 0}
+        {"tok": "DONE", "status": "0x0001", "cmd": 185, "rows": 0}
+        {"tok": "DONE", "status": "0x0001", "cmd": 185, "rows": 0}
+        {"tok": "DONE", "status": "0x0001", "cmd": 185, "rows": 0}
+        {"tok": "DONE", "status": "0x0001", "cmd": 185, "rows": 0}
+        COLMETADATA Col1004 int NOT NULL | Col1005 nvarchar(100)
+          ROW [1, "row 1"]
+          ROW [10, "row 10"]
+          ROW [11, "row 11"]
+          ROW [12, "row 12"]
+          ROW [13, "row 13"]
+          ROW [14, "row 14"]
+          ROW [15, "row 15"]
+          ROW [16, "row 16"]
+          ROW [17, "row 17"]
+          ROW [18, "row 18"]
+          ROW [19, "row 19"]
+          ROW [2, "row 2"]
+          ROW [20, "row 20"]
+          ROW [3, "row 3"]
+          ROW [4, "row 4"]
+          ROW [5, "row 5"]
+          ROW [6, "row 6"]
+          ROW [7, "row 7"]
+          ROW [8, "row 8"]
+          ROW [9, "row 9"]
+        {"tok": "SESSIONSTATE"}
+        {"tok": "DONE", "status": "0x0010", "cmd": 193, "rows": 20}
+[09:36:19.087] [] #23 C>S SQL_BATCH: SET NUMERIC_ROUNDABORT OFF;SET DATEFIRST 7;SET DATEFORMAT mdy;SET LANGUAGE N'us_english';SET ANSI_NULLS ON; SET ANSI_WARNINGS ON; SET ANSI_PADDING ON; SET ARITHABORT ON; SET CONCAT_NULL_YIELDS_NULL ON;  SELECT COUNT(*) [Expr1003] FROM [dbo].[t1] [Tbl1002] WHERE [Tbl1002].[id]<=convert(int, (7))
+[09:36:19.091] [] #23 S>C RESPONSE: {"tok": "ENVCHANGE", "type": 18, "data": "0000"}
+        {"tok": "DONE", "status": "0x0001", "cmd": 186, "rows": 0}
+        {"tok": "DONE", "status": "0x0001", "cmd": 249, "rows": 0}
+        {"tok": "DONE", "status": "0x0001", "cmd": 249, "rows": 0}
+        {"tok": "ENVCHANGE", "type": 2, "data": ["us_english", "us_english"]}
+        {"tok": "INFO", "number": 5703, "class": 0, "msg": "Changed language setting to us_english.", "proc": "", "line": 1}
+        {"tok": "DONE", "status": "0x0001", "cmd": 249, "rows": 0}
+        {"tok": "DONE", "status": "0x0001", "cmd": 185, "rows": 0}
+        {"tok": "DONE", "status": "0x0001", "cmd": 185, "rows": 0}
+        {"tok": "DONE", "status": "0x0001", "cmd": 185, "rows": 0}
+        {"tok": "DONE", "status": "0x0001", "cmd": 185, "rows": 0}
+        {"tok": "DONE", "status": "0x0001", "cmd": 185, "rows": 0}
+        COLMETADATA Expr1003 intN[4]
+          ROW [7]
+        {"tok": "SESSIONSTATE"}
+        {"tok": "DONE", "status": "0x0010", "cmd": 193, "rows": 1}
+[09:36:19.094] [] #23 C>S SQL_BATCH: SET NUMERIC_ROUNDABORT OFF;SET DATEFIRST 7;SET DATEFORMAT mdy;SET LANGUAGE N'us_english';SET ANSI_NULLS ON; SET ANSI_WARNINGS ON; SET ANSI_PADDING ON; SET ARITHABORT ON; SET CONCAT_NULL_YIELDS_NULL ON;  SELECT [Tbl1002].[id] [Col1007] FROM [dbo].[t1] [Tbl1002] WHERE [Tbl1002].[name] like N'row 1%' COLLATE SQL_Latin1_General_CP1_CI_AS
+[09:36:19.107] [] #23 S>C RESPONSE: {"tok": "ENVCHANGE", "type": 18, "data": "0000"}
+        {"tok": "DONE", "status": "0x0001", "cmd": 186, "rows": 0}
+        {"tok": "DONE", "status": "0x0001", "cmd": 249, "rows": 0}
+        {"tok": "DONE", "status": "0x0001", "cmd": 249, "rows": 0}
+        {"tok": "ENVCHANGE", "type": 2, "data": ["us_english", "us_english"]}
+        {"tok": "INFO", "number": 5703, "class": 0, "msg": "Changed language setting to us_english.", "proc": "", "line": 1}
+        {"tok": "DONE", "status": "0x0001", "cmd": 249, "rows": 0}
+        {"tok": "DONE", "status": "0x0001", "cmd": 185, "rows": 0}
+        {"tok": "DONE", "status": "0x0001", "cmd": 185, "rows": 0}
+        {"tok": "DONE", "status": "0x0001", "cmd": 185, "rows": 0}
+        {"tok": "DONE", "status": "0x0001", "cmd": 185, "rows": 0}
+        {"tok": "DONE", "status": "0x0001", "cmd": 185, "rows": 0}
+        COLMETADATA Col1007 int NOT NULL
+          ROW [1]
+          ROW [10]
+          ROW [11]
+          ROW [12]
+          ROW [13]
+          ROW [14]
+          ROW [15]
+          ROW [16]
+          ROW [17]
+          ROW [18]
+          ROW [19]
+        {"tok": "SESSIONSTATE"}
+        {"tok": "DONE", "status": "0x0010", "cmd": 193, "rows": 11}
+[09:36:19.110] [] #23 C>S RPC: sp_executesql(? nvarchar(max)="SET NUMERIC_ROUNDABORT OFF;SET DATEFIRST 7;SET DATEFORMAT mdy;SET LANGUAGE N'us_english';SET ANSI_NULLS ON; SET ANSI_WARNINGS ON; SET ANSI_PADDING ON; SET ARITHABORT ON; SET CONCAT_NULL_YIELDS_NULL ON;  SELECT [Tbl1002].[id] [Col1007],[Tbl1002].[amount] [Col1008] FROM [dbo].[t1] [Tbl1002] WHERE [Tbl1002].[id]=@P1", ? nvarchar(max)='@P1 int', ? intN[4]=3)
+[09:36:19.115] [] #23 S>C RESPONSE: {"tok": "ENVCHANGE", "type": 18, "data": "0000"}
+        {"tok": "DONEINPROC", "status": "0x0001", "cmd": 186, "rows": 0}
+        {"tok": "DONEINPROC", "status": "0x0001", "cmd": 249, "rows": 0}
+        {"tok": "DONEINPROC", "status": "0x0001", "cmd": 249, "rows": 0}
+        {"tok": "DONEINPROC", "status": "0x0001", "cmd": 249, "rows": 0}
+        {"tok": "DONEINPROC", "status": "0x0001", "cmd": 185, "rows": 0}
+        {"tok": "DONEINPROC", "status": "0x0001", "cmd": 185, "rows": 0}
+        {"tok": "DONEINPROC", "status": "0x0001", "cmd": 185, "rows": 0}
+        {"tok": "DONEINPROC", "status": "0x0001", "cmd": 185, "rows": 0}
+        {"tok": "DONEINPROC", "status": "0x0001", "cmd": 185, "rows": 0}
+        COLMETADATA Col1007 int NOT NULL | Col1008 decimal(18,4)
+          ROW [3, "4.5000"]
+        {"tok": "DONEINPROC", "status": "0x0011", "cmd": 193, "rows": 1}
+        {"tok": "RETURNSTATUS", "value": 0}
+        {"tok": "DONEPROC", "status": "0x0000", "cmd": 224, "rows": 0}
+[09:36:19.119] [] #23 C>S SQL_BATCH: SET NUMERIC_ROUNDABORT OFF;SET DATEFIRST 7;SET DATEFORMAT mdy;SET LANGUAGE N'us_english';SET ANSI_NULLS ON; SET ANSI_WARNINGS ON; SET ANSI_PADDING ON; SET ARITHABORT ON; SET CONCAT_NULL_YIELDS_NULL ON;  SELECT [Tbl1002].[amount] [Col1009],[Tbl1002].[flag] [Col1010] FROM [dbo].[t1] [Tbl1002]
+[09:36:19.122] [] #23 S>C RESPONSE: {"tok": "ENVCHANGE", "type": 18, "data": "0000"}
+        {"tok": "DONE", "status": "0x0001", "cmd": 186, "rows": 0}
+        {"tok": "DONE", "status": "0x0001", "cmd": 249, "rows": 0}
+        {"tok": "DONE", "status": "0x0001", "cmd": 249, "rows": 0}
+        {"tok": "ENVCHANGE", "type": 2, "data": ["us_english", "us_english"]}
+        {"tok": "INFO", "number": 5703, "class": 0, "msg": "Changed language setting to us_english.", "proc": "", "line": 1}
+        {"tok": "DONE", "status": "0x0001", "cmd": 249, "rows": 0}
+        {"tok": "DONE", "status": "0x0001", "cmd": 185, "rows": 0}
+        {"tok": "DONE", "status": "0x0001", "cmd": 185, "rows": 0}
+        {"tok": "DONE", "status": "0x0001", "cmd": 185, "rows": 0}
+        {"tok": "DONE", "status": "0x0001", "cmd": 185, "rows": 0}
+        {"tok": "DONE", "status": "0x0001", "cmd": 185, "rows": 0}
+        COLMETADATA Col1009 decimal(18,4) | Col1010 bitN[1]
+          ROW ["1.5000", true]
+          ROW ["3.0000", false]
+          ROW ["4.5000", true]
+          ROW ["6.0000", false]
+          ROW ["7.5000", true]
+          ROW ["9.0000", false]
+          ROW ["10.5000", true]
+          ROW ["12.0000", false]
+          ROW ["13.5000", true]
+          ROW ["15.0000", false]
+          ROW ["16.5000", true]
+          ROW ["18.0000", false]
+          ROW ["19.5000", true]
+          ROW ["21.0000", false]
+          ROW ["22.5000", true]
+          ROW ["24.0000", false]
+          ROW ["25.5000", true]
+          ROW ["27.0000", false]
+          ROW ["28.5000", true]
+          ROW ["30.0000", false]
+        {"tok": "SESSIONSTATE"}
+        {"tok": "DONE", "status": "0x0010", "cmd": 193, "rows": 20}
+[09:36:19.125] [] #23 C>S RPC: sp_executesql(? nvarchar(max)='EXEC sp_executesql @P1', ? nvarchar(max)='@P1 nvarchar(38)', ? nvarchar(76)='SELECT @@VERSION AS v, DB_NAME() AS db')
+[09:36:19.128] [] #23 S>C RESPONSE: {"tok": "ENVCHANGE", "type": 18, "data": "0000"}
+        COLMETADATA v nvarchar(600) | db nvarchar(256)
+          ROW ["Microsoft SQL Server 2025 (RTM-CU10) (KB5125471) - 17.0.5035.5 (X64) \n\tOct 15 2026 19:55:26 \n\tCopyright (C) 2025 Microsoft Corporation\n\tEnterprise Developer Edition (64-bit) on Linux (Ubuntu 24.04.5 LTS) <X64>", "capdb"]
+        {"tok": "DONEINPROC", "status": "0x0011", "cmd": 193, "rows": 1}
+        {"tok": "DONEINPROC", "status": "0x0001", "cmd": 224, "rows": 0}
+        {"tok": "RETURNSTATUS", "value": 0}
+        {"tok": "DONEPROC", "status": "0x0000", "cmd": 224, "rows": 0}
+[09:36:19.131] [] #23 C>S SQL_BATCH: SET NUMERIC_ROUNDABORT OFF;SET DATEFIRST 7;SET DATEFORMAT mdy;SET LANGUAGE N'us_english';SET ANSI_NULLS ON; SET ANSI_WARNINGS ON; SET ANSI_PADDING ON; SET ARITHABORT ON; SET CONCAT_NULL_YIELDS_NULL ON;  SELECT [Tbl1002].[id] [Col1005],[Tbl1002].[code] [Col1006],[Tbl1002].[created] [Col1007],[Tbl1002].[flag] [Col1008],[Tbl1002].[uid] [Col1009],[Tbl1002].[f] [Col1010],[Tbl1002].[d] [Col1011],[Tbl1002].[big] [Col1003] FROM [dbo].[t1] [Tbl1002]
+[09:36:19.136] [] #23 S>C RESPONSE: {"tok": "ENVCHANGE", "type": 18, "data": "0000"}
+        {"tok": "DONE", "status": "0x0001", "cmd": 186, "rows": 0}
+        {"tok": "DONE", "status": "0x0001", "cmd": 249, "rows": 0}
+        {"tok": "DONE", "status": "0x0001", "cmd": 249, "rows": 0}
+        {"tok": "ENVCHANGE", "type": 2, "data": ["us_english", "us_english"]}
+        {"tok": "INFO", "number": 5703, "class": 0, "msg": "Changed language setting to us_english.", "proc": "", "line": 1}
+        {"tok": "DONE", "status": "0x0001", "cmd": 249, "rows": 0}
+        {"tok": "DONE", "status": "0x0001", "cmd": 185, "rows": 0}
+        {"tok": "DONE", "status": "0x0001", "cmd": 185, "rows": 0}
+        {"tok": "DONE", "status": "0x0001", "cmd": 185, "rows": 0}
+        {"tok": "DONE", "status": "0x0001", "cmd": 185, "rows": 0}
+        {"tok": "DONE", "status": "0x0001", "cmd": 185, "rows": 0}
+        COLMETADATA Col1005 int NOT NULL | Col1006 varchar(10) | Col1007 datetime2(3) | Col1008 bitN[1] | Col1009 uniqueidentifier[16] | Col1010 floatN[8] | Col1011 date | Col1003 intN[8]
+          ROW [1, "C1", "2026-01-02 00:00:00", true, "1e974e9c-1cbd-4eaf-b12f-b28a1f879838", 0.333333, "2026-01-02", 1000000000]
+          ROW [2, "C2", "2026-01-03 00:00:00", false, "14fc36a6-9b3d-489c-88d8-f336cb201ce5", 0.666666, "2026-01-03", 2000000000]
+          ROW [3, "C3", "2026-01-04 00:00:00", true, "2d5fbe4d-a076-4740-99b5-1aebfca0e932", 1.0, "2026-01-04", 3000000000]
+          ROW [4, "C4", "2026-01-05 00:00:00", false, "218d847d-c270-4e62-bca1-2aea6ae13de1", 1.333333, "2026-01-05", 4000000000]
+          ROW [5, "C5", "2026-01-06 00:00:00", true, "d3e09681-faf2-4ae3-b683-7f2319c306ab", 1.666666, "2026-01-06", 5000000000]
+          ROW [6, "C6", "2026-01-07 00:00:00", false, "1412957b-e97e-4ede-b768-e8641bf37e47", 2.0, "2026-01-07", 6000000000]
+          ROW [7, "C7", "2026-01-08 00:00:00", true, "ee845901-464d-44fc-862f-2981a70054c3", 2.333333, "2026-01-08", 7000000000]
+          ROW [8, "C8", "2026-01-09 00:00:00", false, "ec1f2cf4-f49e-4e7f-821b-df1420f5146a", 2.666666, "2026-01-09", 8000000000]
+          ROW [9, "C9", "2026-01-10 00:00:00", true, "249ef967-3118-4ef7-bc16-180ad85f4b01", 3.0, "2026-01-10", 9000000000]
+          ROW [10, "C10", "2026-01-11 00:00:00", false, "ede0a1f4-dcc1-4930-b0b9-e4694852a7f7", 3.333333, "2026-01-11", 10000000000]
+          ROW [11, "C11", "2026-01-12 00:00:00", true, "4f2ec1ee-2cd0-4f13-9219-ea7246f59349", 3.666666, "2026-01-12", 11000000000]
+          ROW [12, "C12", "2026-01-13 00:00:00", false, "c3640dd8-2a8d-49e6-84a5-c05d6fd6f960", 4.0, "2026-01-13", 12000000000]
+          ROW [13, "C13", "2026-01-14 00:00:00", true, "aca7f1e2-eed9-4a8a-896d-1317053c7e50", 4.333333, "2026-01-14", 13000000000]
+          ROW [14, "C14", "2026-01-15 00:00:00", false, "b18690d1-1abd-4eb1-a268-270029729a1b", 4.666666, "2026-01-15", 14000000000]
+          ROW [15, "C15", "2026-01-16 00:00:00", true, "33036f5a-4730-4a01-9129-bca52021296d", 5.0, "2026-01-16", 15000000000]
+          ROW [16, "C16", "2026-01-17 00:00:00", false, "edca3d37-89b4-40c9-9e68-bb9975955592", 5.333333, "2026-01-17", 16000000000]
+          ROW [17, "C17", "2026-01-18 00:00:00", true, "d398c679-6b54-4151-b8f8-27fcf4e3f847", 5.666666, "2026-01-18", 17000000000]
+          ROW [18, "C18", "2026-01-19 00:00:00", false, "ee0d2cbf-baaa-4923-b69d-87913ee9b7d7", 6.0, "2026-01-19", 18000000000]
+          ROW [19, "C19", "2026-01-20 00:00:00", true, "ab5acbea-5cbe-485a-aae8-39dfd8a92fd0", 6.333333, "2026-01-20", 19000000000]
+          ROW [20, "C20", "2026-01-21 00:00:00", false, "2a3da74b-6824-4803-a482-adc014fe2220", 6.666666, "2026-01-21", 20000000000]
+        {"tok": "SESSIONSTATE"}
+        {"tok": "DONE", "status": "0x0010", "cmd": 193, "rows": 20}
+

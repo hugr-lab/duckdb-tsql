@@ -1,0 +1,382 @@
+[14:57:53.624] [] #1 -- CONNECT: ('192.168.16.2', 54313)
+[14:57:53.631] [] #1 C>S PRELOGIN: {"VERSION": "120600020000", "ENCRYPTION": "01", "INSTOPT": "00", "THREADID": "00000000", "MARS": "00", "TRACEID": "350ea05f7dacce1436d6117abb4791c422ba20cabf2ae541d0d3ed92a724dfea00000000"}
+[14:57:53.676] [] #1 -- TLS: TLSv1.2 ECDHE-RSA-AES256-GCM-SHA384
+[14:57:53.679] [] #1 C>S LOGIN7: {"tds_version": "0x74000004", "packet_size": 4096, "client_prog_ver": "0x07000000", "option_flags": [224, 3, 0, 16], "lcid": 1033, "HostName": "dbcc51ad460d", "UserName": "nobody", "Password": "<8 chars>", "AppName": "SQLCMD", "ServerName": "tdscap-proxy-fed,14333", "features": [{"id": "0x10", "len": 124, "data": "31007c004d0053002d004f004400420043007c00310038002e0036002e0032002e0031007c007800"}, {"id": "0x01", "len": 0, "data": ""}, {"id": "0x09", "len": 1, "data": "01"}, {"id": "0x0A", "len": 1, "data": "01"}, {"id": "0x0B", "len": 0, "data": ""}], "CltIntName": "ODBC", "Language": "", "Database": ""}
+[14:57:53.849] [] #1 S>C LOGIN_RESPONSE: {"tok": "ENVCHANGE", "type": 1, "data": ["master", "master"]}
+        {"tok": "INFO", "number": 5701, "class": 0, "msg": "Changed database context to 'master'.", "proc": "", "line": 1}
+        {"tok": "ENVCHANGE", "type": 7, "data": "050904d0003400"}
+        {"tok": "ENVCHANGE", "type": 2, "data": ["us_english", ""]}
+        {"tok": "INFO", "number": 5703, "class": 0, "msg": "Changed language setting to us_english.", "proc": "", "line": 1}
+        {"tok": "LOGINACK", "tds": "74000004", "prog": "Microsoft SQL Server\u0000\u0000"}
+        {"tok": "ENVCHANGE", "type": 4, "data": ["4096", "4096"]}
+        {"tok": "FEATUREEXTACK", "features": [["0x01", "000900608114ffe7ffff00020207010401000504"], ["0x09", "0101"], ["0x0A", "01"], ["0x0B", "00"]]}
+        {"tok": "DONE", "status": "0x0000", "cmd": 0, "rows": 0}
+[14:57:53.856] [] #1 C>S SQL_BATCH: SET QUOTED_IDENTIFIER OFF
+[14:57:53.857] [] #1 S>C RESPONSE: {"tok": "SESSIONSTATE"}
+        {"tok": "DONE", "status": "0x0000", "cmd": 253, "rows": 0}
+[14:57:53.858] [] #1 C>S SQL_BATCH: SET TEXTSIZE 4096
+[14:57:53.858] [] #1 S>C RESPONSE: {"tok": "SESSIONSTATE"}
+        {"tok": "DONE", "status": "0x0000", "cmd": 190, "rows": 0}
+[14:57:53.860] [] #1 C>S SQL_BATCH: SET NOCOUNT ON; SELECT SUSER_SNAME(), DB_NAME()
+[14:57:53.862] [] #1 S>C RESPONSE: {"tok": "DONE", "status": "0x0001", "cmd": 185, "rows": 0}
+        COLMETADATA  nvarchar(256) |  nvarchar(256)
+          ROW ["sa", "master"]
+        {"tok": "SESSIONSTATE"}
+        {"tok": "DONE", "status": "0x0000", "cmd": 193, "rows": 1}
+[14:58:10.852] [] #2 -- CONNECT: ('192.168.16.2', 58261)
+[14:58:10.853] [] #2 C>S PRELOGIN: {"VERSION": "130300070000", "ENCRYPTION": "01", "INSTOPT": "00", "THREADID": "48700397", "MARS": "01", "TRACEID": "b691ba1460da0242a6654f0de734fab08f2e59783dc2514baeb61f1308e5249202000000", "FEDAUTHREQUIRED": "01"}
+[14:58:10.854] [] #2 -- LOGIN_ERROR: 0 bytes read on a total of 8 expected bytes
+[14:58:29.496] [] #1 -- CONNECT: ('192.168.16.2', 51051)
+[14:58:29.498] [] #1 C>S PRELOGIN: {"VERSION": "130300070000", "ENCRYPTION": "01", "INSTOPT": "00", "THREADID": "28782e98", "MARS": "01", "TRACEID": "5355fb77628a8947a0876e1eb759ca6bc4cd6c4bfb9fea4391bf2dc26a35115f02000000", "FEDAUTHREQUIRED": "01"}
+[14:58:29.515] [] #1 -- TLS: TLSv1.2 ECDHE-RSA-AES256-GCM-SHA384
+[14:58:29.524] [] #1 C>S LOGIN7: {"tds_version": "0x74000004", "packet_size": 0, "client_prog_ver": "0x07000000", "option_flags": [224, 1, 16, 16], "lcid": 1033, "HostName": "dbcc51ad460d", "UserName": "", "Password": "<0 chars>", "AppName": "Microsoft SQL Server", "ServerName": "tdscap-proxy-fed,14333", "features": [{"id": "0x01", "len": 0, "data": ""}, {"id": "0x09", "len": 1, "data": "02"}, {"id": "0x0A", "len": 1, "data": "01"}, {"id": "0x02", "len": 2, "library": 2, "echo": 1, "workflow": 1}], "CltIntName": "OLEDB", "Language": "", "Database": ""}
+[14:58:29.524] [] #1 S>C FEDAUTHINFO: sts=https://login.microsoftonline.com/<tenant-id> spn=api://<door-app-id> (client workflow 1)
+[14:58:30.119] [] #1 C>S FEDAUTH_CLAIMS: library=2 (claims, signature NOT verified here) {"aud": "<door-app-id>", "iss": "https://login.microsoftonline.com/<tenant-id>/v2.0", "ver": "2.0", "tid": "<tenant-id>", "azp": "<agent-app-id>", "oid": "<agent-sp-oid>", "roles": ["automation"], "lifetime_s": 3900}
+[14:58:30.280] [] #1 -- FEDAUTH_ACK: inserted
+[14:58:30.280] [] #1 S>C LOGIN_RESPONSE: {"tok": "ENVCHANGE", "type": 1, "data": ["master", "master"]}
+        {"tok": "INFO", "number": 5701, "class": 0, "msg": "Changed database context to 'master'.", "proc": "", "line": 1}
+        {"tok": "ENVCHANGE", "type": 7, "data": "050904d0003400"}
+        {"tok": "ENVCHANGE", "type": 2, "data": ["us_english", ""]}
+        {"tok": "INFO", "number": 5703, "class": 0, "msg": "Changed language setting to us_english.", "proc": "", "line": 1}
+        {"tok": "LOGINACK", "tds": "74000004", "prog": "Microsoft SQL Server\u0000\u0000"}
+        {"tok": "ENVCHANGE", "type": 4, "data": ["4096", "4096"]}
+        {"tok": "FEATUREEXTACK", "features": [["0x01", "000900608114ffe7ffff00020207010401000504"], ["0x09", "0201"], ["0x0A", "01"], ["0x02", ""]]}
+        {"tok": "DONE", "status": "0x0000", "cmd": 0, "rows": 0}
+[14:58:30.281] [] #1 C>S SMP_SYN: sid=0
+[14:58:30.282] [] #1 C>S SQL_BATCH[sid 0]: SELECT @@SPID
+[14:58:30.282] [] #1 S>C RESPONSE[sid 0]: COLMETADATA  smallint NOT NULL
+          ROW [59]
+        {"tok": "DONE", "status": "0x0010", "cmd": 193, "rows": 1}
+[14:58:30.283] [] #1 C>S SQL_BATCH[sid 0]: select collationname(0x0904D00034)
+[14:58:30.283] [] #1 S>C RESPONSE[sid 0]: COLMETADATA  nvarchar(256)
+          ROW ["SQL_Latin1_General_CP1_CI_AS"]
+        {"tok": "DONE", "status": "0x0010", "cmd": 193, "rows": 1}
+[14:58:30.284] [] #1 C>S RPC[sid 0]: sp_prepare(? intN[4] OUT=0, ? ntext=None, ? ntext='SELECT SUSER_SNAME() AS who', ? intN[4]=1)
+[14:58:30.285] [] #1 S>C RESPONSE[sid 0]: COLMETADATA who nvarchar(256)
+        {"tok": "DONEINPROC", "status": "0x0011", "cmd": 193, "rows": 0}
+        {"tok": "RETURNSTATUS", "value": 0}
+        {"tok": "RETURNVALUE", "param": "", "type": "intN[4]", "value": 1}
+        {"tok": "DONEPROC", "status": "0x0000", "cmd": 224, "rows": 0}
+[14:58:30.285] [] #1 C>S RPC[sid 0]: sp_unprepare(? intN[4]=1)
+[14:58:30.285] [] #1 S>C RESPONSE[sid 0]: {"tok": "RETURNSTATUS", "value": 0}
+        {"tok": "DONEPROC", "status": "0x0000", "cmd": 224, "rows": 0}
+[14:58:30.285] [] #1 C>S RPC[sid 0]: sp_reset_connection()
+[14:58:30.286] [] #1 S>C RESPONSE[sid 0]: {"tok": "RETURNSTATUS", "value": 0}
+        {"tok": "SESSIONSTATE"}
+        {"tok": "DONEPROC", "status": "0x0000", "cmd": 224, "rows": 0}
+[14:58:30.287] [] #1 C>S SQL_BATCH[sid 0]: SET XACT_ABORT OFF
+[14:58:30.288] [] #1 S>C RESPONSE[sid 0]: {"tok": "DONE", "status": "0x0000", "cmd": 186, "rows": 0}
+[14:58:30.288] [] #1 C>S TRANS_MGR[sid 0]: {"request": 5, "rest": "0200"}
+[14:58:30.288] [] #1 S>C RESPONSE[sid 0]: {"tok": "ENVCHANGE", "type": 8, "data": "08010000003b00000000"}
+        {"tok": "SESSIONSTATE"}
+        {"tok": "DONE", "status": "0x0000", "cmd": 253, "rows": 0}
+[14:58:30.288] [] #1 C>S SQL_BATCH[sid 0]: SELECT SUSER_SNAME() AS who
+[14:58:30.289] [] #1 S>C RESPONSE[sid 0]: COLMETADATA who nvarchar(256)
+          ROW ["sa"]
+        {"tok": "DONE", "status": "0x0010", "cmd": 193, "rows": 1}
+[14:58:30.289] [] #1 C>S TRANS_MGR[sid 0]: {"request": 8, "rest": "0000"}
+[14:58:30.289] [] #1 S>C RESPONSE[sid 0]: {"tok": "ENVCHANGE", "type": 10, "data": "0008010000003b000000"}
+        {"tok": "SESSIONSTATE"}
+        {"tok": "DONE", "status": "0x0000", "cmd": 253, "rows": 0}
+[14:58:30.290] [] #1 C>S RPC[sid 0]: sp_reset_connection()
+[14:58:30.290] [] #1 S>C RESPONSE[sid 0]: {"tok": "RETURNSTATUS", "value": 0}
+        {"tok": "DONEPROC", "status": "0x0000", "cmd": 224, "rows": 0}
+[14:59:31.840] [] #2 -- CONNECT: ('192.168.16.2', 44993)
+[14:59:31.842] [] #2 C>S PRELOGIN: {"VERSION": "130300070000", "ENCRYPTION": "01", "INSTOPT": "00", "THREADID": "6848fd95", "MARS": "01", "TRACEID": "102ee9f0d049b343ac67f320118fa7d435bfb39082593246a32a845cfe69566302000000", "FEDAUTHREQUIRED": "01"}
+[14:59:31.862] [] #2 -- TLS: TLSv1.2 ECDHE-RSA-AES256-GCM-SHA384
+[14:59:31.869] [] #2 C>S LOGIN7: {"tds_version": "0x74000004", "packet_size": 0, "client_prog_ver": "0x07000000", "option_flags": [224, 1, 16, 16], "lcid": 1033, "HostName": "dbcc51ad460d", "UserName": "", "Password": "<0 chars>", "AppName": "Microsoft SQL Server", "ServerName": "tdscap-proxy-fed,14333", "features": [{"id": "0x01", "len": 0, "data": ""}, {"id": "0x09", "len": 1, "data": "02"}, {"id": "0x0A", "len": 1, "data": "01"}, {"id": "0x02", "len": 2, "library": 2, "echo": 1, "workflow": 1}], "CltIntName": "OLEDB", "Language": "", "Database": ""}
+[14:59:31.869] [] #2 S>C FEDAUTHINFO: sts=https://login.microsoftonline.com/<tenant-id> spn=api://<door-app-id> (client workflow 1)
+[14:59:32.334] [] #2 -- LOGIN_ERROR: client closed
+[15:02:58.966] [] #3 -- CONNECT: ('192.168.16.2', 58339)
+[15:02:58.966] [] #3 C>S PRELOGIN: {"VERSION": "130300070000", "ENCRYPTION": "01", "INSTOPT": "00", "THREADID": "78c4ae92", "MARS": "01", "TRACEID": "5579325f5e04bf4c8e5d6d9b5e42d765a522f2a4bfa14e42a2fbbcf78c8cd4d502000000", "FEDAUTHREQUIRED": "01"}
+[15:02:58.982] [] #3 -- TLS: TLSv1.2 ECDHE-RSA-AES256-GCM-SHA384
+[15:02:58.982] [] #3 C>S LOGIN7: {"tds_version": "0x74000004", "packet_size": 0, "client_prog_ver": "0x07000000", "option_flags": [224, 1, 16, 16], "lcid": 1033, "HostName": "dbcc51ad460d", "UserName": "", "Password": "<0 chars>", "AppName": "Microsoft SQL Server", "ServerName": "tdscap-proxy-fed,14333", "features": [{"id": "0x01", "len": 0, "data": ""}, {"id": "0x09", "len": 1, "data": "02"}, {"id": "0x0A", "len": 1, "data": "01"}, {"id": "0x02", "len": 2, "library": 2, "echo": 1, "workflow": 1}], "CltIntName": "OLEDB", "Language": "", "Database": ""}
+[15:02:58.982] [] #3 S>C FEDAUTHINFO: sts=https://login.microsoftonline.com/<tenant-id> spn=api://<door-app-id> (client workflow 1)
+[15:02:59.283] [] #3 C>S FEDAUTH_CLAIMS: library=2 (claims, signature NOT verified here) {"aud": "<door-app-id>", "iss": "https://login.microsoftonline.com/<tenant-id>/v2.0", "ver": "2.0", "tid": "<tenant-id>", "azp": "<agent-app-id>", "oid": "<agent-sp-oid>", "roles": ["automation"], "lifetime_s": 3900}
+[15:02:59.433] [] #3 -- FEDAUTH_ACK: inserted
+[15:02:59.434] [] #3 S>C LOGIN_RESPONSE: {"tok": "ENVCHANGE", "type": 1, "data": ["master", "master"]}
+        {"tok": "INFO", "number": 5701, "class": 0, "msg": "Changed database context to 'master'.", "proc": "", "line": 1}
+        {"tok": "ENVCHANGE", "type": 7, "data": "050904d0003400"}
+        {"tok": "ENVCHANGE", "type": 2, "data": ["us_english", ""]}
+        {"tok": "INFO", "number": 5703, "class": 0, "msg": "Changed language setting to us_english.", "proc": "", "line": 1}
+        {"tok": "LOGINACK", "tds": "74000004", "prog": "Microsoft SQL Server\u0000\u0000"}
+        {"tok": "ENVCHANGE", "type": 4, "data": ["4096", "4096"]}
+        {"tok": "FEATUREEXTACK", "features": [["0x01", "000900608114ffe7ffff00020207010401000504"], ["0x09", "0201"], ["0x0A", "01"], ["0x02", ""]]}
+        {"tok": "DONE", "status": "0x0000", "cmd": 0, "rows": 0}
+[15:02:59.435] [] #3 C>S SMP_SYN: sid=0
+[15:02:59.441] [] #3 C>S SQL_BATCH[sid 0]: SELECT @@SPID
+[15:02:59.442] [] #3 S>C RESPONSE[sid 0]: COLMETADATA  smallint NOT NULL
+          ROW [65]
+        {"tok": "DONE", "status": "0x0010", "cmd": 193, "rows": 1}
+[15:02:59.448] [] #3 C>S SQL_BATCH[sid 0]: select collationname(0x0904D00034)
+[15:02:59.448] [] #3 S>C RESPONSE[sid 0]: COLMETADATA  nvarchar(256)
+          ROW ["SQL_Latin1_General_CP1_CI_AS"]
+        {"tok": "DONE", "status": "0x0010", "cmd": 193, "rows": 1}
+[15:02:59.452] [] #3 C>S RPC[sid 0]: sp_prepare(? intN[4] OUT=0, ? ntext=None, ? ntext='SELECT SUSER_SNAME() AS who', ? intN[4]=1)
+[15:02:59.454] [] #3 S>C RESPONSE[sid 0]: COLMETADATA who nvarchar(256)
+        {"tok": "DONEINPROC", "status": "0x0011", "cmd": 193, "rows": 0}
+        {"tok": "RETURNSTATUS", "value": 0}
+        {"tok": "RETURNVALUE", "param": "", "type": "intN[4]", "value": 1}
+        {"tok": "DONEPROC", "status": "0x0000", "cmd": 224, "rows": 0}
+[15:02:59.458] [] #3 C>S RPC[sid 0]: sp_unprepare(? intN[4]=1)
+[15:02:59.458] [] #3 S>C RESPONSE[sid 0]: {"tok": "RETURNSTATUS", "value": 0}
+        {"tok": "DONEPROC", "status": "0x0000", "cmd": 224, "rows": 0}
+[15:02:59.460] [] #3 C>S RPC[sid 0]: sp_reset_connection()
+[15:02:59.461] [] #3 S>C RESPONSE[sid 0]: {"tok": "RETURNSTATUS", "value": 0}
+        {"tok": "SESSIONSTATE"}
+        {"tok": "DONEPROC", "status": "0x0000", "cmd": 224, "rows": 0}
+[15:02:59.467] [] #3 C>S SQL_BATCH[sid 0]: SET XACT_ABORT OFF
+[15:02:59.468] [] #3 S>C RESPONSE[sid 0]: {"tok": "DONE", "status": "0x0000", "cmd": 186, "rows": 0}
+[15:02:59.468] [] #3 C>S TRANS_MGR[sid 0]: {"request": 5, "rest": "0200"}
+[15:02:59.469] [] #3 S>C RESPONSE[sid 0]: {"tok": "ENVCHANGE", "type": 8, "data": "08010000004100000000"}
+        {"tok": "SESSIONSTATE"}
+        {"tok": "DONE", "status": "0x0000", "cmd": 253, "rows": 0}
+[15:02:59.470] [] #3 C>S SQL_BATCH[sid 0]: SELECT SUSER_SNAME() AS who
+[15:02:59.470] [] #3 S>C RESPONSE[sid 0]: COLMETADATA who nvarchar(256)
+          ROW ["sa"]
+        {"tok": "DONE", "status": "0x0010", "cmd": 193, "rows": 1}
+[15:02:59.473] [] #3 C>S TRANS_MGR[sid 0]: {"request": 8, "rest": "0000"}
+[15:02:59.474] [] #3 S>C RESPONSE[sid 0]: {"tok": "ENVCHANGE", "type": 10, "data": "00080100000041000000"}
+        {"tok": "SESSIONSTATE"}
+        {"tok": "DONE", "status": "0x0000", "cmd": 253, "rows": 0}
+[15:02:59.474] [] #3 C>S RPC[sid 0]: sp_reset_connection()
+[15:02:59.474] [] #3 S>C RESPONSE[sid 0]: {"tok": "RETURNSTATUS", "value": 0}
+        {"tok": "DONEPROC", "status": "0x0000", "cmd": 224, "rows": 0}
+[15:03:10.459] [] #4 -- CONNECT: ('192.168.16.2', 37051)
+[15:03:10.460] [] #4 C>S PRELOGIN: {"VERSION": "130300070000", "ENCRYPTION": "01", "INSTOPT": "00", "THREADID": "6848cb90", "MARS": "01", "TRACEID": "6bfb49ea62ea524096fb4fd4a92eb3be108c854ae019494f97d47ed773e137be02000000", "FEDAUTHREQUIRED": "01"}
+[15:03:10.474] [] #4 -- TLS: TLSv1.2 ECDHE-RSA-AES256-GCM-SHA384
+[15:03:10.475] [] #4 C>S LOGIN7: {"tds_version": "0x74000004", "packet_size": 0, "client_prog_ver": "0x07000000", "option_flags": [224, 1, 16, 16], "lcid": 1033, "HostName": "dbcc51ad460d", "UserName": "", "Password": "<0 chars>", "AppName": "Microsoft SQL Server", "ServerName": "tdscap-proxy-fed,14333", "features": [{"id": "0x01", "len": 0, "data": ""}, {"id": "0x09", "len": 1, "data": "02"}, {"id": "0x0A", "len": 1, "data": "01"}, {"id": "0x02", "len": 2, "library": 2, "echo": 1, "workflow": 1}], "CltIntName": "OLEDB", "Language": "", "Database": ""}
+[15:03:10.475] [] #4 S>C FEDAUTHINFO: sts=https://login.microsoftonline.com/<tenant-id> spn=api://<door-app-id> (client workflow 1)
+[15:03:10.770] [] #4 C>S FEDAUTH_CLAIMS: library=2 (claims, signature NOT verified here) {"aud": "<door-app-id>", "iss": "https://login.microsoftonline.com/<tenant-id>/v2.0", "ver": "2.0", "tid": "<tenant-id>", "azp": "<agent-app-id>", "oid": "<agent-sp-oid>", "roles": ["automation"], "lifetime_s": 3900}
+[15:03:10.925] [] #4 -- FEDAUTH_ACK: inserted
+[15:03:10.926] [] #4 S>C LOGIN_RESPONSE: {"tok": "ENVCHANGE", "type": 1, "data": ["master", "master"]}
+        {"tok": "INFO", "number": 5701, "class": 0, "msg": "Changed database context to 'master'.", "proc": "", "line": 1}
+        {"tok": "ENVCHANGE", "type": 7, "data": "050904d0003400"}
+        {"tok": "ENVCHANGE", "type": 2, "data": ["us_english", ""]}
+        {"tok": "INFO", "number": 5703, "class": 0, "msg": "Changed language setting to us_english.", "proc": "", "line": 1}
+        {"tok": "LOGINACK", "tds": "74000004", "prog": "Microsoft SQL Server\u0000\u0000"}
+        {"tok": "ENVCHANGE", "type": 4, "data": ["4096", "4096"]}
+        {"tok": "FEATUREEXTACK", "features": [["0x01", "000900608114ffe7ffff00020207010401000504"], ["0x09", "0201"], ["0x0A", "01"], ["0x02", ""]]}
+        {"tok": "DONE", "status": "0x0000", "cmd": 0, "rows": 0}
+[15:03:10.926] [] #4 C>S SMP_SYN: sid=0
+[15:03:10.927] [] #4 C>S SQL_BATCH[sid 0]: SELECT @@SPID
+[15:03:10.927] [] #4 S>C RESPONSE[sid 0]: COLMETADATA  smallint NOT NULL
+          ROW [64]
+        {"tok": "DONE", "status": "0x0010", "cmd": 193, "rows": 1}
+[15:03:10.928] [] #4 C>S SQL_BATCH[sid 0]: select collationname(0x0904D00034)
+[15:03:10.928] [] #4 S>C RESPONSE[sid 0]: COLMETADATA  nvarchar(256)
+          ROW ["SQL_Latin1_General_CP1_CI_AS"]
+        {"tok": "DONE", "status": "0x0010", "cmd": 193, "rows": 1}
+[15:03:10.930] [] #4 C>S RPC[sid 0]: [capdb].[sys].sp_tables_info_90_rowset_64(? nvarchar(4)='t1', ? nvarchar(6)='dbo', ? nvarchar(2)=None)
+[15:03:10.995] [] #4 S>C RESPONSE[sid 0]: COLMETADATA TABLE_CATALOG nvarchar(256) | TABLE_SCHEMA nvarchar(256) | TABLE_NAME nvarchar(256) NOT NULL | TABLE_TYPE nvarchar(60) | TABLE_GUID uniqueidentifier[16] | BOOKMARKS bitN[1] | BOOKMARK_TYPE intN[4] | BOOKMARK_DATATYPE intN[2] | BOOKMARK_MAXIMUM_LENGTH intN[4] | BOOKMARK_INFORMATION intN[4] | TABLE_VERSION intN[8] | CARDINALITY intN[4] | DESCRIPTION nvarchar(2) | TABLE_PROPID intN[4] | TABLE_FLAGS intN[4]
+        {"tok": "ORDER", "data": "040002000300"}
+          ROW ["capdb", "dbo", "t1", "TABLE", null, true, 1, 21, 8, 0, 198968673934662, 20, null, null, 0]
+        {"tok": "DONEINPROC", "status": "0x0011", "cmd": 193, "rows": 1}
+        {"tok": "RETURNSTATUS", "value": 0}
+        {"tok": "DONEPROC", "status": "0x0000", "cmd": 224, "rows": 0}
+[15:03:10.997] [] #4 C>S RPC[sid 0]: [capdb].[sys].sp_columns_100_rowset(? nvarchar(4)='t1', ? nvarchar(6)='dbo', ? nvarchar(2)=None)
+[15:03:11.167] [] #4 S>C RESPONSE[sid 0]: COLMETADATA TABLE_CATALOG nvarchar(256) | TABLE_SCHEMA nvarchar(256) | TABLE_NAME nvarchar(256) NOT NULL | COLUMN_NAME nvarchar(256) | COLUMN_GUID uniqueidentifier[16] | COLUMN_PROPID intN[4] | ORDINAL_POSITION intN[4] | COLUMN_HASDEFAULT bitN[1] | COLUMN_DEFAULT nvarchar(4000) | COLUMN_FLAGS intN[4] | IS_NULLABLE bitN[1] | DATA_TYPE smallint NOT NULL | TYPE_GUID uniqueidentifier[16] | CHARACTER_MAXIMUM_LENGTH intN[4] | CHARACTER_OCTET_LENGTH intN[4] | NUMERIC_PRECISION intN[2] | NUMERIC_SCALE intN[2] | DATETIME_PRECISION intN[4] | CHARACTER_SET_CATALOG nvarchar(256) | CHARACTER_SET_SCHEMA nvarchar(256) | CHARACTER_SET_NAME nvarchar(256) | COLLATION_CATALOG nvarchar(256) | COLLATION_SCHEMA nvarchar(256) | COLLATION_NAME nvarchar(256) | DOMAIN_CATALOG nvarchar(256) | DOMAIN_SCHEMA nvarchar(256) | DOMAIN_NAME nvarchar(256) | DESCRIPTION nvarchar(2) | COLUMN_LCID intN[4] | COLUMN_COMPFLAGS intN[4] | COLUMN_SORTID intN[4] | COLUMN_TDSCOLLATION binary(5) | IS_COMPUTED bitN[1] | SS_XML_SCHEMACOLLECTION_CATALOGNAME nvarchar(256) | SS_XML_SCHEMACOLLECTION_SCHEMANAME nvarchar(256) | SS_XML_SCHEMACOLLECTIONNAME nvarchar(256) | SS_UDT_CATALOGNAME nvarchar(256) | SS_UDT_SCHEMANAME nvarchar(256) | SS_UDT_NAME nvarchar(256) | SS_UDT_ASSEMBLY_TYPENAME nvarchar(8000) | SS_IS_SPARSE bitN[1] | SS_IS_COLUMN_SET bitN[1]
+        {"tok": "ORDER", "data": "0100020003000700"}
+          ROW ["capdb", "dbo", "t1", "id", null, null, 1, false, null, 20, false, 3, null, null, null, 10, null, null, null, null, null, null, null, null, null, null, null, null, null, null, 52, null, false, null, null, null, null, null, null, null, false, false]
+          ROW ["capdb", "dbo", "t1", "name", null, null, 2, false, null, 100, true, 130, null, 50, 100, null, null, null, "master", "dbo", "iso_1", "master", "dbo", "SQL_Latin1_General_CP1_CI_AS", null, null, null, null, 1033, 196609, 52, "0x0904d00034", false, null, null, null, null, null, null, null, false, false]
+          ROW ["capdb", "dbo", "t1", "code", null, null, 3, false, null, 100, true, 129, null, 10, 10, null, null, null, "master", "dbo", "iso_1", "master", "dbo", "Latin1_General_100_BIN2", null, null, null, null, 1033, 4194304, 52, "0x0904002200", false, null, null, null, null, null, null, null, false, false]
+          ROW ["capdb", "dbo", "t1", "amount", null, null, 4, false, null, 116, true, 131, null, null, null, 18, 4, null, null, null, null, null, null, null, null, null, null, null, null, null, 52, null, false, null, null, null, null, null, null, null, false, false]
+          ROW ["capdb", "dbo", "t1", "created", null, null, 5, false, null, 1073741940, true, 135, null, null, null, null, null, 3, null, null, null, null, null, null, null, null, null, null, null, null, 52, null, false, null, null, null, null, null, null, null, false, false]
+          ROW ["capdb", "dbo", "t1", "flag", null, null, 6, false, null, 116, true, 11, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, 52, null, false, null, null, null, null, null, null, null, false, false]
+          ROW ["capdb", "dbo", "t1", "uid", null, null, 7, false, null, 116, true, 72, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, 52, null, false, null, null, null, null, null, null, null, false, false]
+          ROW ["capdb", "dbo", "t1", "data", null, null, 8, false, null, 100, true, 128, null, 16, 16, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, 52, null, false, null, null, null, null, null, null, null, false, false]
+          ROW ["capdb", "dbo", "t1", "f", null, null, 9, false, null, 116, true, 5, null, null, null, 15, null, null, null, null, null, null, null, null, null, null, null, null, null, null, 52, null, false, null, null, null, null, null, null, null, false, false]
+          ROW ["capdb", "dbo", "t1", "d", null, null, 10, false, null, 116, true, 133, null, null, null, null, null, 0, null, null, null, null, null, null, null, null, null, null, null, null, 52, null, false, null, null, null, null, null, null, null, false, false]
+          ROW ["capdb", "dbo", "t1", "big", null, null, 11, false, null, 116, true, 20, null, null, null, 19, null, null, null, null, null, null, null, null, null, null, null, null, null, null, 52, null, false, null, null, null, null, null, null, null, false, false]
+          ROW ["capdb", "dbo", "t1", "note", null, null, 12, false, null, 230, true, 130, null, 0, 0, null, null, null, "master", "dbo", "iso_1", "master", "dbo", "SQL_Latin1_General_CP1_CI_AS", null, null, null, null, 1033, 196609, 52, "0x0904d00034", false, null, null, null, null, null, null, null, false, false]
+        {"tok": "DONEINPROC", "status": "0x0011", "cmd": 193, "rows": 12}
+        {"tok": "RETURNSTATUS", "value": 0}
+        {"tok": "DONEPROC", "status": "0x0000", "cmd": 224, "rows": 0}
+[15:03:11.168] [] #4 C>S RPC[sid 0]: [capdb].[sys].sp_indexes_100_rowset(? nvarchar(4)='t1', ? nvarchar(2)=None, ? nvarchar(6)='dbo')
+[15:03:11.221] [] #4 S>C RESPONSE[sid 0]: COLMETADATA TABLE_CATALOG nvarchar(256) | TABLE_SCHEMA nvarchar(256) | TABLE_NAME nvarchar(256) NOT NULL | INDEX_CATALOG nvarchar(256) | INDEX_SCHEMA nvarchar(256) | INDEX_NAME nvarchar(256) | PRIMARY_KEY bitN[1] | UNIQUE bitN[1] | CLUSTERED bitN[1] | TYPE intN[2] | FILL_FACTOR intN[4] | INITIAL_SIZE intN[4] | NULLS intN[4] | SORT_BOOKMARKS bitN[1] | AUTO_UPDATE bitN[1] | NULL_COLLATION intN[4] | ORDINAL_POSITION intN[4] | COLUMN_NAME nvarchar(256) | COLUMN_GUID uniqueidentifier[16] | COLUMN_PROPID intN[4] | COLLATION intN[2] | CARDINALITY intN[4] | PAGES intN[4] | FILTER_CONDITION nvarchar(max) | INTEGRATED bitN[1] | STATUS intN[4]
+        {"tok": "ORDER", "data": "08000a000400050006001100"}
+          ROW ["capdb", "dbo", "t1", "capdb", "dbo", "ix_t1_name", false, false, false, 1, 0, null, null, false, true, 4, 1, "name", null, null, 1, null, 1, null, false, 0]
+          ROW ["capdb", "dbo", "t1", "capdb", "dbo", "PK__t1__3213E83F94ADCEBC", true, true, true, 1, 0, null, null, false, true, 4, 1, "id", null, null, 1, 20, 1, null, true, 0]
+        {"tok": "DONEINPROC", "status": "0x0011", "cmd": 193, "rows": 2}
+        {"tok": "RETURNSTATUS", "value": 0}
+        {"tok": "DONEPROC", "status": "0x0000", "cmd": 224, "rows": 0}
+[15:03:11.222] [] #4 C>S RPC[sid 0]: [capdb].[sys].sp_check_constbytable_rowset(? nvarchar(4)='t1', ? nvarchar(6)='dbo', ? nvarchar(2)=None, ? nvarchar(2)=None)
+[15:03:11.243] [] #4 S>C RESPONSE[sid 0]: COLMETADATA TABLE_CATALOG nvarchar(256) | TABLE_SCHEMA nvarchar(256) | TABLE_NAME nvarchar(256) NOT NULL | CONSTRAINT_CATALOG nvarchar(256) | CONSTRAINT_SCHEMA nvarchar(256) | CONSTRAINT_NAME nvarchar(256) NOT NULL | CHECK_CLAUSE nvarchar(8000) | DESCRIPTION nvarchar(2)
+        {"tok": "ORDER", "data": "010002000300040005000600"}
+        {"tok": "DONEINPROC", "status": "0x0011", "cmd": 193, "rows": 0}
+        {"tok": "RETURNSTATUS", "value": 0}
+        {"tok": "DONEPROC", "status": "0x0000", "cmd": 224, "rows": 0}
+[15:03:11.243] [] #4 C>S RPC[sid 0]: sp_reset_connection()
+[15:03:11.244] [] #4 S>C RESPONSE[sid 0]: {"tok": "RETURNSTATUS", "value": 0}
+        {"tok": "SESSIONSTATE"}
+        {"tok": "DONEPROC", "status": "0x0000", "cmd": 224, "rows": 0}
+[15:03:11.246] [] #4 C>S RPC[sid 0]: sp_prepare(? intN[4] OUT=0, ? ntext=None, ? ntext='SELECT SUSER_SNAME() AS who', ? intN[4]=1)
+[15:03:11.246] [] #4 S>C RESPONSE[sid 0]: COLMETADATA who nvarchar(256)
+        {"tok": "DONEINPROC", "status": "0x0011", "cmd": 193, "rows": 0}
+        {"tok": "RETURNSTATUS", "value": 0}
+        {"tok": "RETURNVALUE", "param": "", "type": "intN[4]", "value": 1}
+        {"tok": "DONEPROC", "status": "0x0000", "cmd": 224, "rows": 0}
+[15:03:11.247] [] #4 C>S RPC[sid 0]: sp_unprepare(? intN[4]=1)
+[15:03:11.247] [] #4 S>C RESPONSE[sid 0]: {"tok": "RETURNSTATUS", "value": 0}
+        {"tok": "DONEPROC", "status": "0x0000", "cmd": 224, "rows": 0}
+[15:03:11.247] [] #4 C>S RPC[sid 0]: sp_reset_connection()
+[15:03:11.247] [] #4 S>C RESPONSE[sid 0]: {"tok": "RETURNSTATUS", "value": 0}
+        {"tok": "DONEPROC", "status": "0x0000", "cmd": 224, "rows": 0}
+[15:03:11.248] [] #4 C>S SQL_BATCH[sid 0]: SET XACT_ABORT OFF
+[15:03:11.248] [] #4 S>C RESPONSE[sid 0]: {"tok": "DONE", "status": "0x0000", "cmd": 186, "rows": 0}
+[15:03:11.248] [] #4 C>S TRANS_MGR[sid 0]: {"request": 5, "rest": "0200"}
+[15:03:11.249] [] #4 S>C RESPONSE[sid 0]: {"tok": "ENVCHANGE", "type": 8, "data": "081c0000004000000000"}
+        {"tok": "SESSIONSTATE"}
+        {"tok": "DONE", "status": "0x0000", "cmd": 253, "rows": 0}
+[15:03:11.249] [] #4 C>S RPC[sid 0]: [capdb].[sys].sp_table_statistics2_rowset(? nvarchar(4)='t1', ? nvarchar(6)='dbo', ? nvarchar(10)='capdb', ? nvarchar(2)=None, ? nvarchar(2)=None, ? nvarchar(2)=None)
+[15:03:11.300] [] #4 S>C RESPONSE[sid 0]: COLMETADATA TABLE_CATALOG nvarchar(256) | TABLE_SCHEMA nvarchar(256) | TABLE_NAME nvarchar(256) | STATISTICS_CATALOG nvarchar(256) | STATISTICS_SCHEMA nvarchar(256) | STATISTICS_NAME nvarchar(256) | STATISTICS_TYPE intN[2] | COLUMN_NAME nvarchar(256) | COLUMN_GUID uniqueidentifier[16] | COLUMN_PROPID intN[4] | ORDINAL_POSITION intN[4] | SAMPLE_PCT intN[2] | LAST_UPDATE_TIME datetimeN[8] | NO_OF_RANGES intN[4] | COLUMN_CARDINALITY intN[8] | TUPLE_CARDINALITY intN[8] | TABLE_CARDINALITY intN[8] | AVG_COLUMN_LENGTH floatN[4]
+          ROW ["capdb", "dbo", "t1", "capdb", "dbo", "_WA_Sys_00000003_48CFD27E", 5, "code", null, null, 1, 100, "2026-11-02 17:36:49.513333", 12, null, 20, 20, 2.549999952316284]
+        {"tok": "DONEINPROC", "status": "0x0001", "cmd": 230, "rows": 1}
+        {"tok": "INFO", "number": 2528, "class": 0, "msg": "DBCC execution completed. If DBCC printed error messages, contact your system administrator.", "proc": "capdb.sys.sp_table_statistics2_rowset", "line": 105}
+        COLMETADATA TABLE_CATALOG nvarchar(256) | TABLE_SCHEMA nvarchar(256) | TABLE_NAME nvarchar(256) | STATISTICS_CATALOG nvarchar(256) | STATISTICS_SCHEMA nvarchar(256) | STATISTICS_NAME nvarchar(256) | STATISTICS_TYPE intN[2] | COLUMN_NAME nvarchar(256) | COLUMN_GUID uniqueidentifier[16] | COLUMN_PROPID intN[4] | ORDINAL_POSITION intN[4] | SAMPLE_PCT intN[2] | LAST_UPDATE_TIME datetimeN[8] | NO_OF_RANGES intN[4] | COLUMN_CARDINALITY intN[8] | TUPLE_CARDINALITY intN[8] | TABLE_CARDINALITY intN[8] | AVG_COLUMN_LENGTH floatN[4]
+          ROW ["capdb", "dbo", "t1", "capdb", "dbo", "_WA_Sys_00000004_48CFD27E", 5, "amount", null, null, 1, 100, "2026-11-02 17:38:22.113333", 11, null, 20, 20, 9.0]
+        {"tok": "DONEINPROC", "status": "0x0001", "cmd": 230, "rows": 1}
+        {"tok": "INFO", "number": 2528, "class": 0, "msg": "DBCC execution completed. If DBCC printed error messages, contact your system administrator.", "proc": "capdb.sys.sp_table_statistics2_rowset", "line": 105}
+        COLMETADATA TABLE_CATALOG nvarchar(256) | TABLE_SCHEMA nvarchar(256) | TABLE_NAME nvarchar(256) | STATISTICS_CATALOG nvarchar(256) | STATISTICS_SCHEMA nvarchar(256) | STATISTICS_NAME nvarchar(256) | STATISTICS_TYPE intN[2] | COLUMN_NAME nvarchar(256) | COLUMN_GUID uniqueidentifier[16] | COLUMN_PROPID intN[4] | ORDINAL_POSITION intN[4] | SAMPLE_PCT intN[2] | LAST_UPDATE_TIME datetimeN[8] | NO_OF_RANGES intN[4] | COLUMN_CARDINALITY intN[8] | TUPLE_CARDINALITY intN[8] | TABLE_CARDINALITY intN[8] | AVG_COLUMN_LENGTH floatN[4]
+          ROW ["capdb", "dbo", "t1", "capdb", "dbo", "_WA_Sys_00000005_48CFD27E", 5, "created", null, null, 1, 100, "2026-11-02 17:38:22.100000", 11, null, 20, 20, 7.0]
+        {"tok": "DONEINPROC", "status": "0x0001", "cmd": 230, "rows": 1}
+        {"tok": "INFO", "number": 2528, "class": 0, "msg": "DBCC execution completed. If DBCC printed error messages, contact your system administrator.", "proc": "capdb.sys.sp_table_statistics2_rowset", "line": 105}
+        COLMETADATA TABLE_CATALOG nvarchar(256) | TABLE_SCHEMA nvarchar(256) | TABLE_NAME nvarchar(256) | STATISTICS_CATALOG nvarchar(256) | STATISTICS_SCHEMA nvarchar(256) | STATISTICS_NAME nvarchar(256) | STATISTICS_TYPE intN[2] | COLUMN_NAME nvarchar(256) | COLUMN_GUID uniqueidentifier[16] | COLUMN_PROPID intN[4] | ORDINAL_POSITION intN[4] | SAMPLE_PCT intN[2] | LAST_UPDATE_TIME datetimeN[8] | NO_OF_RANGES intN[4] | COLUMN_CARDINALITY intN[8] | TUPLE_CARDINALITY intN[8] | TABLE_CARDINALITY intN[8] | AVG_COLUMN_LENGTH floatN[4]
+          ROW ["capdb", "dbo", "t1", "capdb", "dbo", "_WA_Sys_00000006_48CFD27E", 5, "flag", null, null, 1, 100, "2026-11-02 17:38:22.110000", 2, null, 2, 20, 1.0]
+        {"tok": "DONEINPROC", "status": "0x0001", "cmd": 230, "rows": 1}
+        {"tok": "INFO", "number": 2528, "class": 0, "msg": "DBCC execution completed. If DBCC printed error messages, contact your system administrator.", "proc": "capdb.sys.sp_table_statistics2_rowset", "line": 105}
+        COLMETADATA TABLE_CATALOG nvarchar(256) | TABLE_SCHEMA nvarchar(256) | TABLE_NAME nvarchar(256) | STATISTICS_CATALOG nvarchar(256) | STATISTICS_SCHEMA nvarchar(256) | STATISTICS_NAME nvarchar(256) | STATISTICS_TYPE intN[2] | COLUMN_NAME nvarchar(256) | COLUMN_GUID uniqueidentifier[16] | COLUMN_PROPID intN[4] | ORDINAL_POSITION intN[4] | SAMPLE_PCT intN[2] | LAST_UPDATE_TIME datetimeN[8] | NO_OF_RANGES intN[4] | COLUMN_CARDINALITY intN[8] | TUPLE_CARDINALITY intN[8] | TABLE_CARDINALITY intN[8] | AVG_COLUMN_LENGTH floatN[4]
+          ROW ["capdb", "dbo", "t1", "capdb", "dbo", "_WA_Sys_00000007_48CFD27E", 5, "uid", null, null, 1, 100, "2026-11-02 17:38:22.106667", 20, null, 20, 20, 16.0]
+        {"tok": "DONEINPROC", "status": "0x0001", "cmd": 230, "rows": 1}
+        {"tok": "INFO", "number": 2528, "class": 0, "msg": "DBCC execution completed. If DBCC printed error messages, contact your system administrator.", "proc": "capdb.sys.sp_table_statistics2_rowset", "line": 105}
+        COLMETADATA TABLE_CATALOG nvarchar(256) | TABLE_SCHEMA nvarchar(256) | TABLE_NAME nvarchar(256) | STATISTICS_CATALOG nvarchar(256) | STATISTICS_SCHEMA nvarchar(256) | STATISTICS_NAME nvarchar(256) | STATISTICS_TYPE intN[2] | COLUMN_NAME nvarchar(256) | COLUMN_GUID uniqueidentifier[16] | COLUMN_PROPID intN[4] | ORDINAL_POSITION intN[4] | SAMPLE_PCT intN[2] | LAST_UPDATE_TIME datetimeN[8] | NO_OF_RANGES intN[4] | COLUMN_CARDINALITY intN[8] | TUPLE_CARDINALITY intN[8] | TABLE_CARDINALITY intN[8] | AVG_COLUMN_LENGTH floatN[4]
+          ROW ["capdb", "dbo", "t1", "capdb", "dbo", "_WA_Sys_0000000A_48CFD27E", 5, "d", null, null, 1, 100, "2026-11-02 17:38:22.110000", 11, null, 20, 20, 3.0]
+        {"tok": "DONEINPROC", "status": "0x0001", "cmd": 230, "rows": 1}
+        {"tok": "INFO", "number": 2528, "class": 0, "msg": "DBCC execution completed. If DBCC printed error messages, contact your system administrator.", "proc": "capdb.sys.sp_table_statistics2_rowset", "line": 105}
+        COLMETADATA TABLE_CATALOG nvarchar(256) | TABLE_SCHEMA nvarchar(256) | TABLE_NAME nvarchar(256) | STATISTICS_CATALOG nvarchar(256) | STATISTICS_SCHEMA nvarchar(256) | STATISTICS_NAME nvarchar(256) | STATISTICS_TYPE intN[2] | COLUMN_NAME nvarchar(256) | COLUMN_GUID uniqueidentifier[16] | COLUMN_PROPID intN[4] | ORDINAL_POSITION intN[4] | SAMPLE_PCT intN[2] | LAST_UPDATE_TIME datetimeN[8] | NO_OF_RANGES intN[4] | COLUMN_CARDINALITY intN[8] | TUPLE_CARDINALITY intN[8] | TABLE_CARDINALITY intN[8] | AVG_COLUMN_LENGTH floatN[4]
+          ROW ["capdb", "dbo", "t1", "capdb", "dbo", "ix_t1_name", 5, "name", null, null, 1, 100, "2026-11-02 17:36:23.243333", 12, null, 20, 20, 11.100000381469727]
+          ROW ["capdb", "dbo", "t1", "capdb", "dbo", "ix_t1_name", 5, "id", null, null, 2, 100, "2026-11-02 17:36:23.243333", 12, null, 20, 20, 4.0]
+        {"tok": "DONEINPROC", "status": "0x0001", "cmd": 230, "rows": 2}
+        {"tok": "INFO", "number": 2528, "class": 0, "msg": "DBCC execution completed. If DBCC printed error messages, contact your system administrator.", "proc": "capdb.sys.sp_table_statistics2_rowset", "line": 105}
+        COLMETADATA TABLE_CATALOG nvarchar(256) | TABLE_SCHEMA nvarchar(256) | TABLE_NAME nvarchar(256) | STATISTICS_CATALOG nvarchar(256) | STATISTICS_SCHEMA nvarchar(256) | STATISTICS_NAME nvarchar(256) | STATISTICS_TYPE intN[2] | COLUMN_NAME nvarchar(256) | COLUMN_GUID uniqueidentifier[16] | COLUMN_PROPID intN[4] | ORDINAL_POSITION intN[4] | SAMPLE_PCT intN[2] | LAST_UPDATE_TIME datetimeN[8] | NO_OF_RANGES intN[4] | COLUMN_CARDINALITY intN[8] | TUPLE_CARDINALITY intN[8] | TABLE_CARDINALITY intN[8] | AVG_COLUMN_LENGTH floatN[4]
+          ROW ["capdb", "dbo", "t1", "capdb", "dbo", "PK__t1__3213E83F94ADCEBC", 5, "id", null, null, 1, 100, "2026-11-02 17:34:27.223333", 11, null, 20, 20, 4.0]
+        {"tok": "DONEINPROC", "status": "0x0001", "cmd": 230, "rows": 1}
+        {"tok": "INFO", "number": 2528, "class": 0, "msg": "DBCC execution completed. If DBCC printed error messages, contact your system administrator.", "proc": "capdb.sys.sp_table_statistics2_rowset", "line": 105}
+        {"tok": "DONEINPROC", "status": "0x0001", "cmd": 186, "rows": 0}
+        {"tok": "RETURNSTATUS", "value": 0}
+        {"tok": "DONEPROC", "status": "0x0000", "cmd": 224, "rows": 0}
+[15:03:11.300] [] #4 C>S SQL_BATCH[sid 0]: DBCC SHOW_STATISTICS(N'"capdb"."dbo"."t1"',"PK__t1__3213E83F94ADCEBC") WITH HISTOGRAM_STEPS
+[15:03:11.302] [] #4 S>C RESPONSE[sid 0]: COLMETADATA RANGE_HI_KEY int NOT NULL | RANGE_ROWS floatN[4] | EQ_ROWS floatN[4] | DISTINCT_RANGE_ROWS intN[8] | AVG_RANGE_ROWS floatN[4]
+          ROW [1, 0.05000000074505806, 0.05000000074505806, 1, 1.0]
+          ROW [3, 0.10000000149011612, 0.05000000074505806, 2, 1.0]
+          ROW [5, 0.10000000149011612, 0.05000000074505806, 2, 1.0]
+          ROW [7, 0.10000000149011612, 0.05000000074505806, 2, 1.0]
+          ROW [9, 0.10000000149011612, 0.05000000074505806, 2, 1.0]
+          ROW [11, 0.10000000149011612, 0.05000000074505806, 2, 1.0]
+          ROW [13, 0.10000000149011612, 0.05000000074505806, 2, 1.0]
+          ROW [15, 0.10000000149011612, 0.05000000074505806, 2, 1.0]
+          ROW [17, 0.10000000149011612, 0.05000000074505806, 2, 1.0]
+          ROW [19, 0.10000000149011612, 0.05000000074505806, 2, 1.0]
+          ROW [20, 0.05000000074505806, 0.05000000074505806, 1, 1.0]
+        {"tok": "DONE", "status": "0x0011", "cmd": 230, "rows": 11}
+        {"tok": "INFO", "number": 2528, "class": 0, "msg": "DBCC execution completed. If DBCC printed error messages, contact your system administrator.", "proc": "", "line": 1}
+        {"tok": "DONE", "status": "0x0000", "cmd": 230, "rows": 0}
+[15:03:11.302] [] #4 C>S TRANS_MGR[sid 0]: {"request": 8, "rest": "0000"}
+[15:03:11.307] [] #4 S>C RESPONSE[sid 0]: {"tok": "ENVCHANGE", "type": 10, "data": "00081c00000040000000"}
+        {"tok": "SESSIONSTATE"}
+        {"tok": "DONE", "status": "0x0000", "cmd": 253, "rows": 0}
+[15:03:11.307] [] #4 C>S RPC[sid 0]: sp_reset_connection()
+[15:03:11.307] [] #4 S>C RESPONSE[sid 0]: {"tok": "RETURNSTATUS", "value": 0}
+        {"tok": "DONEPROC", "status": "0x0000", "cmd": 224, "rows": 0}
+[15:03:11.312] [] #4 C>S SQL_BATCH[sid 0]: SET XACT_ABORT OFF
+[15:03:11.312] [] #4 S>C RESPONSE[sid 0]: {"tok": "DONE", "status": "0x0000", "cmd": 186, "rows": 0}
+[15:03:11.313] [] #4 C>S TRANS_MGR[sid 0]: {"request": 5, "rest": "0200"}
+[15:03:11.313] [] #4 S>C RESPONSE[sid 0]: {"tok": "ENVCHANGE", "type": 8, "data": "08230000004000000000"}
+        {"tok": "SESSIONSTATE"}
+        {"tok": "DONE", "status": "0x0000", "cmd": 253, "rows": 0}
+[15:03:11.313] [] #4 C>S RPC[sid 0]: [sys].sp_getschemalock(? intN[4] OUT=None, ? intN[8] OUT=None, ? nvarchar(36)='"capdb"."dbo"."t1"')
+[15:03:11.314] [] #4 S>C RESPONSE[sid 0]: {"tok": "RETURNSTATUS", "value": 0}
+        {"tok": "RETURNVALUE", "param": "", "type": "intN[4]", "value": 1}
+        {"tok": "RETURNVALUE", "param": "", "type": "intN[8]", "value": 198968673934662}
+        {"tok": "DONEPROC", "status": "0x0000", "cmd": 224, "rows": 0}
+[15:03:11.314] [] #4 C>S SQL_BATCH[sid 0]: SELECT SUSER_SNAME() AS who
+[15:03:11.315] [] #4 S>C RESPONSE[sid 0]: COLMETADATA who nvarchar(256)
+          ROW ["sa"]
+        {"tok": "DONE", "status": "0x0010", "cmd": 193, "rows": 1}
+[15:03:11.316] [] #4 C>S SMP_SYN: sid=1
+[15:03:11.316] [] #4 C>S RPC[sid 1]: sp_prepexec(? intN[4] OUT=0, ? ntext=None, ? ntext='SELECT COUNT(*) "Expr1004" FROM "capdb"."dbo"."t1" "Tbl1003" WHERE "Tbl1003"."id"<=(4)')
+[15:03:11.321] [] #4 S>C RESPONSE[sid 1]: COLMETADATA Expr1004 intN[4]
+          ROW [4]
+        {"tok": "DONEINPROC", "status": "0x0011", "cmd": 193, "rows": 1}
+        {"tok": "RETURNSTATUS", "value": 0}
+        {"tok": "RETURNVALUE", "param": "", "type": "intN[4]", "value": 2}
+        {"tok": "DONEPROC", "status": "0x0000", "cmd": 224, "rows": 0}
+[15:03:11.322] [] #4 C>S RPC[sid 0]: sp_unprepare(? intN[4]=2)
+[15:03:11.323] [] #4 S>C RESPONSE[sid 0]: {"tok": "RETURNSTATUS", "value": 0}
+        {"tok": "DONEPROC", "status": "0x0000", "cmd": 224, "rows": 0}
+[15:03:11.323] [] #4 C>S RPC[sid 0]: [sys].sp_releaseschemalock(? intN[4]=1)
+[15:03:11.323] [] #4 S>C RESPONSE[sid 0]: {"tok": "RETURNSTATUS", "value": 0}
+        {"tok": "DONEPROC", "status": "0x0000", "cmd": 224, "rows": 0}
+[15:03:11.323] [] #4 C>S TRANS_MGR[sid 0]: {"request": 8, "rest": "0000"}
+[15:03:11.324] [] #4 S>C RESPONSE[sid 0]: {"tok": "ENVCHANGE", "type": 10, "data": "00082300000040000000"}
+        {"tok": "SESSIONSTATE"}
+        {"tok": "DONE", "status": "0x0000", "cmd": 253, "rows": 0}
+[15:03:11.324] [] #4 C>S RPC[sid 0]: sp_reset_connection()
+[15:03:11.324] [] #4 S>C RESPONSE[sid 0]: {"tok": "RETURNSTATUS", "value": 0}
+        {"tok": "DONEPROC", "status": "0x0000", "cmd": 224, "rows": 0}
+[15:03:44.667] [] #1 -- CONNECT: ('192.168.16.2', 55971)
+[15:03:44.673] [] #1 C>S PRELOGIN: {"VERSION": "130300070000", "ENCRYPTION": "01", "INSTOPT": "00", "THREADID": "78c4139b", "MARS": "01", "TRACEID": "c01c28a4c1658d4da1e9bc618f3d56abf5e590a08306a8489158b619661b8d7103000000", "FEDAUTHREQUIRED": "01"}
+[15:03:44.690] [] #1 -- TLS: TLSv1.2 ECDHE-RSA-AES256-GCM-SHA384
+[15:03:44.690] [] #1 C>S LOGIN7: {"tds_version": "0x74000004", "packet_size": 0, "client_prog_ver": "0x07000000", "option_flags": [224, 1, 16, 16], "lcid": 1033, "HostName": "dbcc51ad460d", "UserName": "", "Password": "<0 chars>", "AppName": "Microsoft SQL Server", "ServerName": "tdscap-proxy-fed,14333", "features": [{"id": "0x01", "len": 0, "data": ""}, {"id": "0x09", "len": 1, "data": "02"}, {"id": "0x0A", "len": 1, "data": "01"}, {"id": "0x02", "len": 2, "library": 2, "echo": 1, "workflow": 1}], "CltIntName": "OLEDB", "Language": "", "Database": ""}
+[15:03:44.691] [] #1 S>C FEDAUTHINFO: sts=https://login.microsoftonline.com/<tenant-id> spn=api://<door-app-id> (client workflow 1)
+[15:03:44.942] [] #1 C>S FEDAUTH_CLAIMS: library=2 (claims, signature NOT verified here) {"aud": "<door-app-id>", "iss": "https://login.microsoftonline.com/<tenant-id>/v2.0", "ver": "2.0", "tid": "<tenant-id>", "azp": "<agent-app-id>", "oid": "<agent-sp-oid>", "roles": ["automation"], "lifetime_s": 3900}
+[15:03:45.093] [] #1 -- FEDAUTH_ACK: inserted
+[15:03:45.093] [] #1 S>C LOGIN_RESPONSE: {"tok": "ENVCHANGE", "type": 1, "data": ["master", "master"]}
+        {"tok": "INFO", "number": 5701, "class": 0, "msg": "Changed database context to 'master'.", "proc": "", "line": 1}
+        {"tok": "ENVCHANGE", "type": 7, "data": "050904d0003400"}
+        {"tok": "ENVCHANGE", "type": 2, "data": ["us_english", ""]}
+        {"tok": "INFO", "number": 5703, "class": 0, "msg": "Changed language setting to us_english.", "proc": "", "line": 1}
+        {"tok": "LOGINACK", "tds": "74000004", "prog": "Microsoft SQL Server\u0000\u0000"}
+        {"tok": "ENVCHANGE", "type": 4, "data": ["4096", "4096"]}
+        {"tok": "FEATUREEXTACK", "features": [["0x01", "000900608114ffe7ffff00020207010401000504"], ["0x09", "0201"], ["0x0A", "01"], ["0x02", ""]]}
+        {"tok": "DONE", "status": "0x0000", "cmd": 0, "rows": 0}
+[15:03:45.094] [] #1 C>S SMP_SYN: sid=0
+[15:03:45.094] [] #1 C>S SQL_BATCH[sid 0]: SELECT @@SPID
+[15:03:45.095] [] #1 S>C RESPONSE[sid 0]: COLMETADATA  smallint NOT NULL
+          ROW [64]
+        {"tok": "DONE", "status": "0x0010", "cmd": 193, "rows": 1}
+[15:03:45.095] [] #1 C>S SQL_BATCH[sid 0]: select collationname(0x0904D00034)
+[15:03:45.096] [] #1 S>C RESPONSE[sid 0]: COLMETADATA  nvarchar(256)
+          ROW ["SQL_Latin1_General_CP1_CI_AS"]
+        {"tok": "DONE", "status": "0x0010", "cmd": 193, "rows": 1}
+[15:03:45.096] [] #1 C>S RPC[sid 0]: sp_prepare(? intN[4] OUT=0, ? ntext=None, ? ntext='SELECT 1 AS who', ? intN[4]=1)
+[15:03:45.097] [] #1 S>C RESPONSE[sid 0]: COLMETADATA who int NOT NULL
+        {"tok": "DONEINPROC", "status": "0x0011", "cmd": 193, "rows": 0}
+        {"tok": "RETURNSTATUS", "value": 0}
+        {"tok": "RETURNVALUE", "param": "", "type": "intN[4]", "value": 1}
+        {"tok": "DONEPROC", "status": "0x0000", "cmd": 224, "rows": 0}
+[15:03:45.097] [] #1 C>S RPC[sid 0]: sp_unprepare(? intN[4]=1)
+[15:03:45.098] [] #1 S>C RESPONSE[sid 0]: {"tok": "RETURNSTATUS", "value": 0}
+        {"tok": "DONEPROC", "status": "0x0000", "cmd": 224, "rows": 0}
+[15:03:45.098] [] #1 C>S RPC[sid 0]: sp_reset_connection()
+[15:03:45.098] [] #1 S>C RESPONSE[sid 0]: {"tok": "RETURNSTATUS", "value": 0}
+        {"tok": "SESSIONSTATE"}
+        {"tok": "DONEPROC", "status": "0x0000", "cmd": 224, "rows": 0}
+[15:03:45.100] [] #1 C>S SQL_BATCH[sid 0]: SET XACT_ABORT OFF
+[15:03:45.100] [] #1 S>C RESPONSE[sid 0]: {"tok": "DONE", "status": "0x0000", "cmd": 186, "rows": 0}
+[15:03:45.101] [] #1 C>S TRANS_MGR[sid 0]: {"request": 5, "rest": "0200"}
+[15:03:45.101] [] #1 S>C RESPONSE[sid 0]: {"tok": "ENVCHANGE", "type": 8, "data": "08010000004000000000"}
+        {"tok": "SESSIONSTATE"}
+        {"tok": "DONE", "status": "0x0000", "cmd": 253, "rows": 0}
+[15:03:45.101] [] #1 C>S SQL_BATCH[sid 0]: SELECT 1 AS who
+[15:03:45.102] [] #1 S>C RESPONSE[sid 0]: COLMETADATA who int NOT NULL
+          ROW [1]
+        {"tok": "DONE", "status": "0x0010", "cmd": 193, "rows": 1}
+[15:03:45.102] [] #1 C>S TRANS_MGR[sid 0]: {"request": 8, "rest": "0000"}
+[15:03:45.102] [] #1 S>C RESPONSE[sid 0]: {"tok": "ENVCHANGE", "type": 10, "data": "00080100000040000000"}
+        {"tok": "SESSIONSTATE"}
+        {"tok": "DONE", "status": "0x0000", "cmd": 253, "rows": 0}
+[15:03:45.103] [] #1 C>S RPC[sid 0]: sp_reset_connection()
+[15:03:45.103] [] #1 S>C RESPONSE[sid 0]: {"tok": "RETURNSTATUS", "value": 0}
+        {"tok": "DONEPROC", "status": "0x0000", "cmd": 224, "rows": 0}
+[15:08:06.481] [] #1 C>S SMP_FIN: sid=0

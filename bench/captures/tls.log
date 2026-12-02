@@ -1,0 +1,49 @@
+[09:27:29.898] [] #1 -- CONNECT: ('192.168.16.2', 55297)
+[09:27:29.906] [] #1 C>S PRELOGIN: client ENCRYPTION=01
+[09:27:29.907] [] #1 S>C PRELOGIN_RESPONSE: to client ENCRYPTION=01
+[09:27:29.949] [] #1 -- TLS: TLSv1.2 ECDHE-RSA-AES256-GCM-SHA384
+[09:27:29.954] [] #1 C>S LOGIN7: {"tds_version": "0x74000004", "packet_size": 4096, "client_prog_ver": "0x07000000", "option_flags": [224, 3, 0, 16], "lcid": 1033, "HostName": "dbcc51ad460d", "UserName": "sa", "Password": "<21 chars>", "AppName": "SQLCMD", "ServerName": "tdscap-proxy-tls,14332", "features": [{"id": "0x10", "len": 124, "data": "31007c004d0053002d004f004400420043007c00310038002e0036002e0032002e0031007c007800"}, {"id": "0x01", "len": 0, "data": ""}, {"id": "0x09", "len": 1, "data": "01"}, {"id": "0x0A", "len": 1, "data": "01"}, {"id": "0x0B", "len": 0, "data": ""}], "CltIntName": "ODBC", "Language": "", "Database": ""}
+[09:27:30.120] [] #1 S>C RESPONSE: {"tok": "ENVCHANGE", "type": 1, "data": ["master", "master"]}
+        {"tok": "INFO", "number": 5701, "class": 0, "msg": "Changed database context to 'master'.", "proc": "", "line": 1}
+        {"tok": "ENVCHANGE", "type": 7, "data": "050904d0003400"}
+        {"tok": "ENVCHANGE", "type": 2, "data": ["us_english", ""]}
+        {"tok": "INFO", "number": 5703, "class": 0, "msg": "Changed language setting to us_english.", "proc": "", "line": 1}
+        {"tok": "LOGINACK", "tds": "74000004", "prog": "Microsoft SQL Server\u0000\u0000"}
+        {"tok": "ENVCHANGE", "type": 4, "data": ["4096", "4096"]}
+        {"tok": "FEATUREEXTACK", "features": [["0x01", "000900608114ffe7ffff00020207010401000504"], ["0x09", "0101"], ["0x0A", "01"], ["0x0B", "00"]]}
+        {"tok": "DONE", "status": "0x0000", "cmd": 0, "rows": 0}
+[09:27:30.127] [] #1 C>S SQL_BATCH: SET QUOTED_IDENTIFIER OFF
+[09:27:30.128] [] #1 S>C RESPONSE: {"tok": "SESSIONSTATE"}
+        {"tok": "DONE", "status": "0x0000", "cmd": 253, "rows": 0}
+[09:27:30.128] [] #1 C>S SQL_BATCH: SET TEXTSIZE 4096
+[09:27:30.129] [] #1 S>C RESPONSE: {"tok": "SESSIONSTATE"}
+        {"tok": "DONE", "status": "0x0000", "cmd": 190, "rows": 0}
+[09:27:30.130] [] #1 C>S SQL_BATCH: SET NOCOUNT ON; SELECT name FROM sys.databases WHERE name = 'capdb'; SELECT CAST(PASSWORD_PROBE AS int)
+[09:27:30.193] [] #1 S>C RESPONSE: {"tok": "ERROR", "number": 207, "class": 16, "msg": "Invalid column name 'PASSWORD_PROBE'.", "proc": "", "line": 1}
+        {"tok": "DONE", "status": "0x0002", "cmd": 253, "rows": 0}
+[09:27:30.198] [] #1 -- CLOSE: 
+[09:27:46.076] [] #2 -- CONNECT: ('192.168.16.2', 58871)
+[09:27:46.078] [] #2 C>S PRELOGIN: client ENCRYPTION=01
+[09:27:46.078] [] #2 S>C PRELOGIN_RESPONSE: to client ENCRYPTION=01
+[09:27:46.118] [] #2 -- TLS: TLSv1.2 ECDHE-RSA-AES256-GCM-SHA384
+[09:27:46.121] [] #2 C>S LOGIN7: {"tds_version": "0x74000004", "packet_size": 4096, "client_prog_ver": "0x07000000", "option_flags": [224, 3, 0, 16], "lcid": 1033, "HostName": "dbcc51ad460d", "UserName": "sa", "Password": "<21 chars>", "AppName": "SQLCMD", "ServerName": "tdscap-proxy-tls,14332", "features": [{"id": "0x10", "len": 124, "data": "31007c004d0053002d004f004400420043007c00310038002e0036002e0032002e0031007c007800"}, {"id": "0x01", "len": 0, "data": ""}, {"id": "0x09", "len": 1, "data": "01"}, {"id": "0x0A", "len": 1, "data": "01"}, {"id": "0x0B", "len": 0, "data": ""}], "CltIntName": "ODBC", "Language": "", "Database": ""}
+[09:27:46.281] [] #2 S>C RESPONSE: {"tok": "ENVCHANGE", "type": 1, "data": ["master", "master"]}
+        {"tok": "INFO", "number": 5701, "class": 0, "msg": "Changed database context to 'master'.", "proc": "", "line": 1}
+        {"tok": "ENVCHANGE", "type": 7, "data": "050904d0003400"}
+        {"tok": "ENVCHANGE", "type": 2, "data": ["us_english", ""]}
+        {"tok": "INFO", "number": 5703, "class": 0, "msg": "Changed language setting to us_english.", "proc": "", "line": 1}
+        {"tok": "LOGINACK", "tds": "74000004", "prog": "Microsoft SQL Server\u0000\u0000"}
+        {"tok": "ENVCHANGE", "type": 4, "data": ["4096", "4096"]}
+        {"tok": "FEATUREEXTACK", "features": [["0x01", "000900608114ffe7ffff00020207010401000504"], ["0x09", "0101"], ["0x0A", "01"], ["0x0B", "00"]]}
+        {"tok": "DONE", "status": "0x0000", "cmd": 0, "rows": 0}
+[09:27:46.287] [] #2 C>S SQL_BATCH: SET QUOTED_IDENTIFIER OFF
+[09:27:46.288] [] #2 S>C RESPONSE: {"tok": "SESSIONSTATE"}
+        {"tok": "DONE", "status": "0x0000", "cmd": 253, "rows": 0}
+[09:27:46.288] [] #2 C>S SQL_BATCH: SET TEXTSIZE 4096
+[09:27:46.288] [] #2 S>C RESPONSE: {"tok": "SESSIONSTATE"}
+        {"tok": "DONE", "status": "0x0000", "cmd": 190, "rows": 0}
+[09:27:46.290] [] #2 C>S SQL_BATCH: SELECT 1 AS x -- WITH PASSWORD = '<redacted>', SECRET = '<redacted>'
+[09:27:46.291] [] #2 S>C RESPONSE: COLMETADATA x int NOT NULL
+          ROW [1]
+        {"tok": "DONE", "status": "0x0010", "cmd": 193, "rows": 1}
+[09:27:46.297] [] #2 -- CLOSE: 

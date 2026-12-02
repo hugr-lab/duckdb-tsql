@@ -1,0 +1,20 @@
+
+(2 rows affected)
+
+(2 rows affected)
+n_remote
+--------
+2
+
+(1 rows affected)
+
+(1 rows affected)
+
+(1 rows affected)
+n_after_rollback
+----------------
+3
+
+(1 rows affected)
+
+(3 rows affected)

@@ -1,0 +1,618 @@
+#include "tsql_dialect.hpp"
+
+#include "duckdb/common/exception/parser_exception.hpp"
+#include "duckdb/common/string_util.hpp"
+#include "duckdb/parser/expression/case_expression.hpp"
+#include "duckdb/parser/expression/cast_expression.hpp"
+#include "duckdb/parser/expression/collate_expression.hpp"
+#include "duckdb/parser/expression/columnref_expression.hpp"
+#include "duckdb/parser/expression/comparison_expression.hpp"
+#include "duckdb/parser/expression/constant_expression.hpp"
+#include "duckdb/parser/expression/function_expression.hpp"
+#include "duckdb/parser/expression/operator_expression.hpp"
+#include "duckdb/parser/expression/parameter_expression.hpp"
+#include "duckdb/parser/expression/subquery_expression.hpp"
+#include "duckdb/parser/parsed_expression_iterator.hpp"
+#include "duckdb/parser/query_node/delete_query_node.hpp"
+#include "duckdb/parser/query_node/insert_query_node.hpp"
+#include "duckdb/parser/query_node/merge_query_node.hpp"
+#include "duckdb/parser/query_node/recursive_cte_node.hpp"
+#include "duckdb/parser/query_node/select_node.hpp"
+#include "duckdb/parser/query_node/set_operation_node.hpp"
+#include "duckdb/parser/query_node/update_query_node.hpp"
+#include "duckdb/parser/result_modifier.hpp"
+#include "duckdb/parser/statement/call_statement.hpp"
+#include "duckdb/parser/statement/delete_statement.hpp"
+#include "duckdb/parser/statement/insert_statement.hpp"
+#include "duckdb/parser/statement/merge_into_statement.hpp"
+#include "duckdb/parser/statement/select_statement.hpp"
+#include "duckdb/parser/statement/update_statement.hpp"
+#include "duckdb/parser/tableref/joinref.hpp"
+#include "duckdb/parser/tableref/pivotref.hpp"
+#include "duckdb/parser/tableref/subqueryref.hpp"
+
+namespace duckdb {
+
+namespace {
+
+using expr_ptr = unique_ptr<ParsedExpression>;
+using expr_list = vector<expr_ptr>;
+
+expr_ptr Function(const char *name, expr_list arguments) {
+	return make_uniq<FunctionExpression>(Identifier(name), std::move(arguments));
+}
+
+expr_ptr Function(const char *name, expr_ptr a) {
+	expr_list arguments;
+	arguments.push_back(std::move(a));
+	return Function(name, std::move(arguments));
+}
+
+expr_ptr Function(const char *name, expr_ptr a, expr_ptr b) {
+	expr_list arguments;
+	arguments.push_back(std::move(a));
+	arguments.push_back(std::move(b));
+	return Function(name, std::move(arguments));
+}
+
+expr_ptr Operator(const char *op, expr_ptr a, expr_ptr b) {
+	expr_list arguments;
+	arguments.push_back(std::move(a));
+	arguments.push_back(std::move(b));
+	return make_uniq<FunctionExpression>(Identifier(op), std::move(arguments), nullptr, nullptr, false, true);
+}
+
+expr_ptr Constant(const Value &value) {
+	return ConstantExpression::FromValue(value);
+}
+
+//===--------------------------------------------------------------------===//
+// Date parts
+//===--------------------------------------------------------------------===//
+
+//! The canonical name of a T-SQL datepart (an identifier like dd, mm, yyyy, or its full name)
+string DatePart(const ParsedExpression &expr, const string &function) {
+	string part;
+	if (expr.GetExpressionClass() == ExpressionClass::COLUMN_REF) {
+		auto &column = expr.Cast<ColumnRefExpression>();
+		if (!column.IsQualified()) {
+			part = StringUtil::Lower(column.GetColumnName().GetIdentifierName());
+		}
+	}
+	static const unordered_map<string, string> PARTS {{"year", "year"},
+	                                                  {"yy", "year"},
+	                                                  {"yyyy", "year"},
+	                                                  {"quarter", "quarter"},
+	                                                  {"qq", "quarter"},
+	                                                  {"q", "quarter"},
+	                                                  {"month", "month"},
+	                                                  {"mm", "month"},
+	                                                  {"m", "month"},
+	                                                  {"dayofyear", "dayofyear"},
+	                                                  {"dy", "dayofyear"},
+	                                                  {"y", "dayofyear"},
+	                                                  {"day", "day"},
+	                                                  {"dd", "day"},
+	                                                  {"d", "day"},
+	                                                  {"week", "week"},
+	                                                  {"wk", "week"},
+	                                                  {"ww", "week"},
+	                                                  {"weekday", "weekday"},
+	                                                  {"dw", "weekday"},
+	                                                  {"w", "weekday"},
+	                                                  {"hour", "hour"},
+	                                                  {"hh", "hour"},
+	                                                  {"minute", "minute"},
+	                                                  {"mi", "minute"},
+	                                                  {"n", "minute"},
+	                                                  {"second", "second"},
+	                                                  {"ss", "second"},
+	                                                  {"s", "second"},
+	                                                  {"millisecond", "millisecond"},
+	                                                  {"ms", "millisecond"},
+	                                                  {"microsecond", "microsecond"},
+	                                                  {"mcs", "microsecond"},
+	                                                  {"nanosecond", "nanosecond"},
+	                                                  {"ns", "nanosecond"},
+	                                                  {"iso_week", "isoweek"},
+	                                                  {"isowk", "isoweek"},
+	                                                  {"isoww", "isoweek"},
+	                                                  {"tzoffset", "tzoffset"},
+	                                                  {"tz", "tzoffset"}};
+	auto entry = PARTS.find(part);
+	if (entry == PARTS.end()) {
+		throw ParserException("%s: unknown datepart '%s'", function, expr.ToString());
+	}
+	return entry->second;
+}
+
+//! DATEADD(part, n, d) -> d + to_<unit>(n)
+expr_ptr DateAdd(expr_list &args) {
+	auto part = DatePart(*args[0], "DATEADD");
+	auto number = std::move(args[1]);
+	auto date = std::move(args[2]);
+	const char *unit;
+	if (part == "year") {
+		unit = "to_years";
+	} else if (part == "quarter") {
+		unit = "to_months";
+		number = Operator("*", std::move(number), Constant(Value::INTEGER(3)));
+	} else if (part == "month") {
+		unit = "to_months";
+	} else if (part == "week") {
+		unit = "to_days";
+		number = Operator("*", std::move(number), Constant(Value::INTEGER(7)));
+	} else if (part == "day" || part == "dayofyear" || part == "weekday") {
+		unit = "to_days";
+	} else if (part == "hour") {
+		unit = "to_hours";
+	} else if (part == "minute") {
+		unit = "to_minutes";
+	} else if (part == "second") {
+		unit = "to_seconds";
+	} else if (part == "millisecond") {
+		unit = "to_milliseconds";
+	} else if (part == "microsecond") {
+		unit = "to_microseconds";
+	} else if (part == "nanosecond") {
+		unit = "to_microseconds";
+		number = Operator("//", std::move(number), Constant(Value::INTEGER(1000)));
+	} else {
+		throw ParserException("DATEADD: datepart '%s' is not supported", part);
+	}
+	return Operator("+", std::move(date), Function(unit, std::move(number)));
+}
+
+//! DATEPART(part, d) / DATENAME(part, d)
+expr_ptr DatePartOf(expr_list &args, bool name) {
+	auto part = DatePart(*args[0], name ? "DATENAME" : "DATEPART");
+	auto date = std::move(args[1]);
+	if (name && part == "month") {
+		return Function("monthname", std::move(date));
+	}
+	if (name && part == "weekday") {
+		return Function("dayname", std::move(date));
+	}
+	expr_ptr result;
+	if (part == "weekday") {
+		// T-SQL counts from Sunday = 1 (DATEFIRST 7, the us_english default)
+		result = Operator("+", Function("dayofweek", std::move(date)), Constant(Value::INTEGER(1)));
+	} else if (part == "isoweek") {
+		result = Function("week", std::move(date));
+	} else if (part == "tzoffset") {
+		result = Operator("//", Function("timezone_hour", std::move(date)), Constant(Value::INTEGER(1)));
+	} else {
+		result = Function("date_part", Constant(Value(part)), std::move(date));
+	}
+	if (name) {
+		return make_uniq<CastExpression>(LogicalType::VARCHAR, std::move(result));
+	}
+	return result;
+}
+
+//===--------------------------------------------------------------------===//
+// Functions
+//===--------------------------------------------------------------------===//
+
+void CheckArity(const string &name, const expr_list &args, idx_t min, idx_t max) {
+	if (args.size() < min || args.size() > max) {
+		throw ParserException("%s takes %d to %d arguments, got %d", StringUtil::Upper(name), min, max, args.size());
+	}
+}
+
+//! The DuckDB expression for a T-SQL builtin function, or nullptr when the call stays as it is
+expr_ptr MapFunction(FunctionExpression &function) {
+	auto &qualified = function.GetQualifiedName();
+	if (!qualified.Schema().empty() || !qualified.Catalog().empty() || function.IsOperator()) {
+		return nullptr;
+	}
+	auto name = StringUtil::Lower(function.FunctionName().GetIdentifierName());
+	for (auto &argument : function.GetArguments()) {
+		if (argument.HasName()) {
+			// T-SQL builtins take no named arguments: a call with them is not one of ours
+			return nullptr;
+		}
+	}
+	expr_list args;
+	for (auto &argument : function.GetArgumentsMutable()) {
+		args.push_back(std::move(argument.GetExpressionMutable()));
+	}
+	auto restore = [&]() {
+		auto &arguments = function.GetArgumentsMutable();
+		for (idx_t i = 0; i < args.size(); i++) {
+			arguments[i].GetExpressionMutable() = std::move(args[i]);
+		}
+		return nullptr;
+	};
+	if (name == "isnull") {
+		CheckArity(name, args, 2, 2);
+		return make_uniq<OperatorExpression>(ExpressionType::OPERATOR_COALESCE, std::move(args[0]), std::move(args[1]));
+	}
+	if (name == "iif") {
+		CheckArity(name, args, 3, 3);
+		auto result = make_uniq<CaseExpression>();
+		CaseCheck check;
+		check.when_expr = std::move(args[0]);
+		check.then_expr = std::move(args[1]);
+		result->CaseChecksMutable().push_back(std::move(check));
+		result->ElseMutable() = std::move(args[2]);
+		return std::move(result);
+	}
+	if (name == "len") {
+		CheckArity(name, args, 1, 1);
+		// LEN does not count trailing spaces
+		return Function("length", Function("rtrim", std::move(args[0])));
+	}
+	if (name == "datalength") {
+		CheckArity(name, args, 1, 1);
+		return Function("strlen", std::move(args[0]));
+	}
+	if (name == "getdate" || name == "sysdatetime") {
+		CheckArity(name, args, 0, 0);
+		return Function("current_localtimestamp", expr_list());
+	}
+	if (name == "getutcdate" || name == "sysutcdatetime") {
+		CheckArity(name, args, 0, 0);
+		return Function("timezone", Constant(Value("UTC")), Function("now", expr_list()));
+	}
+	if (name == "sysdatetimeoffset") {
+		CheckArity(name, args, 0, 0);
+		return Function("now", expr_list());
+	}
+	if (name == "newid") {
+		CheckArity(name, args, 0, 0);
+		return Function("gen_random_uuid", expr_list());
+	}
+	if (name == "charindex") {
+		CheckArity(name, args, 2, 3);
+		if (args.size() == 2) {
+			return Function("instr", std::move(args[1]), std::move(args[0]));
+		}
+		// CHARINDEX(find, s, start): 1-based position in s, 0 when absent
+		auto start = std::move(args[2]);
+		auto found = Function("instr", Function("substr", std::move(args[1]), start->Copy()), std::move(args[0]));
+		auto result = make_uniq<CaseExpression>();
+		CaseCheck check;
+		check.when_expr =
+		    make_uniq<ComparisonExpression>(ExpressionType::COMPARE_EQUAL, found->Copy(), Constant(Value::INTEGER(0)));
+		check.then_expr = Constant(Value::INTEGER(0));
+		result->CaseChecksMutable().push_back(std::move(check));
+		result->ElseMutable() =
+		    Operator("-", Operator("+", std::move(found), std::move(start)), Constant(Value::INTEGER(1)));
+		return std::move(result);
+	}
+	if (name == "replicate") {
+		CheckArity(name, args, 2, 2);
+		return Function("repeat", std::move(args[0]), std::move(args[1]));
+	}
+	if (name == "space") {
+		CheckArity(name, args, 1, 1);
+		return Function("repeat", Constant(Value(" ")), std::move(args[0]));
+	}
+	if (name == "stuff") {
+		CheckArity(name, args, 4, 4);
+		// STUFF(s, start, length, insert)
+		auto head = Function("substr", args[0]->Copy(), Constant(Value::INTEGER(1)));
+		head->Cast<FunctionExpression>().GetArgumentsMutable().emplace_back(
+		    Operator("-", args[1]->Copy(), Constant(Value::INTEGER(1))));
+		auto tail = Function("substr", std::move(args[0]), Operator("+", std::move(args[1]), std::move(args[2])));
+		expr_list parts;
+		parts.push_back(std::move(head));
+		parts.push_back(std::move(args[3]));
+		parts.push_back(std::move(tail));
+		return Function("concat", std::move(parts));
+	}
+	if (name == "square") {
+		CheckArity(name, args, 1, 1);
+		return Function("power", std::move(args[0]), Constant(Value::INTEGER(2)));
+	}
+	if (name == "log") {
+		CheckArity(name, args, 1, 2);
+		if (args.size() == 1) {
+			// T-SQL LOG is the natural logarithm; DuckDB's log is base 10
+			return Function("ln", std::move(args[0]));
+		}
+		return Function("log", std::move(args[1]), std::move(args[0]));
+	}
+	if (name == "atn2") {
+		CheckArity(name, args, 2, 2);
+		return Function("atan2", std::move(args[0]), std::move(args[1]));
+	}
+	if (name == "dateadd") {
+		CheckArity(name, args, 3, 3);
+		return DateAdd(args);
+	}
+	if (name == "datediff" || name == "datediff_big") {
+		CheckArity(name, args, 3, 3);
+		auto part = DatePart(*args[0], "DATEDIFF");
+		expr_list diff;
+		diff.push_back(Constant(Value(part == "weekday" || part == "dayofyear" ? "day" : part)));
+		diff.push_back(std::move(args[1]));
+		diff.push_back(std::move(args[2]));
+		return Function("date_diff", std::move(diff));
+	}
+	if (name == "datepart") {
+		CheckArity(name, args, 2, 2);
+		return DatePartOf(args, false);
+	}
+	if (name == "datename") {
+		CheckArity(name, args, 2, 2);
+		return DatePartOf(args, true);
+	}
+	if (name == "eomonth") {
+		CheckArity(name, args, 1, 2);
+		auto date = std::move(args[0]);
+		if (args.size() == 2) {
+			date = Operator("+", std::move(date), Function("to_months", std::move(args[1])));
+		}
+		return Function("last_day", std::move(date));
+	}
+	if (name == "datefromparts") {
+		CheckArity(name, args, 3, 3);
+		return Function("make_date", std::move(args));
+	}
+	if (name == "isnumeric") {
+		CheckArity(name, args, 1, 1);
+		auto result = make_uniq<CaseExpression>();
+		CaseCheck check;
+		check.when_expr =
+		    make_uniq<OperatorExpression>(ExpressionType::OPERATOR_IS_NOT_NULL,
+		                                  make_uniq<CastExpression>(LogicalType::DOUBLE, std::move(args[0]), true));
+		check.then_expr = Constant(Value::INTEGER(1));
+		result->CaseChecksMutable().push_back(std::move(check));
+		result->ElseMutable() = Constant(Value::INTEGER(0));
+		return std::move(result);
+	}
+	if (name == "db_name" && args.empty()) {
+		return Function("current_database", expr_list());
+	}
+	if (name == "schema_name" && args.empty()) {
+		return Function("current_schema", expr_list());
+	}
+	if ((name == "suser_sname" || name == "suser_name" || name == "user_name" || name == "system_user") &&
+	    args.empty()) {
+		return Function("tsql_global", Constant(Value("user")));
+	}
+	return restore();
+}
+
+//===--------------------------------------------------------------------===//
+// Collations: SQL Server collation names onto DuckDB's
+//===--------------------------------------------------------------------===//
+
+//! nocase / noaccent / binary for a SQL Server collation name; the name unchanged when it is not one
+string MapCollation(const string &collation, bool &binary) {
+	binary = false;
+	auto upper = StringUtil::Upper(collation);
+	bool sql_server = StringUtil::Contains(upper, "_CI_") || StringUtil::Contains(upper, "_CS_") ||
+	                  StringUtil::EndsWith(upper, "_BIN") || StringUtil::EndsWith(upper, "_BIN2") ||
+	                  StringUtil::Contains(upper, "_BIN2_") || StringUtil::Contains(upper, "_BIN_");
+	if (!sql_server) {
+		return collation;
+	}
+	if (StringUtil::Contains(upper, "_BIN")) {
+		binary = true;
+		return string();
+	}
+	bool case_insensitive = StringUtil::Contains(upper, "_CI");
+	bool accent_insensitive = StringUtil::Contains(upper, "_AI");
+	if (case_insensitive && accent_insensitive) {
+		return "nocase.noaccent";
+	}
+	if (case_insensitive) {
+		return "nocase";
+	}
+	if (accent_insensitive) {
+		return "noaccent";
+	}
+	binary = true;
+	return string();
+}
+
+//===--------------------------------------------------------------------===//
+// The walk
+//===--------------------------------------------------------------------===//
+
+//! TOP is a LIMIT written before the select list: it applies after ORDER BY
+void PlaceTopAfterOrder(QueryNode &node) {
+	auto &modifiers = node.modifiers;
+	for (idx_t i = 0; i < modifiers.size(); i++) {
+		if (modifiers[i]->type != ResultModifierType::LIMIT_MODIFIER) {
+			continue;
+		}
+		idx_t last_order = i;
+		for (idx_t j = i + 1; j < modifiers.size(); j++) {
+			if (modifiers[j]->type == ResultModifierType::ORDER_MODIFIER) {
+				last_order = j;
+			}
+		}
+		if (last_order == i) {
+			continue;
+		}
+		auto limit = std::move(modifiers[i]);
+		modifiers.erase(modifiers.begin() + NumericCast<int64_t>(i));
+		modifiers.insert(modifiers.begin() + NumericCast<int64_t>(last_order), std::move(limit));
+		return;
+	}
+}
+
+class Rewriter {
+public:
+	void Statement(SQLStatement &statement) {
+		switch (statement.type) {
+		case StatementType::SELECT_STATEMENT:
+			Node(*statement.Cast<SelectStatement>().node);
+			break;
+		case StatementType::INSERT_STATEMENT:
+			Node(*statement.Cast<InsertStatement>().node);
+			break;
+		case StatementType::UPDATE_STATEMENT:
+			Node(*statement.Cast<UpdateStatement>().node);
+			break;
+		case StatementType::DELETE_STATEMENT:
+			Node(*statement.Cast<DeleteStatement>().node);
+			break;
+		case StatementType::MERGE_INTO_STATEMENT:
+			Node(*statement.Cast<MergeIntoStatement>().node);
+			break;
+		case StatementType::CALL_STATEMENT:
+			Expression(statement.Cast<CallStatement>().function);
+			break;
+		default:
+			break;
+		}
+	}
+
+private:
+	void Node(QueryNode &node) {
+		NodeTree(node);
+		ParsedExpressionIterator::EnumerateQueryNodeChildren(node, [&](expr_ptr &child) { Expression(child); });
+	}
+
+	//! node-level fixes for this node and every query node nested in it through table refs and CTEs
+	void NodeTree(QueryNode &node) {
+		PlaceTopAfterOrder(node);
+		for (auto &cte : node.cte_map.map) {
+			if (cte.second->query_node) {
+				NodeTree(*cte.second->query_node);
+			}
+		}
+		switch (node.type) {
+		case QueryNodeType::SELECT_NODE: {
+			auto &select = node.Cast<SelectNode>();
+			if (select.from_table) {
+				RefTree(*select.from_table);
+			}
+			break;
+		}
+		case QueryNodeType::SET_OPERATION_NODE:
+			for (auto &child : node.Cast<SetOperationNode>().children) {
+				NodeTree(*child);
+			}
+			break;
+		case QueryNodeType::RECURSIVE_CTE_NODE: {
+			auto &cte = node.Cast<RecursiveCTENode>();
+			NodeTree(*cte.left);
+			NodeTree(*cte.right);
+			break;
+		}
+		case QueryNodeType::INSERT_QUERY_NODE: {
+			auto &insert = node.Cast<InsertQueryNode>();
+			if (insert.select_statement) {
+				NodeTree(*insert.select_statement->node);
+			}
+			break;
+		}
+		case QueryNodeType::UPDATE_QUERY_NODE: {
+			auto &update = node.Cast<UpdateQueryNode>();
+			if (update.from_table) {
+				RefTree(*update.from_table);
+			}
+			break;
+		}
+		case QueryNodeType::DELETE_QUERY_NODE:
+			for (auto &using_clause : node.Cast<DeleteQueryNode>().using_clauses) {
+				RefTree(*using_clause);
+			}
+			break;
+		case QueryNodeType::MERGE_QUERY_NODE: {
+			auto &merge = node.Cast<MergeQueryNode>();
+			if (merge.source) {
+				RefTree(*merge.source);
+			}
+			break;
+		}
+		default:
+			break;
+		}
+	}
+
+	void RefTree(TableRef &ref) {
+		switch (ref.type) {
+		case TableReferenceType::JOIN: {
+			auto &join = ref.Cast<JoinRef>();
+			RefTree(*join.left);
+			RefTree(*join.right);
+			break;
+		}
+		case TableReferenceType::SUBQUERY:
+			NodeTree(*ref.Cast<SubqueryRef>().subquery->node);
+			break;
+		case TableReferenceType::PIVOT:
+			RefTree(*ref.Cast<PivotRef>().source);
+			break;
+		default:
+			break;
+		}
+	}
+
+	void Expression(expr_ptr &expr) {
+		if (!expr) {
+			return;
+		}
+		ParsedExpressionIterator::EnumerateChildren(*expr, [&](expr_ptr &child) { Expression(child); });
+		switch (expr->GetExpressionClass()) {
+		case ExpressionClass::SUBQUERY:
+			Node(*expr->Cast<SubqueryExpression>().SubqueryMutable()->node);
+			break;
+		case ExpressionClass::COLUMN_REF:
+			Variable(expr);
+			break;
+		case ExpressionClass::FUNCTION: {
+			auto mapped = MapFunction(expr->Cast<FunctionExpression>());
+			if (mapped) {
+				mapped->SetAlias(expr->GetAlias());
+				expr = std::move(mapped);
+			}
+			break;
+		}
+		case ExpressionClass::COLLATE: {
+			auto &collate = expr->Cast<CollateExpression>();
+			bool binary;
+			auto mapped = MapCollation(collate.Collation(), binary);
+			if (binary) {
+				auto child = std::move(collate.ChildMutable());
+				child->SetAlias(expr->GetAlias());
+				expr = std::move(child);
+			} else if (mapped != collate.Collation()) {
+				auto replacement = make_uniq<CollateExpression>(mapped, std::move(collate.ChildMutable()));
+				replacement->SetAlias(expr->GetAlias());
+				expr = std::move(replacement);
+			}
+			break;
+		}
+		default:
+			break;
+		}
+	}
+
+	//! @name -> parameter $name, @@name -> tsql_global('name')
+	void Variable(expr_ptr &expr) {
+		auto &column = expr->Cast<ColumnRefExpression>();
+		if (column.IsQualified()) {
+			return;
+		}
+		auto &name = column.GetColumnName().GetIdentifierName();
+		if (StringUtil::StartsWith(name, "@@")) {
+			auto replacement = Function("tsql_global", Constant(Value(StringUtil::Lower(name.substr(2)))));
+			replacement->SetAlias(expr->GetAlias());
+			expr = std::move(replacement);
+			return;
+		}
+		if (StringUtil::StartsWith(name, "@")) {
+			auto parameter = make_uniq<ParameterExpression>();
+			parameter->IdentifierMutable() = Identifier(name.substr(1));
+			parameter->SetAlias(expr->GetAlias());
+			expr = std::move(parameter);
+		}
+	}
+};
+
+} // namespace
+
+void TsqlRewriteStatement(SQLStatement &statement) {
+	Rewriter rewriter;
+	rewriter.Statement(statement);
+}
+
+} // namespace duckdb

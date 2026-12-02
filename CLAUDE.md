@@ -1,0 +1,100 @@
+# duckdb-tsql - Development Guidelines
+
+**T-SQL for DuckDB.** One extension, `tsql`: a dialect for DuckDB's PEG parser that parses T-SQL into DuckDB's own
+AST (a batch starts with the marker `TSQL`), and a TDS server - the door - so that a SQL Server linked server, SSMS,
+sqlcmd, Elastic Query and Power BI talk to DuckDB as to a SQL Server. It serves on its own, as quack does; duckdb-acl
+joins through hooks named in settings.
+
+Read **[specs/001-tsql-extension/spec.md](specs/001-tsql-extension/spec.md)** for the decisions the repository starts
+from and **[docs/design.md](docs/design.md)** for the whole design: the dialect, the door, authentication, what acl
+needs, the hugr cluster, the SQL Server recipes and what clients send (captured on the bench). The research behind
+them is local and gitignored: `design/001-founding-research/` (Russian; the door's dated decisions in `tds-door.md`,
+the function catalog in `functions/`).
+
+## Technology
+
+- **Language**: C++17 (DuckDB extension standard).
+- **Pins** - one release line, bumped together in one commit (`docs/UPDATING.md`):
+
+  | Piece | Where | Pin |
+  | --- | --- | --- |
+  | duckdb | submodule `duckdb/` | `v2.0.1` (`8d78114e90a`), the v2.0-cyanoptera line |
+  | extension-ci-tools | submodule `extension-ci-tools/` | branch `v2.0-cyanoptera` |
+  | CI reusable workflows | `.github/workflows/distribution.yml` | `@v2.0-cyanoptera`, `duckdb_version: v2.0.1` |
+  | mssql-extension (the TDS codec) | submodule `third_party/mssql-extension/`, when the door lands | a commit on main; its codec files compile clean at `873ca414` (2026-12-02) |
+
+- **Dependencies**: none yet. The door brings `openssl` and `simdutf` through vcpkg at mssql-extension's overrides
+  (openssl 3.6.0, simdutf 6.1.1): since DuckDB v2.0.1 two extensions built together may not override one port
+  differently.
+- **Platforms**: Linux, macOS, Windows; **no wasm** (the door needs sockets).
+
+## Project structure
+
+```text
+src/
+  tsql_extension.cpp     # entry: the dialect, tsql_transpile, the T-SQL types and functions
+  tsql_tokenizer.cpp     # lexical rewrites ([name], @v, #t, 0x..) with offsets mapped back to the source
+  tsql_dialect.cpp       # the grammar delta on DuckDB's PEG grammar
+  tsql_rewriter.cpp      # the AST rewrites: TOP, variables, collations, function mappings
+  include/
+test/sql/                # sqllogictests: parsing (tsql_transpile) and execution through TSQL
+bench/                   # a logging TDS proxy in front of SQL Server 2025, scenarios, Entra and Azure recipes,
+                         #   captures of what clients send (bench/README.md)
+docs/design.md           # the design
+specs/                   # one lightweight spec per feature, NNN-slug/spec.md (specs/README.md)
+scripts/ci/              # smoke_load.sh, assert_ran.sh
+design/                  # LOCAL, gitignored: research topics NNN-topic/
+```
+
+## Commands
+
+```sh
+git submodule update --init         # no --recursive: nothing below the submodules is needed
+GEN=ninja make                      # release: duckdb CLI + unittest + tsql (statically linked, and the loadable)
+GEN=ninja make debug
+
+build/release/test/unittest 'test/sql/*'    # the sqllogictest suite (what CI runs)
+scripts/ci/smoke_load.sh                    # the loadable, out of tree: tsql_transpile and a TSQL batch
+find src \( -name '*.cpp' -o -name '*.hpp' \) | xargs clang-format -i   # pin: clang_format==11.0.1 (pip)
+make format-check                           # duckdb's format.py over src + test
+make tidy-check                             # clang-tidy over src; what the distribution's code-quality job runs
+```
+
+Build outputs: CLI `build/release/duckdb`, loadable `build/release/extension/tsql/tsql.duckdb_extension`, test binary
+`build/release/test/unittest`.
+
+The bench needs Docker (`bench/docker/up.sh`); its Entra and Azure parts create app registrations and paid resources
+- run them only with the owner's go-ahead, and tear them down after (`entra/down.sh`, `azure/down.sh`).
+
+**Test rules**: a `.test` file's `# group:` equals its directory name (`[sql]`) - duckdb's `format.py` rewrites
+anything else. `require <ext>` resolves only statically linked extensions and duckdb's autoloadable list (ICU is
+statically linked for the tests). CI's `scripts/ci/assert_ran.sh` floor keeps a silently skipped suite from passing.
+
+## Code style
+
+- DuckDB's conventions: tabs for indentation, at most 120 columns, `[u]int(8..64)_t` and `idx_t`,
+  `unique_ptr`/`optional_ptr`/`reference`, never raw pointers or `const_cast`, braces always, short comments.
+  `clang-format` (pin 11.0.1) before committing.
+- Names: files `snake_case`, types and functions `PascalCase`, variables `snake_case`.
+- Prefer sqllogictest; every feature lands with tests. A grammar change lands with `tsql_transpile` cases showing
+  what the T-SQL becomes.
+- mssql-extension's files are compiled as they are, never edited here; what tsql needs from them goes upstream.
+
+## Security rules
+
+- Passwords, tokens and session handles never reach a log, an error message or an audit event. Credentials reach
+  hooks as bound parameters, never as SQL text.
+- A `tsql_login` secret holds a verifier, never the password.
+- The bench's `.env*`, `tls/` and `logs*/` are never committed; captures carry placeholders for tenant and application
+  ids, and the proxy redacts `PASSWORD = '...'` and `SECRET = '...'` only - check a capture before committing it.
+
+## License
+
+Business Source License 1.1, as hugr-node and tresor-server (`LICENSE`). Code from others keeps its license and is
+listed in `NOTICE`: keep it current - the door will compile mssql-extension's codec files (MIT, hugr lab) in, and
+they go there with it.
+
+## Process
+
+One spec per feature in `specs/` (`specs/README.md`): write it first, implement with tests, keep it current, set its
+status when it lands, supersede rather than rewrite.

@@ -1,0 +1,42 @@
+# duckdb-tsql
+
+T-SQL for DuckDB: a dialect for DuckDB's PEG parser that parses T-SQL into DuckDB's own AST, and (planned) a TDS
+server so that SQL Server, Power BI, SSMS and Azure SQL Elastic Query talk to DuckDB as to a SQL Server.
+
+```sql
+LOAD tsql;
+SET allow_parser_override_extension = 'fallback';
+
+TSQL SELECT TOP 2 [name], ISNULL(total, 0) AS total, IIF(total > 100, 'vip', 'regular') AS tier
+FROM dbo.customers ORDER BY total DESC;
+
+SELECT tsql_transpile('SELECT TOP 5 * FROM [dbo].[orders] WHERE created >= DATEADD(month, -1, GETDATE())');
+```
+
+**Status**: a prototype (2026-12). The dialect parses most of T-SQL's query and DML surface (CTEs, subqueries, TOP,
+OFFSET/FETCH, MERGE, EXEC); the door exists as a bench proxy only. Built against DuckDB v2.0.1.
+
+## Layout
+
+| path | what |
+| --- | --- |
+| `src/` | the extension: tokenizer (lexical rewrites), dialect (grammar delta), rewriter (functions, variables, collations), entry point |
+| `test/sql/` | sqllogictests: parsing (`tsql_transpile`) and execution through the `TSQL` marker |
+| `docs/design.md` | the design: dialect, door, authentication, acl and hugr integration, SQL Server recipes, what clients send |
+| `specs/` | one spec per feature: [specs/README.md](specs/README.md) |
+| `bench/` | a logging TDS proxy, SQL Server scenarios, Entra and Azure recipes, captures - see [bench/README.md](bench/README.md) |
+
+## Build and test
+
+```sh
+git submodule update --init            # duckdb (v2.0.1) and extension-ci-tools (v2.0-cyanoptera)
+GEN=ninja make
+build/release/test/unittest 'test/sql/*'
+scripts/ci/smoke_load.sh               # the built file loads from outside the tree
+```
+
+## License
+
+[Business Source License 1.1](LICENSE): free in production, embedding included; a commercial licence only to offer it
+to others as a hosted or managed service. Each version becomes Apache-2.0 four years after its release. Parts that
+come from others under MIT are listed in [NOTICE](NOTICE).

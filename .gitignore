@@ -1,0 +1,34 @@
+build
+.idea
+cmake-build-debug
+duckdb_unittest_tempdir/
+.DS_Store
+testext
+test/python/__pycache__/
+.Rhistory
+
+# IDE / clangd caches
+.cache/
+.vscode/*.log
+
+# local design / research scratch (not committed)
+design/
+
+# local environment config
+.env
+
+# local vcpkg checkout + artifacts (make vcpkg-setup, once the door brings dependencies)
+vcpkg/
+vcpkg_installed/
+
+# python bytecode from the bench scripts
+__pycache__/
+*.pyc
+
+# bench: secrets, keys and fresh captures never go in
+bench/.env
+bench/.env.*
+!bench/.env.example
+bench/tls/
+bench/logs/
+bench/logs-*/

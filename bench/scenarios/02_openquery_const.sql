@@ -1,0 +1,1 @@
+SELECT * FROM OPENQUERY(DUCK, 'SELECT 1 AS a, N''x'' AS b, CAST(1.5 AS decimal(10,2)) AS c');

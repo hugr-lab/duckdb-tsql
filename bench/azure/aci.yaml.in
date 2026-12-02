@@ -1,0 +1,60 @@
+# ACI container group: SQL Server 2025 (port 14331 inside), the logging proxy on the public 1433 with TLS inside
+# PRELOGIN, and certbot (HTTP-01 on port 80) writing a Let's Encrypt certificate for the group's FQDN into a shared
+# emptyDir the proxy reads per connection. Rendered by azure/up.sh into a 0600 temp file and removed after the create.
+apiVersion: '2023-05-01'
+location: {{LOC}}
+name: tsql-eq
+type: Microsoft.ContainerInstance/containerGroups
+tags: {purpose: tsql-elastic-query-bench}
+properties:
+  osType: Linux
+  restartPolicy: OnFailure
+  ipAddress:
+    type: Public
+    dnsNameLabel: tsql-eq-{{SUFFIX}}
+    ports:
+    - {protocol: TCP, port: 1433}
+    - {protocol: TCP, port: 80}
+  volumes:
+  - name: src
+    secret:
+      proxy.py: {{PROXY_B64}}
+  - name: certs
+    emptyDir: {}
+  containers:
+  - name: mssql
+    properties:
+      image: mcr.microsoft.com/mssql/server:2025-latest
+      environmentVariables:
+      - {name: ACCEPT_EULA, value: 'Y'}
+      - {name: MSSQL_PID, value: Developer}
+      - {name: MSSQL_TCP_PORT, value: '14331'}
+      - {name: MSSQL_SA_PASSWORD, secureValue: '{{ACI_SA_PASSWORD}}'}
+      resources: {requests: {cpu: 2, memoryInGB: 4}}
+  - name: proxy
+    properties:
+      image: python:3.11-slim
+      command: [python, -u, /cap/src/proxy.py]
+      environmentVariables:
+      - {name: LISTEN_PORT, value: '1433'}
+      - {name: UPSTREAM_HOST, value: 127.0.0.1}
+      - {name: UPSTREAM_PORT, value: '14331'}
+      - {name: LOGDIR, value: /cap/logs}
+      - {name: LOG_STDOUT, value: '1'}
+      - {name: TLS_CERT, value: /certs/live/{{FQDN}}/fullchain.pem}
+      - {name: TLS_KEY, value: /certs/live/{{FQDN}}/privkey.pem}
+      ports:
+      - {protocol: TCP, port: 1433}
+      volumeMounts:
+      - {name: src, mountPath: /cap/src, readOnly: true}
+      - {name: certs, mountPath: /certs, readOnly: true}
+      resources: {requests: {cpu: 0.5, memoryInGB: 0.5}}
+  - name: certbot
+    properties:
+      image: certbot/certbot:latest
+      command: [sh, -c, 'sleep 30; certbot certonly --standalone --non-interactive --agree-tos --register-unsafely-without-email --config-dir /certs -d {{FQDN}}']
+      ports:
+      - {protocol: TCP, port: 80}
+      volumeMounts:
+      - {name: certs, mountPath: /certs}
+      resources: {requests: {cpu: 0.5, memoryInGB: 0.5}}

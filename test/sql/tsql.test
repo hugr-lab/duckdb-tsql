@@ -1,0 +1,10 @@
+# name: test/sql/tsql.test
+# description: the experimental tsql extension loads
+# group: [sql]
+
+require tsql
+
+query I
+SELECT tsql_version() IS NOT NULL
+----
+true

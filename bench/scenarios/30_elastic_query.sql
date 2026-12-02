@@ -1,0 +1,16 @@
+SET NOCOUNT ON;
+PRINT '--- q1 top order';
+SELECT TOP 5 id, name FROM dbo.t1 ORDER BY id;
+PRINT '--- q2 count filter';
+SELECT COUNT(*) AS n FROM dbo.t1 WHERE id <= 7;
+PRINT '--- q3 like';
+SELECT id FROM dbo.t1 WHERE name LIKE N'row 1%' ORDER BY id;
+PRINT '--- q4 param';
+DECLARE @p int = 3;
+SELECT id, amount FROM dbo.t1 WHERE id = @p;
+PRINT '--- q5 agg';
+SELECT flag, COUNT(*) AS n, SUM(amount) AS s FROM dbo.t1 GROUP BY flag;
+PRINT '--- q6 sp_execute_remote';
+EXEC sp_execute_remote N'duck', N'SELECT @@VERSION AS v, DB_NAME() AS db';
+PRINT '--- q7 types';
+SELECT TOP 2 id, code, created, flag, uid, f, d, big FROM dbo.t1 ORDER BY id;

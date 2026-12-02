@@ -1,0 +1,101 @@
+# name: test/sql/tsql_parse.test
+# description: T-SQL parsed by the tsql grammar, shown as the DuckDB SQL it becomes
+# group: [sql]
+
+require tsql
+
+# TOP after ORDER BY
+query I
+SELECT tsql_transpile($tsql$SELECT TOP 3 id, amount FROM dbo.t1 ORDER BY amount DESC$tsql$)
+----
+SELECT id, amount FROM dbo.t1 ORDER BY amount DESC LIMIT 3
+
+# TOP (n) PERCENT
+query I
+SELECT tsql_transpile($tsql$SELECT TOP (10) PERCENT * FROM dbo.t1 ORDER BY id$tsql$)
+----
+SELECT * FROM dbo.t1 ORDER BY id LIMIT (10) %
+
+# TOP in a subquery
+query I
+SELECT tsql_transpile($tsql$SELECT * FROM (SELECT TOP 1 id FROM dbo.t1 ORDER BY id DESC) x$tsql$)
+----
+SELECT * FROM (SELECT id FROM dbo.t1 ORDER BY id DESC LIMIT 1) AS x
+
+# linked-server SQL with a parameter
+query I
+SELECT tsql_transpile($tsql$SELECT "Tbl1002"."id" "Col1004" FROM "capdb"."dbo"."t1" "Tbl1002" WHERE "Tbl1002"."id"=@P1$tsql$)
+----
+SELECT Tbl1002.id AS Col1004 FROM capdb.dbo.t1 AS Tbl1002 WHERE (Tbl1002.id = $P1)
+
+# CONVERT, COLLATE and N-strings from MSOLEDBSQL
+query I
+SELECT tsql_transpile($tsql$SELECT "Tbl1002"."id" "Col1004" FROM "capdb"."dbo"."t1" "Tbl1002" WHERE "Tbl1002"."created">=convert(datetime2(7), '2026-01-05T00:00:00') AND "Tbl1002"."name" like N'row 1%' COLLATE SQL_Latin1_General_CP1_CI_AS$tsql$)
+----
+SELECT Tbl1002.id AS Col1004 FROM capdb.dbo.t1 AS Tbl1002 WHERE ((Tbl1002.created >= CAST('2026-01-05T00:00:00' AS datetime2(7))) AND (Tbl1002."name" ~~ CAST('row 1%' AS VARCHAR) COLLATE nocase))
+
+# UPDATE from MSOLEDBSQL
+query I
+SELECT tsql_transpile($tsql$UPDATE "capdb"."dbo"."t1" set "amount" = CONVERT(numeric(18,4),"amount"+(1.),0)  WHERE "id"=(100)$tsql$)
+----
+UPDATE capdb.dbo.t1 SET amount = CAST((amount + 1.) AS DECIMAL(18, 4)) WHERE (id = 100)
+
+# bracket identifiers
+query I
+SELECT tsql_transpile($tsql$SELECT [order], [it's], [a--b], [x]]y] FROM [my table]$tsql$)
+----
+SELECT "order", "it's", "a--b", "x]y" FROM "my table"
+
+# variables, globals, temp tables, binary
+query I
+SELECT tsql_transpile($tsql$SELECT @@SPID, @x, 0x1F2A FROM #tmp$tsql$)
+----
+SELECT tsql_global('spid'), $x, from_hex('1F2A') FROM "#tmp"
+
+# types
+query I
+SELECT tsql_transpile($tsql$SELECT CAST(a AS varchar(max)), CAST(b AS nvarchar(20)), CAST(c AS bit), CAST(d AS varbinary(max)) FROM t$tsql$)
+----
+SELECT CAST(a AS VARCHAR), CAST(b AS nvarchar(20)), CAST(c AS BOOLEAN), CAST(d AS BLOB) FROM t
+
+# batch without semicolons
+query I
+SELECT replace(tsql_transpile($tsql$SELECT 1 AS a SELECT 2 AS b; SELECT 3 AS c$tsql$), chr(10), ' ')
+----
+SELECT 1 AS a; SELECT 2 AS b; SELECT 3 AS c
+
+# INSERT without INTO
+query I
+SELECT tsql_transpile($tsql$INSERT dbo.t1 (id, name) VALUES (1, N'x')$tsql$)
+----
+INSERT INTO dbo.t1 (id, "name") (VALUES (1, CAST('x' AS VARCHAR)))
+
+# DELETE without FROM
+query I
+SELECT tsql_transpile($tsql$DELETE dbo.t1 WHERE id = 100$tsql$)
+----
+DELETE FROM dbo.t1 WHERE (id = 100)
+
+# MERGE without INTO
+query I
+SELECT tsql_transpile($tsql$MERGE dbo.t AS t USING dbo.s AS s ON t.id = s.id WHEN MATCHED THEN UPDATE SET v = s.v WHEN NOT MATCHED BY TARGET THEN INSERT (id, v) VALUES (s.id, s.v) WHEN NOT MATCHED BY SOURCE THEN DELETE;$tsql$)
+----
+MERGE INTO dbo.t AS t USING dbo.s AS s ON (t.id = s.id) WHEN MATCHED THEN UPDATE SET v = s.v WHEN NOT MATCHED BY SOURCE THEN DELETE WHEN NOT MATCHED THEN INSERT (id, v) VALUES (s.id, s.v)
+
+# EXEC with positional and named arguments
+query I
+SELECT tsql_transpile($tsql$EXECUTE dbo.p 1, 'two', @c = 3$tsql$)
+----
+CALL dbo.p(1, 'two', c := 3);
+
+# T-SQL functions
+query I
+SELECT tsql_transpile($tsql$SELECT ISNULL(a, 0), IIF(b > 1, 'x', 'y'), LEN(c), CHARINDEX('a', c), CHARINDEX('a', c, 3), DATEADD(day, -30, GETDATE()), DATEDIFF(dd, d1, d2), DATEPART(weekday, d1), EOMONTH(d1), LOG(x), REPLICATE('-', 3) FROM t$tsql$)
+----
+SELECT COALESCE(a, 0), CASE  WHEN ((b > 1)) THEN ('x') ELSE 'y' END, length(rtrim(c)), instr(c, 'a'), CASE  WHEN ((instr(substr(c, 3), 'a') = 0)) THEN (0) ELSE ((instr(substr(c, 3), 'a') + 3) - 1) END, (current_localtimestamp() + to_days(-30)), date_diff('day', d1, d2), (dayofweek(d1) + 1), last_day(d1), ln(x), repeat('-', 3) FROM t
+
+# nested CTE
+query I
+SELECT tsql_transpile($tsql$WITH outer_cte AS (WITH inner_cte AS (SELECT 1 AS n) SELECT n + 1 AS m FROM inner_cte) SELECT m FROM outer_cte$tsql$)
+----
+WITH outer_cte AS (WITH inner_cte AS (SELECT 1 AS n) SELECT (n + 1) AS m FROM inner_cte) SELECT m FROM outer_cte
