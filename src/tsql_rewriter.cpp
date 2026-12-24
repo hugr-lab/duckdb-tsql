@@ -1,4 +1,6 @@
+#include "tds_wire.hpp"
 #include "tsql_dialect.hpp"
+#include "tsql_variables.hpp"
 
 #include "duckdb/common/exception/parser_exception.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -439,8 +441,11 @@ void PlaceTopAfterOrder(QueryNode &node) {
 	}
 }
 
-class Rewriter {
+//! Visits every expression of a statement, the inner ones first
+class StatementWalk {
 public:
+	virtual ~StatementWalk() = default;
+
 	void Statement(SQLStatement &statement) {
 		switch (statement.type) {
 		case StatementType::SELECT_STATEMENT:
@@ -469,18 +474,22 @@ public:
 		}
 	}
 
+protected:
+	//! May replace the expression
+	virtual void Visit(expr_ptr &expr) = 0;
+	//! Before the node's expressions
+	virtual void Enter(QueryNode &node) {
+	}
+	virtual void Enter(CreateTableInfo &table) {
+	}
+
 private:
 	void Create(CreateInfo &info) {
 		if (info.type == CatalogType::VIEW_ENTRY) {
 			Node(*info.Cast<CreateViewInfo>().query->node);
 		} else if (info.type == CatalogType::TABLE_ENTRY) {
 			auto &table = info.Cast<CreateTableInfo>();
-			auto &name = table.GetTableName().GetIdentifierName();
-			if (StringUtil::StartsWith(name, "##")) {
-				throw ParserException("global temporary tables (%s) are not supported", name);
-			}
-			// otherwise it would be an ordinary table, there for everyone
-			info.temporary = info.temporary || StringUtil::StartsWith(name, "#");
+			Enter(table);
 			if (table.query) {
 				Node(*table.query->node);
 			}
@@ -494,7 +503,7 @@ private:
 
 	//! node-level fixes for this node and every query node nested in it through table refs and CTEs
 	void NodeTree(QueryNode &node) {
-		PlaceTopAfterOrder(node);
+		Enter(node);
 		for (auto &cte : node.cte_map.map) {
 			if (cte.second->query_node) {
 				NodeTree(*cte.second->query_node);
@@ -574,10 +583,49 @@ private:
 			return;
 		}
 		ParsedExpressionIterator::EnumerateChildren(*expr, [&](expr_ptr &child) { Expression(child); });
-		switch (expr->GetExpressionClass()) {
-		case ExpressionClass::SUBQUERY:
+		if (expr->GetExpressionClass() == ExpressionClass::SUBQUERY) {
 			Node(*expr->Cast<SubqueryExpression>().SubqueryMutable()->node);
-			break;
+		}
+		Visit(expr);
+	}
+};
+
+//! The name after the @ of a variable, or an empty string
+string VariableName(const ParsedExpression &expr) {
+	if (expr.GetExpressionClass() != ExpressionClass::COLUMN_REF || expr.Cast<ColumnRefExpression>().IsQualified()) {
+		return string();
+	}
+	auto &name = expr.Cast<ColumnRefExpression>().GetColumnName().GetIdentifierName();
+	return StringUtil::StartsWith(name, "@") && !StringUtil::StartsWith(name, "@@") ? name.substr(1) : string();
+}
+
+class Rewriter : public StatementWalk {
+protected:
+	void Enter(CreateTableInfo &table) override {
+		auto &name = table.GetTableName().GetIdentifierName();
+		if (StringUtil::StartsWith(name, "##")) {
+			throw ParserException("global temporary tables (%s) are not supported", name);
+		}
+		// otherwise it would be an ordinary table, there for everyone
+		table.temporary = table.temporary || StringUtil::StartsWith(name, "#");
+	}
+
+	void Enter(QueryNode &node) override {
+		PlaceTopAfterOrder(node);
+		if (node.type != QueryNodeType::SELECT_NODE) {
+			return;
+		}
+		for (auto &expr : node.Cast<SelectNode>().select_list) {
+			// T-SQL assigns, DuckDB would compare
+			if (expr->GetExpressionType() == ExpressionType::COMPARE_EQUAL &&
+			    !VariableName(expr->Cast<ComparisonExpression>().Left()).empty()) {
+				throw ParserException("SELECT @variable = ... is not supported");
+			}
+		}
+	}
+
+	void Visit(expr_ptr &expr) override {
+		switch (expr->GetExpressionClass()) {
 		case ExpressionClass::COLUMN_REF:
 			Variable(expr);
 			break;
@@ -633,16 +681,61 @@ private:
 			expr = std::move(replacement);
 			return;
 		}
-		if (StringUtil::StartsWith(name, "@")) {
+		auto variable = VariableName(*expr);
+		if (!variable.empty()) {
 			auto parameter = make_uniq<ParameterExpression>();
-			parameter->IdentifierMutable() = Identifier(name.substr(1));
+			parameter->IdentifierMutable() = Identifier(variable);
 			parameter->SetAlias(expr->GetAlias());
 			expr = std::move(parameter);
 		}
 	}
 };
 
+class VariableDeclarer : public StatementWalk {
+public:
+	VariableDeclarer(const vector<TsqlVariable> &variables_p, optional_ptr<vector<string>> undeclared_p)
+	    : variables(variables_p), undeclared(undeclared_p) {
+	}
+
+	//! The parameters met, numbered as the parser does
+	identifier_map_t<idx_t> parameters;
+
+protected:
+	void Visit(expr_ptr &expr) override {
+		if (expr->GetExpressionClass() != ExpressionClass::PARAMETER) {
+			return;
+		}
+		auto identifier = expr->Cast<ParameterExpression>().Identifier();
+		auto &name = identifier.GetIdentifierName();
+		parameters.emplace(identifier, parameters.size() + 1);
+		for (auto &variable : variables) {
+			if (StringUtil::CIEquals(variable.name, name)) {
+				auto alias = expr->GetAlias();
+				expr->ClearAlias();
+				expr = make_uniq<CastExpression>(variable.type, std::move(expr));
+				expr->SetAlias(alias);
+				return;
+			}
+		}
+		if (!undeclared) {
+			throw door::TdsError(137, "Must declare the scalar variable \"@" + name + "\".");
+		}
+		undeclared->push_back(name);
+	}
+
+private:
+	const vector<TsqlVariable> &variables;
+	optional_ptr<vector<string>> undeclared;
+};
+
 } // namespace
+
+void TsqlDeclareVariables(SQLStatement &statement, const vector<TsqlVariable> &variables,
+                          optional_ptr<vector<string>> undeclared) {
+	VariableDeclarer declarer(variables, undeclared);
+	declarer.Statement(statement);
+	statement.named_param_map = std::move(declarer.parameters);
+}
 
 void TsqlRewriteStatement(SQLStatement &statement) {
 	Rewriter rewriter;

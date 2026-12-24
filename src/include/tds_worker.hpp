@@ -1,9 +1,11 @@
 #pragma once
 
+#include "tds_call.hpp"
 #include "tds_session.hpp"
 
 namespace duckdb {
 
+class CallStatement;
 class TsqlTransactionStatement;
 
 namespace door {
@@ -25,7 +27,7 @@ public:
 	//! The client is gone
 	virtual bool Over() = 0;
 	//! The last token: the client may send its next request after it
-	virtual void Finish(uint16_t status, uint16_t command, uint64_t rows) = 0;
+	virtual void Finish(uint16_t status, uint16_t command, uint64_t rows, TdsDone token) = 0;
 };
 
 //! What the client's library asks for outside of T-SQL
@@ -43,11 +45,14 @@ struct TdsTransactionRequest {
 };
 
 struct TdsRequest {
-	enum class Kind : uint8_t { BATCH, TRANSACTION, REFUSED, NOTHING };
+	enum class Kind : uint8_t { BATCH, CALLS, TRANSACTION, REFUSED, NOTHING };
 
 	Kind kind = Kind::REFUSED;
 	//! The batch, or why the request is refused
 	string text;
+	//! The number of the refusal's error
+	uint32_t error = 50000;
+	vector<TdsCall> calls;
 	TdsTransactionRequest transaction;
 	bool reset = false;
 	bool keep_transaction = false;
@@ -64,7 +69,7 @@ public:
 	TdsWorker &operator=(const TdsWorker &) = delete;
 
 public:
-	void Run(TdsRequest &request, bool utf8, TdsAnswer &answer);
+	void Run(TdsRequest &request, bool utf8_p, TdsAnswer &answer);
 	//! From any thread: stops the running query of this worker and no other
 	void Interrupt();
 	//! From any thread: the client closed the MARS session and waits for no answer
@@ -76,18 +81,49 @@ private:
 		uint16_t status = 0;
 		uint16_t command = 0;
 		uint64_t rows = 0;
+		TdsDone token = TdsDone::BATCH;
 	};
 	class Place;
 	class Running;
+	class CallScope;
 	class Entered;
 	class Exclusive;
 
-	Done Dispatch(TdsRequest &request, bool utf8, TdsAnswer &answer);
+	Done Dispatch(TdsRequest &request, TdsAnswer &answer);
+	//! Runs a part of the request. An exception becomes an error of the answer, and its number is the result
+	uint32_t Try(TdsAnswer &answer, const std::function<void()> &run);
+	void CheckDoomed(const TdsDuckConnection &duck) const;
 	void Reset(bool keep_transaction, TdsAnswer &answer);
-	Done Batch(const string &text, bool utf8, TdsAnswer &answer);
-	Done Statement(unique_ptr<SQLStatement> statement, bool utf8, TdsAnswer &answer);
-	Done Rows(Place &place, Running &query, unique_ptr<QueryResult> result, StatementType type, bool utf8,
-	          TdsAnswer &answer);
+	//! Every statement of the text with an answer of its own; the last one's DONE is the result
+	Done Statements(const string &text, const vector<TsqlVariable> &variables, const TdsValues &values, TdsDone token,
+	                TdsAnswer &answer);
+	Done Statement(unique_ptr<SQLStatement> statement, const TdsValues &values, TdsAnswer &answer);
+	using submit_t = std::function<unique_ptr<QueryResult>(Connection &)>;
+	Done Execute(Place &place, StatementType type, bool begins_implicitly, const submit_t &submit, TdsAnswer &answer);
+	Done Rows(Place &place, Running &query, unique_ptr<QueryResult> result, StatementType type, TdsAnswer &answer);
+
+	Done Calls(const vector<TdsCall> &calls, TdsAnswer &answer);
+	//! Its results, the return status and the handle; the call's own DONE is the result
+	Done Call(const TdsCall &call, TdsAnswer &answer);
+	//! The return status is the result
+	uint32_t Procedure(const TdsCall &call, optional<int32_t> &handle, TdsAnswer &answer);
+	uint32_t PrepareCall(const TdsCall &call, optional<int32_t> &handle, TdsAnswer &answer);
+	void CallByName(const TdsCall &call, TdsAnswer &answer);
+	//! The call behind EXEC of a system procedure
+	TdsCall CallOf(CallStatement &statement, const TdsValues &values, TdsAnswer &answer);
+	void ExecuteText(const string &text, const vector<TsqlVariable> &variables, const TdsValues &values,
+	                 TdsAnswer &answer);
+	//! Sets the handle once the text is prepared. Without values it only describes the result
+	void ExecutePrepared(int32_t handle, const shared_ptr<const TdsPrepared> &prepared,
+	                     optional_ptr<const TdsValues> values, optional<int32_t> &ready, TdsAnswer &answer);
+	TdsPlan &Plan(TdsDuckConnection &duck, int32_t handle, const shared_ptr<const TdsPrepared> &prepared);
+	//! The columns of a statement, none when it returns no rows
+	void Columns(TdsDuckConnection &duck, unique_ptr<SQLStatement> statement, vector<LogicalType> &types,
+	             vector<string> &names);
+	Done FormatOnly(TdsDuckConnection &duck, unique_ptr<SQLStatement> statement, TdsAnswer &answer);
+	void DescribeResult(const string &text, const vector<TsqlVariable> &variables, TdsAnswer &answer);
+	void DescribeParameters(const string &text, const vector<TsqlVariable> &variables, TdsAnswer &answer);
+
 	Done Transaction(TsqlTransactionStatement &statement, TdsAnswer &answer);
 	Done Transaction(const TdsTransactionRequest &request, TdsAnswer &answer);
 	//! What a request must not leave behind
@@ -112,6 +148,15 @@ private:
 
 	//! The shared transaction this request runs in, or 0
 	uint64_t descriptor = 0;
+
+	//! Of the running request
+	bool utf8 = false;
+	StatementType statement_type = StatementType::INVALID_STATEMENT;
+	idx_t call_depth = 0;
+	//! Of the innermost call
+	optional_ptr<CallScope> scope;
+	//! No other request runs until this one ends
+	bool exclusive = false;
 
 	//! In a request. Guarded by the session's lock
 	bool active = false;

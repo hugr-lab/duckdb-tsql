@@ -119,13 +119,20 @@ thread that exists while they run. The work itself is on DuckDB's threads. At mo
 ### Parameters and prepared handles
 
 - `sp_executesql`, `sp_prepare`, `sp_prepexec`, `sp_execute`, `sp_unprepare`, `sp_describe_first_result_set` and
-  `sp_describe_undeclared_parameters` (JDBC uses the last two); by name or number; several calls in one message.
+  `sp_describe_undeclared_parameters` (ODBC and JDBC use the last two); by name or number; several calls in one message. Any
+  other name is a procedure of the dialect's `EXEC`.
 - **The declared type wins.** The dialect gets the declarations with the text and turns `@a` into a cast of the parameter to its
   declared type, so the result's columns are known before any value: `sp_prepare` has to describe them.
 - A `varchar(n)` parameter becomes VARCHAR without a length: the client counts n in its own code page, and cutting by UTF-8
   bytes would damage the text.
 - A handle belongs to the TDS connection and all its MARS sessions see it. DuckDB's plan belongs to a DuckDB connection, so
   each keeps its own copy. A text with several statements is not prepared, only kept.
+- What a call's text sets (`SET`, `USE`) and the temporary tables it creates end with the call, as in SQL Server.
+- `EXEC sp_executesql` and its family inside a text are the same calls; one inside another goes 32 deep at most.
+- `SET FMTONLY ON` sends the columns of what follows and runs nothing: JDBC describes a statement this way. An error ends it.
+- A linked server sends `sp_reset_connection` in one message with the call before it, so a reset runs at its place there.
+- Differences: `sp_describe_first_result_set` names no source tables and calls every column nullable; `char(n)` and `binary(n)`
+  parameters are not padded; an `sql_variant` comes back as text; a transaction a call leaves open is not error 266.
 - OUTPUT parameters, table-valued parameters, CLR types and Always Encrypted are refused with an error. A wrong call never costs
   the connection: the packets already say where the message ends.
 
@@ -198,7 +205,7 @@ Each is a pull request that leaves the tree working:
 2. listener, TLS, login, `tsql_login`, a batch without MARS; a cancel and a connection reset too, since both came with the
    reading thread - **done**;
 3. MARS, transactions - **done**;
-4. calls with parameters, prepared handles, the describe procedures; the dialect takes declared types;
+4. calls with parameters, prepared handles, the describe procedures; the dialect takes declared types - **done**;
 5. the hooks, throttling, `tsql_connections`, the sanitizer job.
 
 ## Alternatives considered

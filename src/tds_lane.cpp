@@ -76,7 +76,7 @@ public:
 		return lane.ended || lane.context.dead;
 	}
 
-	void Finish(uint16_t status, uint16_t command, uint64_t rows) override {
+	void Finish(uint16_t status, uint16_t command, uint64_t rows, TdsDone token) override {
 		bool confirmed;
 		{
 			lock_guard<mutex> guard(lane.lock);
@@ -86,7 +86,7 @@ public:
 		if (confirmed) {
 			tokens.WriteDone(TDS_DONE_ATTENTION);
 		} else {
-			tokens.WriteDone(status, command, rows);
+			tokens.WriteDone(status, command, rows, token);
 		}
 		lane.Send(tokens.bytes, true, packet_id);
 		{
@@ -452,7 +452,14 @@ TdsRequest TdsLane::ParseRequest(Message &message) {
 		request.transaction = TdsTransactionRequest::Parse(reader);
 		break;
 	default:
-		request.text = "Calls with parameters are not supported yet.";
+		try {
+			request.calls = TdsCall::Parse(reader);
+			request.kind = TdsRequest::Kind::CALLS;
+		} catch (TdsError &ex) {
+			request.error = ex.number;
+			request.text = ex.what();
+		}
+		TdsBytes().swap(message.body);
 		break;
 	}
 	return request;

@@ -21,6 +21,7 @@
 #include "tds_socket.hpp"
 #include "tds_wire.hpp"
 #include "tsql_extension.hpp"
+#include "tsql_variables.hpp"
 
 #include "tds/encoding/utf16.hpp"
 
@@ -109,7 +110,13 @@ struct Answer {
 	vector<uint16_t> done;
 	vector<uint16_t> commands;
 	vector<uint64_t> counts;
-	//! Values of rows of one INTEGER or one text column
+	//! Which of the DONE tokens each was
+	vector<uint8_t> ends;
+	vector<uint32_t> statuses;
+	//! 0: NULL
+	optional<uint32_t> handle;
+	vector<string> columns;
+	//! Of the first rows, column by column
 	vector<string> values;
 	bool login_ack = false;
 	bool utf8 = false;
@@ -119,10 +126,47 @@ struct Answer {
 	idx_t largest_packet = 0;
 };
 
+struct WireColumn {
+	uint8_t type;
+	uint16_t size;
+};
+
+//! A value as text: integers, bits, VARCHAR and NVARCHAR
+static string ReadWireValue(TdsReader &reader, const WireColumn &column) {
+	if (column.type == 0x26 || column.type == 0x68) {
+		auto size = reader.ReadByte();
+		uint64_t number = 0;
+		for (idx_t i = 0; i < size; i++) {
+			number |= uint64_t(reader.ReadByte()) << (8 * i);
+		}
+		return size == 0 ? "NULL" : to_string(number);
+	}
+	if (column.size != 0xFFFF) {
+		auto size = reader.ReadUInt16();
+		if (size == 0xFFFF) {
+			return "NULL";
+		}
+		auto bytes = reader.ReadBytes(size);
+		return column.type == 0xE7 ? tds::encoding::Utf16LEDecode(bytes, size)
+		                           : string(const_char_ptr_cast(bytes), size);
+	}
+	// (max): a length of 8 bytes, chunks, an empty chunk
+	auto low = reader.ReadUInt32();
+	auto high = reader.ReadUInt32();
+	if (low == 0xFFFFFFFF && high == 0xFFFFFFFF) {
+		return "NULL";
+	}
+	string value;
+	while (auto size = reader.ReadUInt32()) {
+		value += string(const_char_ptr_cast(reader.ReadBytes(size)), size);
+	}
+	return value;
+}
+
 static Answer ParseAnswer(const TdsBytes &body) {
 	Answer answer;
 	TdsReader reader(body);
-	uint8_t column_type = 0;
+	vector<WireColumn> columns;
 	while (reader.Remaining() > 0) {
 		auto token = reader.ReadByte();
 		switch (token) {
@@ -177,49 +221,45 @@ static Answer ParseAnswer(const TdsBytes &body) {
 			Check(reader.ReadByte() == 0xFF, "FEATUREEXTACK ends");
 			break;
 		case 0x81: {
-			Check(reader.ReadUInt16() == 1, "the test reads one column");
-			reader.Skip(6);
-			column_type = reader.ReadByte();
-			if (column_type == 0x26) {
-				reader.ReadByte();
-			} else if (column_type == 0xA7 || column_type == 0xE7) {
-				reader.Skip(2 + 5);
-			} else {
-				throw std::runtime_error("the test cannot read type " + to_string(column_type));
+			columns.resize(reader.ReadUInt16());
+			for (auto &column : columns) {
+				reader.Skip(6);
+				column.type = reader.ReadByte();
+				if (column.type == 0x26 || column.type == 0x68) {
+					column.size = reader.ReadByte();
+				} else if (column.type == 0xA7 || column.type == 0xE7) {
+					column.size = reader.ReadUInt16();
+					reader.Skip(5);
+				} else {
+					throw std::runtime_error("the test cannot read type " + to_string(column.type));
+				}
+				answer.columns.push_back(reader.ReadText(reader.ReadByte()));
 			}
-			reader.ReadText(reader.ReadByte());
 			break;
 		}
 		case 0xD1: {
 			answer.rows++;
-			string value;
-			if (column_type == 0x26) {
-				auto size = reader.ReadByte();
-				uint64_t number = 0;
-				for (idx_t i = 0; i < size; i++) {
-					number |= uint64_t(reader.ReadByte()) << (8 * i);
+			for (auto &column : columns) {
+				auto value = ReadWireValue(reader, column);
+				if (answer.rows <= 10) {
+					answer.values.push_back(value);
 				}
-				value = size == 0 ? "NULL" : to_string(number);
-			} else {
-				// (max): a length of 8 bytes, chunks, an empty chunk
-				auto low = reader.ReadUInt32();
-				auto high = reader.ReadUInt32();
-				if (low == 0xFFFFFFFF && high == 0xFFFFFFFF) {
-					value = "NULL";
-				} else {
-					while (auto size = reader.ReadUInt32()) {
-						for (idx_t i = 0; i < size; i++) {
-							value += static_cast<char>(reader.ReadByte());
-						}
-					}
-				}
-			}
-			if (answer.rows <= 10) {
-				answer.values.push_back(value);
 			}
 			break;
 		}
+		case 0x79:
+			answer.statuses.push_back(reader.ReadUInt32());
+			break;
+		case 0xAC:
+			reader.ReadUInt16();
+			reader.ReadText(reader.ReadByte());
+			reader.Skip(1 + 4 + 2 + 2);
+			answer.handle = reader.ReadByte() == 0 ? 0 : reader.ReadUInt32();
+			break;
+		case 0xFE:
+		case 0xFF:
 		case 0xFD:
+			answer.ends.push_back(token);
 			answer.done.push_back(reader.ReadUInt16());
 			answer.commands.push_back(reader.ReadUInt16());
 			answer.counts.push_back(reader.ReadUInt32());
@@ -231,6 +271,88 @@ static Answer ParseAnswer(const TdsBytes &body) {
 	}
 	return answer;
 }
+
+//! What precedes the text of a batch, a call or a transaction request
+static TdsWriter Headers(uint64_t descriptor) {
+	TdsWriter body;
+	body.WriteUInt32(22);
+	body.WriteUInt32(18);
+	body.WriteUInt16(2);
+	body.WriteUInt64(descriptor);
+	body.WriteUInt32(1);
+	return body;
+}
+
+//! A request of calls. Every Add appends an argument to the last one
+struct Rpc {
+	explicit Rpc(uint16_t procedure) {
+		Next(procedure);
+	}
+	explicit Rpc(const string &procedure) {
+		body.WriteUInt16(static_cast<uint16_t>(tds::encoding::Utf16LEEncode(procedure).size() / 2));
+		Text(procedure);
+		body.WriteUInt16(0);
+	}
+	Rpc &Next(uint16_t procedure) {
+		if (!body.bytes.empty()) {
+			body.WriteByte(0xFF);
+		}
+		body.WriteUInt16(0xFFFF);
+		body.WriteUInt16(procedure);
+		body.WriteUInt16(0);
+		return *this;
+	}
+	Rpc &Name(const string &name, uint8_t status) {
+		body.WriteByte(static_cast<uint8_t>(name.size()));
+		Text(name);
+		body.WriteByte(status);
+		return *this;
+	}
+	Rpc &Add(int32_t value, const string &name = "", uint8_t status = 0) {
+		Name(name, status).body.WriteByte(0x26);
+		body.WriteByte(4);
+		body.WriteByte(4);
+		body.WriteUInt32(static_cast<uint32_t>(value));
+		return *this;
+	}
+	Rpc &AddNull(const string &name = "", uint8_t status = 0) {
+		Name(name, status).body.WriteByte(0x26);
+		body.WriteByte(4);
+		body.WriteByte(0);
+		return *this;
+	}
+	//! nvarchar(4000)
+	Rpc &Add(const string &value, const string &name = "") {
+		auto encoded = tds::encoding::Utf16LEEncode(value);
+		Name(name, 0).body.WriteByte(0xE7);
+		body.WriteUInt16(8000);
+		Collation(0x0409);
+		body.WriteUInt16(static_cast<uint16_t>(encoded.size()));
+		body.WriteBytes(encoded.data(), encoded.size());
+		return *this;
+	}
+	void Collation(uint32_t lcid, uint8_t sort = 0) {
+		body.WriteUInt32(lcid);
+		body.WriteByte(sort);
+	}
+	Rpc &Bytes(const TdsBytes &bytes) {
+		body.WriteBytes(bytes);
+		return *this;
+	}
+	TdsBytes Message(uint64_t descriptor = 0) const {
+		auto result = Headers(descriptor);
+		result.WriteBytes(body.bytes);
+		return result.bytes;
+	}
+
+	TdsWriter body;
+
+private:
+	void Text(const string &text) {
+		auto encoded = tds::encoding::Utf16LEEncode(text);
+		body.WriteBytes(encoded.data(), encoded.size());
+	}
+};
 
 class Client {
 public:
@@ -422,16 +544,6 @@ public:
 		return ReadAnswer();
 	}
 
-	static TdsWriter Headers(uint64_t descriptor) {
-		TdsWriter body;
-		body.WriteUInt32(22);
-		body.WriteUInt32(18);
-		body.WriteUInt16(2);
-		body.WriteUInt64(descriptor);
-		body.WriteUInt32(1);
-		return body;
-	}
-
 	static TdsBytes BatchMessage(const string &sql, uint64_t descriptor = 0) {
 		auto body = Headers(descriptor);
 		auto text = tds::encoding::Utf16LEEncode(sql);
@@ -481,6 +593,11 @@ public:
 
 	Answer Transaction(uint16_t kind, const string &name = "", bool next = false, uint8_t isolation = 2) {
 		SendPacket(14, TransactionMessage(kind, descriptor, name, next, isolation));
+		return ReadAnswer();
+	}
+
+	Answer Call(const Rpc &rpc, uint8_t status = TDS_STATUS_LAST) {
+		SendPacket(3, rpc.Message(descriptor), status);
 		return ReadAnswer();
 	}
 
@@ -644,6 +761,10 @@ public:
 	}
 	Answer Batch(uint16_t id, const string &sql, uint8_t status = TDS_STATUS_LAST) {
 		SendBatch(id, sql, status);
+		return ReadAnswer(id);
+	}
+	Answer Call(uint16_t id, const Rpc &rpc, uint8_t status = TDS_STATUS_LAST) {
+		Send(id, 3, rpc.Message(client.descriptor), status);
 		return ReadAnswer(id);
 	}
 	Answer Transaction(uint16_t id, uint16_t kind) {
@@ -1510,6 +1631,339 @@ static void TestDescriptors() {
 #endif
 }
 
+static void TestDeclarations() {
+	auto types = [](const string &text) {
+		string result;
+		for (auto &variable : ParseTsqlVariables(text)) {
+			result += variable.name + " " + variable.type.ToString() +
+			          (variable.default_value ? "=" + variable.default_value->ToString() : "") + ";";
+		}
+		return result;
+	};
+	auto check = [&](const string &text, const string &expected) {
+		auto found = types(text);
+		Check(found == expected, text + ": " + found);
+	};
+	check("", "");
+	check("@a int,@b nvarchar(4000), @c VARCHAR ( max ) output", "a INTEGER;b VARCHAR;c VARCHAR;");
+	check("@a decimal(10,3), @b numeric, @c dec(5)", "a DECIMAL(10,3);b DECIMAL(18,0);c DECIMAL(5,0);");
+	check("@a tinyint, @b bit, @c float, @d float(24), @e real", "a UTINYINT;b BOOLEAN;c DOUBLE;d FLOAT;e FLOAT;");
+	check("@a datetime2(0), @b datetime2, @c datetime, @d date, @e time(3), @f datetimeoffset(7)",
+	      "a TIMESTAMP_S;b TIMESTAMP;c TIMESTAMP;d DATE;e TIME;f TIMESTAMP WITH TIME ZONE;");
+	check("@a uniqueidentifier, @b varbinary(max), @c [sys].[int], @имя sysname",
+	      "a UUID;b BLOB;c INTEGER;имя VARCHAR;");
+	check("@a int = 7, @b nvarchar(5) = N'it''s', @c int = NULL, @d int = -1",
+	      "a INTEGER=7;b VARCHAR=it's;c INTEGER=NULL;d INTEGER=-1;");
+
+	auto refused = [&](const string &text, uint32_t number) {
+		uint32_t found = 0;
+		try {
+			types(text);
+		} catch (TdsError &ex) {
+			found = ex.number;
+		}
+		Check(found == number, text + ": " + to_string(found));
+	};
+	for (auto text : {"a int", "@a", "@", "@a int,", "@a int @b int", "@a int(", "@a varchar(x)", "@a [int",
+	                  "@a int = ", "@a int = 'x", "@a int, , @b int", "@a decimal(-1)"}) {
+		refused(text, 102);
+	}
+	refused("@a int, @A int", 134);
+	refused("@a nosuch", 2715);
+	refused("@a decimal(39)", 2717);
+	refused("@a decimal(5,6)", 192);
+	refused("@a varchar(8001)", 131);
+	refused("@a nvarchar(4001)", 131);
+	refused("@a varchar(0)", 1001);
+	refused("@a decimal(0)", 1001);
+	refused("@a datetime2(8)", 1002);
+	refused("@a int(4)", 2716);
+}
+
+static void TestCalls() {
+	using numbers = vector<uint32_t>;
+	using texts = vector<string>;
+	const uint16_t executesql = 10;
+	const uint16_t prepare = 11;
+	const uint16_t execute = 12;
+	const uint16_t prepexec = 13;
+	const uint16_t unprepare = 15;
+	Server server;
+	Client client(server.port);
+	client.SignIn();
+	auto sql = [&](const string &text, const string &declarations) {
+		return Rpc(executesql).Add(text).Add(declarations);
+	};
+	{
+		auto answer = client.Call(
+		    sql("SELECT @a + 1 AS x; SELECT @b AS y", "@a int, @b nvarchar(10)").Add(5, "@a").Add("ж", "@b"));
+		Check(answer.values == texts {"6", "ж"} && answer.errors.empty() && answer.statuses == numbers {0} &&
+		          answer.ends == vector<uint8_t> {0xFF, 0xFF, 0xFE} &&
+		          answer.done == vector<uint16_t> {0x11, 0x11, 0} && answer.commands.back() == 0xE0 && !answer.handle,
+		      "sp_executesql");
+		Check(client.Call(sql("SELECT @b AS x", "@a int, @b int").Add(1).Add(2)).values == texts {"2"}, "by position");
+		Check(client.Call(sql("SELECT @A AS x", "@a int = 7")).values == texts {"7"}, "a default");
+		Check(client.Call(sql("SELECT @a AS x", "@a int = 7").AddNull("@a", 2)).values == texts {"7"}, "DEFAULT");
+		Check(client.Call(sql("SELECT @a AS x", "@a int").AddNull("@a")).values == texts {"NULL"}, "a NULL");
+		Check(client.Call(sql("SELECT 1::INTEGER AS x", "@a int").Add(1)).values == texts {"1"}, "an unused value");
+		Check(client.Call(Rpc("[master].[sys].[SP_ExecuteSql];1").Add("SELECT 3::INTEGER AS x")).values == texts {"3"},
+		      "a call by name");
+		Check(client.Call(Rpc(executesql).Add("")).statuses == numbers {0}, "an empty text");
+	}
+	auto fails = [&](const Rpc &rpc, uint32_t number, const string &what) {
+		auto answer = client.Call(rpc);
+		Check(answer.errors == numbers {number} && answer.statuses == numbers {number} && answer.values.empty() &&
+		          answer.ends.back() == 0xFE && answer.done.back() == TDS_DONE_ERROR,
+		      what + ": " + answer.error_text);
+	};
+	{
+		const string one = "SELECT @a AS x";
+		fails(sql(one, "@a int"), 8178, "a missing value");
+		fails(sql(one, "@a int").AddNull("@a", 2), 8178, "DEFAULT without one");
+		fails(sql(one, "@a int").Add(1).Add(2), 8144, "too many values");
+		fails(sql(one, "@a int").Add(1, "@a").Add(2, "@a"), 8144, "a value twice");
+		fails(sql(one, "@a int").Add("x"), 8114, "a value of another type");
+		fails(sql(one, "@b int").Add(1), 137, "an undeclared variable");
+		fails(sql(one, "@a nosuch").Add(1), 2715, "an unknown type");
+		fails(sql(one, "@a int output").Add(1, "@a", 1), 50000, "OUTPUT");
+		fails(sql("SELECT @a = 5", "@a int").Add(1), 102, "an assignment");
+		fails(sql("SELECT * FROM nosuch", ""), 208, "an unknown table");
+		fails(Rpc(executesql).Add(5), 214, "a text that is a number");
+		fails(Rpc(executesql), 201, "no text");
+		fails(Rpc("nosuch").Add(1), 2812, "an unknown procedure");
+		fails(Rpc(2), 50000, "a cursor");
+		Check(client.Batch("SELECT @a AS x").errors == numbers {137}, "a variable of a batch");
+	}
+	{
+		// the next call runs whatever became of the one before
+		auto rpc = Rpc(executesql).Add("SELECT 1::INTEGER AS x");
+		rpc.Next(executesql).Add("SELECT * FROM nosuch").Next(executesql).Add("SELECT 2::INTEGER AS x");
+		auto answer = client.Call(rpc);
+		Check(answer.values == texts {"1", "2"} && answer.errors == numbers {208} &&
+		          answer.statuses == numbers {0, 208, 0} && answer.done == vector<uint16_t> {0x11, 0x81, 0x83, 0x11, 0},
+		      "several calls");
+	}
+	{
+		// what the text sets and creates ends with the call
+		auto answer =
+		    client.Call(Rpc(executesql).Add("SET NOCOUNT ON; USE sales; SELECT count(*)::INTEGER AS x FROM o"));
+		Check(answer.values == texts {"1"}, "SET and USE in a call");
+		Check(client.Batch("SELECT DB_NAME()").values == texts {"memory"}, "USE ended");
+		Check(client.Batch("SELECT 1::INTEGER AS x").done == vector<uint16_t> {TDS_DONE_COUNT}, "NOCOUNT ended");
+		for (idx_t i = 0; i < 2; i++) {
+			answer = client.Call(
+			    sql("CREATE TABLE #c(x int); INSERT INTO #c VALUES (@a); SELECT x FROM #c", "@a int").Add(4));
+			Check(answer.values == texts {"4"}, "a temporary table of a call: " + answer.error_text);
+		}
+		Check(client.Batch("SELECT x FROM #c").errors == numbers {208}, "it is gone");
+		client.Batch("CREATE TABLE #outer(x int)");
+		client.Call(Rpc(executesql).Add("INSERT INTO #outer VALUES (1)"));
+		Check(client.Call(Rpc(executesql).Add("CREATE TABLE #outer(x int)")).errors.size() == 1, "its name is taken");
+		client.Call(Rpc(executesql).Add("SET FMTONLY ON; CREATE TABLE #outer(x int); SET FMTONLY OFF"));
+		Check(client.Batch("SELECT x FROM #outer").values == texts {"1"}, "one from outside stays");
+	}
+	{
+		client.Batch("CREATE TABLE p(x int, s varchar(10))");
+		auto made =
+		    client.Call(Rpc(prepexec).AddNull("", 1).Add("@a int").Add("INSERT INTO p VALUES (@a, 'x')").Add(1));
+		Check(made.handle && *made.handle != 0 && made.counts.front() == 1, "sp_prepexec");
+		auto handle = static_cast<int32_t>(made.handle.value_or(0));
+		for (int32_t i = 2; i < 200; i++) {
+			auto more = client.Call(Rpc(execute).Add(handle).Add(i, "@a"));
+			Check(more.errors.empty() && more.counts.front() == 1 && !more.handle, "sp_execute");
+		}
+		Check(client.Batch("SELECT count(*)::INTEGER AS x FROM p").values == texts {"199"}, "all were inserted");
+		fails(Rpc(execute).Add(handle), 8178, "sp_execute without a value");
+		Check(client.Call(Rpc(unprepare).Add(handle)).statuses == numbers {0}, "sp_unprepare");
+		fails(Rpc(execute).Add(handle).Add(1), 8179, "a dropped handle");
+		fails(Rpc(unprepare).Add(handle), 8179, "a handle dropped twice");
+
+		auto described =
+		    client.Call(Rpc(prepare).AddNull("", 1).Add("@a int").Add("SELECT * FROM p WHERE x = @a").Add(1));
+		Check(described.columns == texts {"x", "s"} && described.rows == 0 && described.handle, "sp_prepare");
+		handle = static_cast<int32_t>(described.handle.value_or(0));
+		client.Batch("ALTER TABLE p ADD y int");
+		auto wider = client.Call(Rpc(execute).Add(handle).Add(5));
+		Check(wider.columns == texts {"x", "s", "y"} && wider.values == texts {"5", "x", "NULL"},
+		      "a table that changed");
+
+		auto several = client.Call(
+		    Rpc(prepexec).Add(handle, "", 1).Add("@a int").Add("SELECT @a AS x; SELECT @a + 1 AS x").Add(1));
+		Check(several.values == texts {"1", "2"} && several.handle, "several statements");
+		fails(Rpc(execute).Add(handle).Add(1), 8179, "the handle given with a new text");
+		handle = static_cast<int32_t>(several.handle.value_or(0));
+		Check(client.Call(Rpc(execute).Add(handle).Add(8)).values == texts {"8", "9"}, "again");
+
+		auto failed =
+		    client.Call(Rpc(prepexec).AddNull("", 1).Add("@a int").Add("SELECT * FROM nosuch WHERE x = @a").Add(1));
+		Check(failed.errors == numbers {208, 8180} && failed.statuses == numbers {8180} && failed.handle &&
+		          *failed.handle == 0,
+		      "a text that cannot be prepared");
+		auto division = client.Call(Rpc(prepexec).AddNull("", 1).Add("@a int").Add("SELECT 1/@a AS x").Add(0));
+		Check(division.errors == numbers {8134} && division.handle && *division.handle != 0, "a handle after an error");
+
+		// within a transaction, and after it
+		client.Transaction(5);
+		Check(client.Call(Rpc(execute).Add(handle).Add(3)).values == texts {"3", "4"}, "in a transaction");
+		client.Call(sql("INSERT INTO p(x) VALUES (@a)", "@a int").Add(1000));
+		client.Transaction(8);
+		Check(client.Batch("SELECT count(*)::INTEGER AS x FROM p WHERE x = 1000").values == texts {"0"}, "rolled back");
+		client.Transaction(5);
+		client.Call(sql("INSERT INTO p(x) VALUES (@a)", "@a int").Add(1001));
+		client.Transaction(7);
+		Check(client.Batch("SELECT count(*)::INTEGER AS x FROM p WHERE x = 1001").values == texts {"1"}, "committed");
+
+		// a reset ends the handles, by name too
+		const uint8_t reset = TDS_STATUS_LAST | TDS_STATUS_RESET;
+		Check(client.Call(Rpc(execute).Add(handle).Add(1), reset).errors == numbers {8179}, "a reset");
+		handle = static_cast<int32_t>(*client.Call(Rpc(prepare).AddNull("", 1).AddNull().Add("SELECT 1")).handle);
+		Check(client.Batch("EXEC sp_reset_connection").errors == numbers {50000}, "a reset in a text");
+		client.Batch("CREATE TABLE #r(x int)");
+		auto by_name = client.Call(Rpc("sp_reset_connection"));
+		Check(by_name.errors.empty() && by_name.statuses == numbers {0}, "sp_reset_connection");
+		fails(Rpc(execute).Add(handle), 8179, "a handle after it");
+		client.Batch("USE sales");
+		auto before = client.Call(Rpc("sp_reset_connection").Next(executesql).Add("SELECT DB_NAME() AS x"));
+		Check(before.values == texts {"memory"} && before.statuses == numbers {0, 0},
+		      "sp_reset_connection before a call");
+		auto late = Rpc(executesql).Add("SELECT 1::INTEGER AS x");
+		late.Next(executesql).body.bytes.resize(late.body.bytes.size() - 6);
+		auto name = tds::encoding::Utf16LEEncode("sp_reset_connection");
+		late.body.WriteUInt16(static_cast<uint16_t>(name.size() / 2));
+		late.body.WriteBytes(name.data(), name.size());
+		late.body.WriteUInt16(0);
+		client.Batch("USE sales");
+		client.Transaction(5);
+		auto after = client.Call(late);
+		Check(after.values == texts {"1"} && after.statuses == numbers {0, 0} && after.environment == texts {"10"} &&
+		          client.Batch("SELECT DB_NAME()").values == texts {"memory"},
+		      "sp_reset_connection after a call: " + after.error_text);
+		// the request stays the only one after its transaction ended
+		late = Rpc(executesql).Add("ROLLBACK");
+		late.Next(executesql).body.bytes.resize(late.body.bytes.size() - 6);
+		late.body.WriteUInt16(static_cast<uint16_t>(name.size() / 2));
+		late.body.WriteBytes(name.data(), name.size());
+		late.body.WriteUInt16(0);
+		client.Transaction(5);
+		Check(client.Call(late).errors.empty() && client.Batch("SELECT 1::INTEGER AS x").rows == 1, "and a rollback");
+		Check(client.Batch("SELECT * FROM #r").errors == numbers {208}, "a table after it");
+		handle = static_cast<int32_t>(*client.Call(Rpc(prepare).AddNull("", 1).AddNull().Add("SELECT 1")).handle);
+		client.Transaction(5);
+		const uint8_t keep = TDS_STATUS_LAST | TDS_STATUS_RESET_KEEP_TRANSACTION;
+		Check(client.Call(Rpc(execute).Add(handle), keep).errors == numbers {8179}, "a reset within a transaction");
+		client.Transaction(8);
+	}
+	{
+		// EXEC of the same procedures in a text
+		auto answer = client.Batch("EXEC sp_executesql N'SELECT @a AS x', N'@a int', @a = 5; SELECT 6::INTEGER AS x");
+		Check(answer.values == texts {"5", "6"} && answer.statuses == numbers {0} &&
+		          answer.ends == vector<uint8_t> {0xFF, 0xFE, 0xFD},
+		      "EXEC sp_executesql");
+		answer = client.Call(sql("EXEC sp_executesql N'SELECT @b AS x', N'@b int', @b = @a", "@a int").Add(9));
+		Check(answer.values == texts {"9"}, "a call in a call: " + answer.error_text);
+		answer = client.Call(sql("EXEC sp_executesql @a, N'@a nvarchar(200)', @a", "@a nvarchar(200)")
+		                         .Add("EXEC sp_executesql @a, N'@a nvarchar(200)', @a"));
+		Check(answer.errors == numbers {217}, "a text that calls itself: " + answer.error_text);
+		Check(client.Batch("SELECT 1::INTEGER AS x").rows == 1, "the connection still works");
+	}
+	{
+		auto columns = client.Call(Rpc("sp_describe_first_result_set").Add("SELECT @a AS a, 'x' AS b").Add("@a int"));
+		Check(columns.rows == 2 && columns.columns.size() == 39 && columns.values[2] == "a" &&
+		          columns.values[5] == "int" && columns.values[39 + 2] == "b" &&
+		          columns.values[39 + 5] == "varchar(max)",
+		      "sp_describe_first_result_set");
+		auto none = client.Call(Rpc("sp_describe_first_result_set").Add("INSERT INTO p(x) VALUES (1)"));
+		Check(none.rows == 0 && none.columns.size() == 39 && none.errors.empty(), "a text without rows");
+		auto parameters = client.Call(Rpc("sp_describe_undeclared_parameters")
+		                                  .Add("SELECT * FROM p WHERE x = @a AND s = @b AND x < @c")
+		                                  .Add("@c int"));
+		Check(parameters.rows == 2 && parameters.columns.size() == 24 && parameters.values[1] == "@a" &&
+		          parameters.values[3] == "int" && parameters.values[24 + 1] == "@b" &&
+		          parameters.values[24 + 3] == "nvarchar(4000)",
+		      "sp_describe_undeclared_parameters");
+		fails(Rpc("sp_describe_undeclared_parameters").Add("SELECT @a"), 11506, "a parameter of any type");
+		fails(Rpc("sp_describe_undeclared_parameters").Add("SELECT * FROM p WHERE x = @a OR x = @a"), 11508,
+		      "a parameter used twice");
+	}
+	{
+		// JDBC asks for the columns of a result this way
+		auto columns = client.Batch("SET FMTONLY ON SELECT x FROM p INSERT INTO p(x) VALUES (5000) BEGIN TRAN\n"
+		                            "SET FMTONLY OFF SELECT @@TRANCOUNT AS x");
+		Check(columns.errors.empty() && columns.columns == texts {"x", "x"} && columns.values == texts {"0"},
+		      "FMTONLY: " + columns.error_text);
+		Check(client.Batch("SELECT count(*)::INTEGER AS x FROM p WHERE x = 5000").values == texts {"0"}, "nothing ran");
+		Check(client.Batch("SET FMTONLY ON SELECT * FROM nosuch SET FMTONLY OFF").errors == numbers {208} &&
+		          client.Batch("SELECT 1::INTEGER AS x").rows == 1,
+		      "an error ends it");
+	}
+	{
+		// text of a code page, the old types and a NULL without a type
+		auto cyrillic = sql("SELECT @a AS x", "@a varchar(10)");
+		cyrillic.Name("@a", 0).body.WriteByte(0xA7);
+		cyrillic.body.WriteUInt16(10);
+		cyrillic.Collation(0x0419);
+		cyrillic.body.WriteUInt16(2);
+		cyrillic.Bytes({0xC6, 0xE6});
+		Check(client.Call(cyrillic).values == texts {"Жж"}, "code page 1251");
+		auto old = sql("SELECT @a AS x", "@a ntext");
+		old.Name("@a", 0).body.WriteByte(0x63);
+		old.body.WriteUInt32(100);
+		old.Collation(0x0409);
+		old.body.WriteUInt32(2);
+		old.Bytes({0x16, 0x04});
+		Check(client.Call(old).values == texts {"Ж"}, "ntext");
+		auto untyped = sql("SELECT @a AS x", "@a int");
+		untyped.Name("@a", 0).Bytes({0x1F});
+		Check(client.Call(untyped).values == texts {"NULL"}, "a NULL without a type");
+	}
+	{
+		// a damaged call does not cost the connection
+		auto broken = [&](const Rpc &rpc, uint32_t number, const string &what) {
+			auto answer = client.Call(rpc);
+			Check(answer.errors == numbers {number} && answer.ends == vector<uint8_t> {0xFD},
+			      what + ": " + answer.error_text);
+		};
+		broken(Rpc(99), 8004, "an unknown number");
+		broken(Rpc(executesql).Bytes({0}), 4002, "an argument without a type");
+		broken(Rpc(executesql).Bytes({5, 1, 2}), 4002, "a name that ends too early");
+		broken(Rpc(executesql).Bytes({0, 0, 0x26, 4, 4, 1}), 4002, "a value that ends too early");
+		broken(Rpc(executesql).Bytes({0, 0, 0x26}), 4002, "a type that ends too early");
+		broken(Rpc(executesql).Bytes({0, 0, 0x11, 4, 4, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}), 8009,
+		       "an unknown type");
+		broken(Rpc(executesql).Bytes({0, 0, 0xF3, 0, 0, 0}), 50000, "a table");
+		broken(Rpc(executesql).Bytes({0, 8, 0x26, 4, 4, 1, 0, 0, 0}), 50000, "Always Encrypted");
+		auto many = Rpc(executesql);
+		for (int32_t i = 0; i < 2101; i++) {
+			many.Add(i);
+		}
+		broken(many, 8003, "too many arguments");
+		Check(client.Batch("SELECT 1::INTEGER AS x").rows == 1, "the connection survived");
+	}
+	{
+		// MARS sessions share the handles, each with a plan of its own
+		MarsClient mars(server.port);
+		mars.Batch(0, "DROP TABLE IF EXISTS sales.m; CREATE TABLE sales.m(x int)");
+		auto made = mars.Call(
+		    0, Rpc(prepare).AddNull("", 1).Add("@a int").Add("SELECT @a + count(*)::INTEGER AS x FROM sales.m"));
+		auto handle = static_cast<int32_t>(made.handle.value_or(0));
+		Check(mars.Call(1, Rpc(execute).Add(handle).Add(5)).values == texts {"5"}, "a handle of another session");
+		mars.Transaction(1, 5);
+		mars.Call(1, sql("INSERT INTO sales.m VALUES (@a)", "@a int").Add(1));
+		Check(mars.Call(0, Rpc(execute).Add(handle).Add(5)).values == texts {"6"}, "in the shared transaction");
+		Check(mars.Call(1, Rpc(executesql).Add("SET NOCOUNT ON; CREATE TABLE #m(x int); SELECT 1::INTEGER AS x"))
+		              .values == texts {"1"},
+		      "a call that sets in the shared transaction");
+		Check(mars.Batch(0, "SELECT 1::INTEGER AS x").done == vector<uint16_t> {TDS_DONE_COUNT} &&
+		          mars.Batch(0, "SELECT x FROM #m").errors == numbers {208},
+		      "and leaves nothing");
+		mars.Transaction(1, 8);
+		Check(mars.Call(0, Rpc(execute).Add(handle).Add(5)).values == texts {"5"}, "after the rollback");
+		Check(mars.Call(1, Rpc(unprepare).Add(handle)).errors.empty() &&
+		          mars.Call(0, Rpc(execute).Add(handle).Add(5)).errors == numbers {8179},
+		      "dropped by another session");
+	}
+}
+
 static void TestMalformed() {
 	Server server;
 	auto drops = [&](const string &what, const TdsBytes &bytes) {
@@ -1537,6 +1991,17 @@ static void TestMalformed() {
 		Check(dropped, "a login over 128 KB");
 	}
 	// damaged messages: whatever they do, the door stays
+	const auto rpc = Rpc(uint16_t(10))
+	                     .Add("SELECT @a AS x, @b AS y")
+	                     .Add("@a int, @b nvarchar(10)")
+	                     .Add(1, "@a")
+	                     .Add("text", "@b")
+	                     .Next(13)
+	                     .AddNull("", 1)
+	                     .Add("@a int")
+	                     .Add("SELECT @a AS x")
+	                     .Add(7)
+	                     .Message();
 	auto attack = [&](uint32_t seed) {
 		std::mt19937 random(seed);
 		auto damage = [&](TdsBytes bytes) {
@@ -1578,10 +2043,42 @@ static void TestMalformed() {
 				for (idx_t k = 0; k < 20; k++) {
 					client.SendPacket(1, damage(Client::BatchMessage("SELECT 1::INTEGER AS x")));
 					client.ReadMessage();
+					client.SendPacket(3, damage(rpc));
+					client.ReadMessage();
 				}
 			});
 		}
 	};
+	// values of every size, right or wrong for their type
+	auto measure = [&](uint8_t type) {
+		Client client(server.port);
+		client.SignIn();
+		for (uint8_t extra = 0; extra < 3; extra++) {
+			for (uint8_t size = 0; size < 20; size++) {
+				Rpc rpc(uint16_t(10));
+				rpc.Add("SELECT 1::INTEGER AS x").Add("@a varchar(max)").Name("@a", 0);
+				TdsBytes bytes {type};
+				if (type >= 0x29 && type <= 0x2B) {
+					bytes.push_back(extra * 4); // the scale is all there is
+				} else if (type != 0x28) {
+					bytes.push_back(size);
+				}
+				if (type == 0x6A || type == 0x6C) {
+					bytes.push_back(38);
+					bytes.push_back(extra * 20);
+				}
+				bytes.push_back(size);
+				bytes.insert(bytes.end(), size, extra == 0 ? 0 : extra == 1 ? 0x7F : 0xFF);
+				rpc.Bytes(bytes);
+				client.SendPacket(3, rpc.Message());
+				client.ReadAnswer();
+			}
+		}
+		Check(client.Batch("SELECT 1::INTEGER AS x").rows == 1, "values of the type " + to_string(type));
+	};
+	for (auto type : {0x24, 0x26, 0x28, 0x29, 0x2A, 0x2B, 0x62, 0x68, 0x6A, 0x6C, 0x6D, 0x6E, 0x6F}) {
+		measure(static_cast<uint8_t>(type));
+	}
 	vector<std::thread> attackers;
 	for (uint32_t seed = 1; seed <= 4; seed++) {
 		attackers.emplace_back(attack, seed);
@@ -1695,6 +2192,8 @@ int main(int argc, char **argv) {
 	                                                           {"reset", TestReset},
 	                                                           {"descriptors", TestDescriptors},
 	                                                           {"limits", TestLimits},
+	                                                           {"declarations", TestDeclarations},
+	                                                           {"calls", TestCalls},
 	                                                           {"malformed", TestMalformed},
 	                                                           {"stop", TestStop},
 	                                                           {"close", TestClose}};

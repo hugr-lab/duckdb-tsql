@@ -39,11 +39,15 @@ src/
   tsql_dialect.cpp       # the grammar delta on DuckDB's PEG grammar
   tsql_rewriter.cpp      # the AST rewrites: TOP, variables, collations, function mappings
   tsql_types.cpp         # MSSQL_VARCHAR(n): its casts and common type; tsql_length
+  tsql_variables.cpp     # the declarations beside a text: "@a int, @b nvarchar(50)"
   tsql_row_stream.cpp    # the door's values: DuckDB chunks to TDS rows, over mssql-extension's codecs
   tds_door.cpp           # tsql_serve, tsql_stop, the settings; the listener, and how a door ends with its database
   tds_connection.cpp     # one client: login, then its frames and packets go to the lanes
   tds_lane.cpp           # one MARS session: packets, windows, one request at a time, cancel; knows no DuckDB
   tds_worker.cpp         # its requests: batches, transactions, results, error numbers; knows no packets
+  tds_worker_calls.cpp   # its calls: sp_executesql, prepared handles, the describe procedures
+  tds_call.cpp           # a call read from the wire: the procedure and its arguments
+  tds_describe.cpp       # the answers of the describe procedures
   tds_session.cpp        # what MARS sessions share: the login, the environment, the transaction, who may run
   tds_login.cpp          # the tsql_login secret: a scrypt verifier
   tds_channel.cpp        # TLS, inside PRELOGIN (TDS 7.x) or first (TDS 8)

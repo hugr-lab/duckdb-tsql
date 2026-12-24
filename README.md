@@ -26,7 +26,9 @@ authorization hooks exist, serve only people you would give the process itself.
 
 **Status**: a prototype (2026-12). The dialect parses most of T-SQL's query and DML surface (CTEs, subqueries, TOP,
 OFFSET/FETCH, MERGE, EXEC). The door is being built ([spec 002](specs/002-tds-door/spec.md)): clients sign in,
-send batches, run transactions and use MARS; calls with parameters are not there yet, so `OPENQUERY` fails and `EXEC ... AT` works. Built against DuckDB v2.0.1.
+send batches and calls with parameters, prepare statements, run transactions and use MARS; a linked server reads by
+`OPENQUERY` and `EXEC ... AT`. Four-part names and SSMS need a system catalog, which is not there yet. Built against
+DuckDB v2.0.1.
 
 ## Layout
 

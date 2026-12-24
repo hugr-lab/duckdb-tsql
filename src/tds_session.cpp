@@ -85,6 +85,18 @@ TdsDuckConnection::~TdsDuckConnection() {
 	references->Remove();
 }
 
+TdsPlan &TdsDuckConnection::AddPlan(int32_t handle, const shared_ptr<const TdsPrepared> &prepared) {
+	if (plans.size() >= max_plans) {
+		for (auto entry = plans.begin(); entry != plans.end();) {
+			entry = entry->second.prepared.expired() ? plans.erase(entry) : std::next(entry);
+		}
+		max_plans = MaxValue<idx_t>(64, plans.size() * 2);
+	}
+	auto &result = plans[handle];
+	result.prepared = prepared;
+	return result;
+}
+
 bool TdsDuckConnection::Doomed() const {
 	auto &transaction = Context().transaction;
 	return InTransaction() && transaction.HasActiveTransaction() &&
@@ -121,6 +133,9 @@ void TdsEnvironment::Apply(ClientContext &context) const {
 //===--------------------------------------------------------------------===//
 // Session
 //===--------------------------------------------------------------------===//
+
+//! A client that never drops its handles would fill the memory
+static constexpr idx_t MAX_PREPARED = 100000;
 
 TdsSession::TdsSession(shared_ptr<TdsReferences> references_p) : references(std::move(references_p)) {
 }
@@ -240,6 +255,31 @@ bool TdsSession::Wait(std::unique_lock<mutex> &guard, const stop_t &stop, const 
 		}
 	}
 	return true;
+}
+
+int32_t TdsSession::Keep(shared_ptr<const TdsPrepared> statement) {
+	lock_guard<mutex> guard(lock);
+	if (prepared.size() >= MAX_PREPARED) {
+		throw TdsError(701, "There are too many prepared statements on this connection.");
+	}
+	prepared[++last_handle] = std::move(statement);
+	return last_handle;
+}
+
+shared_ptr<const TdsPrepared> TdsSession::Find(int32_t handle) {
+	lock_guard<mutex> guard(lock);
+	auto entry = prepared.find(handle);
+	return entry == prepared.end() ? nullptr : entry->second;
+}
+
+void TdsSession::DropPrepared() {
+	lock_guard<mutex> guard(lock);
+	prepared.clear();
+}
+
+bool TdsSession::Drop(int32_t handle) {
+	lock_guard<mutex> guard(lock);
+	return prepared.erase(handle) > 0;
 }
 
 void TdsSession::Add(TdsWorker &worker) {

@@ -1,0 +1,40 @@
+#pragma once
+
+#include "tds_wire.hpp"
+#include "tsql_variables.hpp"
+
+namespace duckdb {
+namespace door {
+
+//! What some clients call instead of setting the packet's reset flag
+constexpr const char *RESET_PROCEDURE = "sp_reset_connection";
+
+struct TdsArgument {
+	//! Without the @, empty when the client counts on the position
+	string name;
+	Value value;
+	bool output = false;
+	//! The client asks for the parameter's default
+	bool is_default = false;
+};
+
+//! A call of a procedure with its parameters
+struct TdsCall {
+	//! As the client wrote it
+	string procedure;
+	vector<TdsArgument> arguments;
+
+	//! sp_executesql for [sys].[SP_ExecuteSql];1, empty when it is none of the door's own
+	string SystemProcedure() const;
+	static string SystemProcedure(const string &procedure);
+	//! The calls of an RPC message. TdsError when they are damaged or use what is not supported
+	static vector<TdsCall> Parse(TdsReader &reader);
+};
+
+using TdsValues = identifier_map_t<BoundParameterData>;
+
+//! The values of a text's variables, from the call's arguments beginning with `first`
+TdsValues BindTdsArguments(const vector<TsqlVariable> &variables, const vector<TdsArgument> &arguments, idx_t first);
+
+} // namespace door
+} // namespace duckdb

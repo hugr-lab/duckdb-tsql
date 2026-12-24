@@ -345,7 +345,7 @@ void CheckOption(const string &option, const string &value) {
 	    {"CONCAT_NULL_YIELDS_NULL", "ON"},
 	    // on only through a door, see TsqlParse
 	    {"IMPLICIT_TRANSACTIONS", nullptr},
-	    {"FMTONLY", "OFF"},
+	    {"FMTONLY", nullptr},
 	    {"NOEXEC", "OFF"},
 	    {"PARSEONLY", "OFF"},
 	    {"SHOWPLAN_ALL", "OFF"},
@@ -610,10 +610,15 @@ vector<unique_ptr<SQLStatement>> TsqlParse(ClientContext &context, ParserOptions
 			    statement->Cast<TsqlTransactionStatement>().only_if_open) {
 				throw ParserException("IF @@TRANCOUNT > 0 is supported only through a door");
 			}
-			if (statement->type == StatementType::SET_STATEMENT &&
-			    statement->Cast<SetStatement>().name == "tsql_set_implicit_transactions" &&
-			    !StringUtil::Contains(statement->ToString(), "'OFF'")) {
-				throw ParserException("SET IMPLICIT_TRANSACTIONS ON is supported only through a door");
+			if (statement->type != StatementType::SET_STATEMENT ||
+			    StringUtil::Contains(statement->ToString(), "'OFF'")) {
+				continue;
+			}
+			for (auto option : {"IMPLICIT_TRANSACTIONS", "FMTONLY"}) {
+				if (statement->Cast<SetStatement>().name ==
+				    Identifier(string("tsql_set_") + StringUtil::Lower(option))) {
+					throw ParserException("SET %s ON is supported only through a door", option);
+				}
 			}
 		}
 	}

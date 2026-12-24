@@ -1,5 +1,7 @@
 #include "tsql_types.hpp"
 
+#include "codec/target_string_type.hpp"
+
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/common/extension_type_info.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
@@ -267,6 +269,13 @@ optional_idx TsqlVarcharLength(const LogicalType &type) {
 		return optional_idx();
 	}
 	return optional_idx(NumericCast<idx_t>(length));
+}
+
+LogicalType TsqlNvarchar(int32_t length) {
+	mssql::codec::TargetStringType result;
+	result.unicode = true;
+	result.length = length;
+	return mssql::codec::MakeTargetStringType(result);
 }
 
 void RegisterTsqlVarchar(ExtensionLoader &loader) {

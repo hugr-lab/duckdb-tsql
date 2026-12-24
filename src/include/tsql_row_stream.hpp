@@ -4,6 +4,20 @@
 
 namespace duckdb {
 
+//! A column's type as COLMETADATA says it
+struct TdsWireType {
+	uint8_t token;
+	//! In bytes, 0xFFFF: max
+	uint16_t max_length;
+	uint8_t precision;
+	uint8_t scale;
+};
+
+struct TdsCollation {
+	string name;
+	int32_t id;
+};
+
 //! DuckDB chunks to the TDS tokens of a result: COLMETADATA, then ROW. A column's codec follows from its type alone
 class TdsRowStream {
 public:
@@ -12,6 +26,9 @@ public:
 	~TdsRowStream();
 
 public:
+	TdsWireType WireType(idx_t column) const;
+	//! Of every text
+	static TdsCollation Collation();
 	void WriteHeader(vector<uint8_t> &out) const;
 	//! How many rows from this one on hold about `size` bytes of text, at least one
 	idx_t RowsThatFit(const DataChunk &chunk, idx_t from, idx_t size) const;

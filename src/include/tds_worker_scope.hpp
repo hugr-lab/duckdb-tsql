@@ -1,0 +1,85 @@
+#pragma once
+
+#include "tds_worker.hpp"
+
+namespace duckdb {
+namespace door {
+
+constexpr uint16_t COMMAND_SELECT = 0xC1;
+constexpr uint16_t COMMAND_CALL = 0xE0;
+//! An empty batch, or one that failed
+constexpr uint16_t COMMAND_NONE = 0xFD;
+
+//! SET FMTONLY ON: statements do not run, only their columns are sent
+constexpr const char *OPTION_FORMAT_ONLY = "fmtonly";
+
+uint16_t CommandOf(StatementType type);
+//! Whether the statement begins a transaction after SET IMPLICIT_TRANSACTIONS ON
+bool BeginsImplicitly(const SQLStatement &statement);
+//! EXEC of a procedure of the door itself
+bool IsSystemCall(const CallStatement &statement);
+//! An option the dialect recorded
+bool OptionIsOn(ClientContext &context, const char *name);
+//! DuckDB refuses values that its statement does not use
+TdsValues UsedValues(const identifier_map_t<idx_t> &parameters, const TdsValues &values);
+
+//! The DuckDB connection of one statement. Within the transaction of a MARS client it is shared, so there it is ours
+//! only until Release
+class TdsWorker::Place {
+public:
+	//! Without a connection when the request is over: cancelled, or its transaction is lost
+	Place(TdsWorker &worker, TdsAnswer &answer, bool interrupts = false) : session(worker.session) {
+		if (!worker.mars) {
+			duck = session.shared.get();
+			return;
+		}
+		if (worker.descriptor == 0) {
+			duck = &worker.Own();
+			return;
+		}
+		has_turn = session.TakeTurn(worker, interrupts, [&] { return answer.Cancelled(); });
+		if (has_turn && !worker.LostTransaction()) {
+			duck = session.shared.get();
+		}
+	}
+	~Place() {
+		Release();
+	}
+	void Release() {
+		if (has_turn) {
+			has_turn = false;
+			session.EndTurn();
+		}
+	}
+	bool IsShared() const {
+		return has_turn;
+	}
+
+	optional_ptr<TdsDuckConnection> duck;
+
+private:
+	TdsSession &session;
+	bool has_turn = false;
+};
+
+//! While it lives, a cancel reaches the connection's query
+class TdsWorker::Running {
+public:
+	Running(TdsWorker &worker_p, Connection &connection) : worker(worker_p) {
+		lock_guard<mutex> guard(worker.lock);
+		worker.running = connection;
+	}
+	~Running() {
+		End();
+	}
+	void End() {
+		lock_guard<mutex> guard(worker.lock);
+		worker.running = nullptr;
+	}
+
+private:
+	TdsWorker &worker;
+};
+
+} // namespace door
+} // namespace duckdb

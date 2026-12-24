@@ -125,6 +125,16 @@ SELECT tsql_transpile('SET QUOTED_IDENTIFIER OFF; SELECT "a""')
 unterminated
 
 statement error
+SELECT tsql_transpile('SET FMTONLY ON')
+----
+SET FMTONLY ON is supported only through a door
+
+statement error
+SELECT tsql_transpile('SELECT @a = 5')
+----
+SELECT @variable = ... is not supported
+
+statement error
 SELECT tsql_transpile('SET IMPLICIT_TRANSACTIONS ON')
 ----
 only through a door
