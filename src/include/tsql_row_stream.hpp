@@ -13,6 +13,8 @@ public:
 
 public:
 	void WriteHeader(vector<uint8_t> &out) const;
+	//! How many rows from this one on hold about `size` bytes of text, at least one
+	idx_t RowsThatFit(const DataChunk &chunk, idx_t from, idx_t size) const;
 	//! All rows of the chunk, or none and an exception: half a row would break the stream
 	void WriteRows(DataChunk &chunk, vector<uint8_t> &out);
 

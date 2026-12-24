@@ -2,6 +2,7 @@
 #include "tsql_tokenizer.hpp"
 
 #include "duckdb/common/exception/parser_exception.hpp"
+#include "duckdb/main/client_config.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/extension_callback_manager.hpp"
@@ -12,6 +13,7 @@
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/peg/ast/distinct_clause.hpp"
 #include "duckdb/parser/peg/parsed_grammar.hpp"
+#include "duckdb/parser/peg/peg_parser.hpp"
 #include "duckdb/parser/peg/transformer/parse_result.hpp"
 #include "duckdb/parser/peg/transformer/peg_transformer.hpp"
 #include "duckdb/parser/qualified_name.hpp"
@@ -19,6 +21,7 @@
 #include "duckdb/parser/result_modifier.hpp"
 #include "duckdb/parser/statement/call_statement.hpp"
 #include "duckdb/parser/statement/multi_statement.hpp"
+#include "duckdb/parser/statement/set_statement.hpp"
 
 namespace duckdb {
 
@@ -264,6 +267,152 @@ arena_ptr<TransformResultValue> FinalizeExec(PEGTransformer &transformer, ParseR
 	return transformer.MakeResult<unique_ptr<SQLStatement>>(std::move(result));
 }
 
+//===--------------------------------------------------------------------===//
+// SET option: recorded, never applied, so an option that would change what a batch means is refused
+//===--------------------------------------------------------------------===//
+
+//! The words of a parse result, in upper case
+void CollectWords(ParseResult &parse_result, vector<string> &out) {
+	switch (parse_result.type) {
+	case ParseResultType::LIST:
+		for (auto &child : parse_result.Cast<ListParseResult>().GetChildren()) {
+			CollectWords(child.get(), out);
+		}
+		break;
+	case ParseResultType::REPEAT:
+		for (auto &child : parse_result.Cast<RepeatParseResult>().GetChildren()) {
+			CollectWords(child.get(), out);
+		}
+		break;
+	case ParseResultType::OPTIONAL: {
+		auto &optional = parse_result.Cast<OptionalParseResult>();
+		if (optional.HasResult()) {
+			CollectWords(optional.GetResult(), out);
+		}
+		break;
+	}
+	case ParseResultType::CHOICE:
+		CollectWords(parse_result.Cast<ChoiceParseResult>().GetResult(), out);
+		break;
+	case ParseResultType::KEYWORD:
+		out.push_back(StringUtil::Upper(parse_result.Cast<KeywordParseResult>().keyword));
+		break;
+	case ParseResultType::IDENTIFIER:
+		out.push_back(StringUtil::Upper(parse_result.Cast<IdentifierParseResult>().identifier.GetIdentifierName()));
+		break;
+	case ParseResultType::NUMBER:
+		out.push_back(parse_result.Cast<NumberParseResult>().number);
+		break;
+	case ParseResultType::STRING:
+		out.push_back(StringUtil::Upper(parse_result.Cast<StringLiteralParseResult>().result));
+		break;
+	default:
+		break;
+	}
+}
+
+unique_ptr<SQLStatement> RecordOption(const string &option, const string &value) {
+	return make_uniq<SetVariableStatement>(Identifier("tsql_set_" + StringUtil::Lower(option)),
+	                                       ConstantExpression::FromValue(Value(value)), SetScope::VARIABLE);
+}
+
+void CheckOption(const string &option, const string &value) {
+	struct Rule {
+		const char *option;
+		//! The values that change nothing here, or nullptr: all of them
+		const char *accepted;
+	};
+	static constexpr const Rule RULES[] = {
+	    {"NOCOUNT", nullptr},
+	    {"QUOTED_IDENTIFIER", nullptr},
+	    {"ANSI_PADDING", nullptr},
+	    {"ANSI_WARNINGS", nullptr},
+	    {"ANSI_NULL_DFLT_ON", nullptr},
+	    {"ANSI_NULL_DFLT_OFF", nullptr},
+	    {"ARITHABORT", nullptr},
+	    {"ARITHIGNORE", nullptr},
+	    {"NUMERIC_ROUNDABORT", nullptr},
+	    {"XACT_ABORT", nullptr},
+	    {"CURSOR_CLOSE_ON_COMMIT", nullptr},
+	    {"STATISTICS IO", nullptr},
+	    {"STATISTICS TIME", nullptr},
+	    {"TEXTSIZE", nullptr},
+	    {"LOCK_TIMEOUT", nullptr},
+	    {"DEADLOCK_PRIORITY", nullptr},
+	    {"ANSI_DEFAULTS", "ON"},
+	    {"ANSI_NULLS", "ON"},
+	    {"CONCAT_NULL_YIELDS_NULL", "ON"},
+	    {"IMPLICIT_TRANSACTIONS", "OFF"},
+	    {"FMTONLY", "OFF"},
+	    {"NOEXEC", "OFF"},
+	    {"PARSEONLY", "OFF"},
+	    {"SHOWPLAN_ALL", "OFF"},
+	    {"SHOWPLAN_TEXT", "OFF"},
+	    {"SHOWPLAN_XML", "OFF"},
+	    {"STATISTICS XML", "OFF"},
+	    {"STATISTICS PROFILE", "OFF"},
+	    {"ROWCOUNT", "0"},
+	    {"DATEFIRST", "7"},
+	    {"DATEFORMAT", "MDY|YMD"},
+	    {"LANGUAGE", "US_ENGLISH|ENGLISH"},
+	    // DuckDB's transactions are snapshots: at least each of these, less than SERIALIZABLE
+	    {"TRANSACTION ISOLATION LEVEL", "READ UNCOMMITTED|READ COMMITTED|REPEATABLE READ|SNAPSHOT"},
+	};
+	for (auto &rule : RULES) {
+		if (option != rule.option) {
+			continue;
+		}
+		if (!rule.accepted) {
+			return;
+		}
+		for (auto &accepted : StringUtil::Split(rule.accepted, '|')) {
+			if (value == accepted) {
+				return;
+			}
+		}
+		break;
+	}
+	throw ParserException("SET %s %s is not supported", option, value);
+}
+
+// TsqlSetStatement <- 'SET' TsqlSetOption
+arena_ptr<TransformResultValue> FinalizeSet(PEGTransformer &transformer, ParseResult &parse_result) {
+	auto &option = Unwrap(parse_result.Cast<ListParseResult>().GetChild(1));
+	vector<string> words;
+	CollectWords(option, words);
+	vector<string> names;
+	string value;
+	if (StringUtil::CIEquals(option.Name(), "TsqlSetSwitch")) {
+		value = words.back();
+		words.pop_back();
+		for (auto &word : words) {
+			if (word != ",") {
+				names.push_back(word);
+			}
+		}
+	} else {
+		idx_t name_words = words[0] == "TRANSACTION" ? 3 : words[0] == "STATISTICS" ? 2 : 1;
+		names.push_back(StringUtil::Join(vector<string>(words.begin(), words.begin() + int64_t(name_words)), " "));
+		value = StringUtil::Join(vector<string>(words.begin() + int64_t(name_words), words.end()),
+		                         words[name_words] == "-" ? "" : " ");
+	}
+	vector<unique_ptr<SQLStatement>> statements;
+	for (auto &name : names) {
+		CheckOption(name, value);
+		statements.push_back(RecordOption(StringUtil::Replace(name, " ", "_"), value));
+		if (name == "ANSI_DEFAULTS") {
+			// the one of its options that the next batch reads
+			statements.push_back(RecordOption("QUOTED_IDENTIFIER", value));
+		}
+	}
+	if (statements.size() == 1) {
+		return transformer.MakeResult<unique_ptr<SQLStatement>>(std::move(statements[0]));
+	}
+	auto multi = make_uniq<MultiStatement>();
+	multi->statements = std::move(statements);
+	return transformer.MakeResult<unique_ptr<SQLStatement>>(std::move(multi));
+}
+
 } // namespace
 
 //===--------------------------------------------------------------------===//
@@ -279,6 +428,19 @@ void TsqlDialect::ApplyGrammarChanges(GrammarChangesInput &input) {
 		}
 		return entry->transform_process;
 	};
+
+	// words that start a statement are reserved in T-SQL: in `SELECT a FROM t DELETE FROM u` DELETE is no alias
+	for (auto &keyword : {"INSERT", "UPDATE", "DELETE", "MERGE", "EXECUTE", "SET", "USE", "BEGIN", "COMMIT", "ROLLBACK",
+	                      "TRUNCATE", "DROP", "ALTER", "IF", "DECLARE"}) {
+		auto is_keyword = [&](const PEGExpression &choice) {
+			return choice.type == PEGExpression::Type::LITERAL &&
+			       StringUtil::CIEquals(choice.text.GetString(), keyword);
+		};
+		grammar.RemoveChoice("UnreservedKeyword", is_keyword);
+		grammar.RemoveChoice("BareLabelKeyword", is_keyword);
+		grammar.AddChoice("ReservedKeyword", "'" + string(keyword) + "'");
+	}
+	grammar.AddChoice("ReservedKeyword", "'EXEC'");
 
 	// a batch: statements one after another, ';' optional
 	grammar.AddRule("TsqlBatch <- Statement TsqlBatchTail*", Start<FinalizeBatch>);
@@ -314,6 +476,24 @@ void TsqlDialect::ApplyGrammarChanges(GrammarChangesInput &input) {
 	grammar.AddRule("TsqlExecNamedArg <- ColId '=' Expression");
 	grammar.PrependChoice("Statement", "TsqlExecStatement");
 
+	// SET option
+	grammar.AddRule("TsqlSetStatement <- 'SET' TsqlSetOption", Start<FinalizeSet>);
+	grammar.AddRule("TsqlSetOption <- TsqlSetIsolation / TsqlSetStatistics / TsqlSetSwitch / TsqlSetValue");
+	grammar.AddRule("TsqlSetIsolation <- 'TRANSACTION' 'ISOLATION' 'LEVEL' TsqlIsolationLevel");
+	grammar.AddRule("TsqlIsolationLevel <- TsqlReadLevel / TsqlRepeatableLevel / 'SNAPSHOT' / 'SERIALIZABLE'");
+	grammar.AddRule("TsqlReadLevel <- 'READ' TsqlReadKind");
+	grammar.AddRule("TsqlReadKind <- 'UNCOMMITTED' / 'COMMITTED'");
+	grammar.AddRule("TsqlRepeatableLevel <- 'REPEATABLE' 'READ'");
+	grammar.AddRule("TsqlSetStatistics <- 'STATISTICS' TsqlStatisticsKind TsqlOnOff");
+	grammar.AddRule("TsqlStatisticsKind <- 'IO' / 'TIME' / 'XML' / 'PROFILE'");
+	grammar.AddRule("TsqlSetSwitch <- List(ColId) TsqlOnOff");
+	grammar.AddRule("TsqlOnOff <- 'ON' / 'OFF'");
+	grammar.AddRule("TsqlSetValue <- TsqlSetValueName '-'? TsqlSetValueWord");
+	grammar.AddRule("TsqlSetValueName <- 'TEXTSIZE' / 'ROWCOUNT' / 'LOCK_TIMEOUT' / 'DATEFIRST' / 'DATEFORMAT' / "
+	                "'LANGUAGE' / 'DEADLOCK_PRIORITY'");
+	grammar.AddRule("TsqlSetValueWord <- NumberLiteral / StringLiteral / ColId");
+	grammar.PrependChoice("Statement", "TsqlSetStatement");
+
 	// DML: INTO and FROM are optional in T-SQL
 	grammar.ReplaceRule("InsertStatement <- WithClause? 'INSERT' OrAction? 'INTO'? InsertTarget ByNameOrPosition? "
 	                    "InsertColumnList? OverridingClause? InsertValues OnConflictClause? ReturningClause?",
@@ -334,6 +514,17 @@ unique_ptr<Tokenizer> TsqlDialect::CreateTokenizer(CreateTokenizerInput &input) 
 // Parsing a batch
 //===--------------------------------------------------------------------===//
 
+//! A batch is one statement of several, and a SET of several options is too
+static void Flatten(unique_ptr<SQLStatement> statement, vector<unique_ptr<SQLStatement>> &result) {
+	if (statement->type != StatementType::MULTI_STATEMENT) {
+		result.push_back(std::move(statement));
+		return;
+	}
+	for (auto &inner : statement->Cast<MultiStatement>().statements) {
+		Flatten(std::move(inner), result);
+	}
+}
+
 vector<unique_ptr<SQLStatement>> TsqlParse(ClientContext &context, const string &batch) {
 	auto options = ParserOptions::Builtin();
 	options.extensions = DBConfig::GetConfig(context).GetCallbackManager();
@@ -349,18 +540,14 @@ vector<unique_ptr<SQLStatement>> TsqlParse(ClientContext &context, ParserOptions
 	options.compiled_grammar = dialect->GetCompiledGrammar(context);
 	options.integer_division = true;
 	options.parser_override_setting = AllowParserOverride::DEFAULT_OVERRIDE;
+	auto &variables = ClientConfig::GetConfig(context).user_variables;
+	auto option = variables.find(Identifier("tsql_set_quoted_identifier"));
+	bool quoted_identifier = option == variables.end() || option->second.ToString() != "OFF";
 	Parser parser(options);
-	parser.ParseQuery(batch);
+	parser.ParseQuery(TsqlRewriteQuotes(batch, quoted_identifier));
 	vector<unique_ptr<SQLStatement>> result;
 	for (auto &statement : parser.statements) {
-		if (statement->type == StatementType::MULTI_STATEMENT) {
-			auto &multi = statement->Cast<MultiStatement>();
-			for (auto &inner : multi.statements) {
-				result.push_back(std::move(inner));
-			}
-			continue;
-		}
-		result.push_back(std::move(statement));
+		Flatten(std::move(statement), result);
 	}
 	return result;
 }

@@ -1,0 +1,125 @@
+#pragma once
+
+#include "duckdb.hpp"
+
+#include <stdexcept>
+
+namespace duckdb {
+namespace door {
+
+using TdsBytes = vector<uint8_t>;
+
+//! The connection is over. The text is for the log, never for the client
+class TdsDisconnect : public std::runtime_error {
+public:
+	using std::runtime_error::runtime_error;
+};
+
+enum class TdsPacketType : uint8_t {
+	SQL_BATCH = 1,
+	RPC = 3,
+	RESPONSE = 4,
+	ATTENTION = 6,
+	BULK_LOAD = 7,
+	TRANSACTION_MANAGER = 14,
+	LOGIN7 = 16,
+	PRELOGIN = 18
+};
+
+constexpr idx_t TDS_PACKET_HEADER = 8;
+constexpr uint8_t TDS_STATUS_LAST = 0x01;
+constexpr uint8_t TDS_STATUS_IGNORE = 0x02;
+constexpr uint8_t TDS_STATUS_RESET = 0x08;
+constexpr uint8_t TDS_STATUS_RESET_KEEP_TRANSACTION = 0x10;
+
+constexpr uint16_t TDS_DONE_MORE = 0x01;
+constexpr uint16_t TDS_DONE_ERROR = 0x02;
+constexpr uint16_t TDS_DONE_COUNT = 0x10;
+constexpr uint16_t TDS_DONE_ATTENTION = 0x20;
+
+constexpr uint32_t TDS_VERSION_74 = 0x74000004;
+constexpr uint32_t TDS_VERSION_80 = 0x08000000;
+
+//! Reads a client's message. Every access is checked: before the login the bytes come from anyone
+class TdsReader {
+public:
+	explicit TdsReader(const TdsBytes &bytes, idx_t position = 0);
+
+public:
+	uint8_t ReadByte();
+	uint16_t ReadUInt16();
+	uint32_t ReadUInt32();
+	void Skip(idx_t count);
+	void Seek(idx_t position);
+	//! UTF-16LE to UTF-8
+	string ReadText(idx_t units);
+	idx_t Remaining() const {
+		return size - position;
+	}
+
+private:
+	void Require(idx_t count) const;
+
+private:
+	const_data_ptr_t data;
+	idx_t size;
+	idx_t position;
+};
+
+//! Writes the tokens of an answer
+class TdsWriter {
+public:
+	TdsBytes bytes;
+
+public:
+	void WriteByte(uint8_t value);
+	void WriteUInt16(uint16_t value);
+	void WriteUInt32(uint32_t value);
+	void WriteUInt64(uint64_t value);
+	void WriteBytes(const_data_ptr_t data, idx_t size);
+	void WriteBytes(const TdsBytes &data);
+	//! Text with a one-byte length, in UTF-16 units
+	void WriteShortText(const string &text);
+
+	void WriteEnvironmentChange(uint8_t type, const string &now, const string &before);
+	void WriteEnvironmentChange(uint8_t type, const TdsBytes &now, const TdsBytes &before);
+	void WriteInfo(uint32_t number, const string &text);
+	void WriteError(uint32_t number, uint8_t severity, const string &text);
+	void WriteLoginAck(uint32_t tds_version);
+	//! Tells the client that varchar is UTF-8 here
+	void WriteUtf8Ack();
+	void WriteDone(uint16_t status, uint16_t command = 0, uint64_t rows = 0);
+
+private:
+	void WriteToken(uint8_t token, const TdsWriter &body);
+	void WriteMessage(uint8_t token, uint32_t number, uint8_t severity, const string &text);
+};
+
+enum class TdsEncryption : uint8_t { OFF = 0, ON = 1, NOT_SUPPORTED = 2, REQUIRED = 3 };
+
+struct TdsPrelogin {
+	TdsEncryption encryption = TdsEncryption::NOT_SUPPORTED;
+	bool mars = false;
+
+	static TdsPrelogin Parse(const TdsBytes &message);
+	static TdsBytes Answer(TdsEncryption encryption, bool mars);
+};
+
+struct TdsLogin {
+	uint32_t version = 0;
+	uint32_t packet_size = 0;
+	string user;
+	string password;
+	string application;
+	string library;
+	string database;
+	//! Windows authentication or a federated token: neither is supported
+	bool integrated = false;
+	bool federated = false;
+	bool utf8 = false;
+
+	static TdsLogin Parse(const TdsBytes &message);
+};
+
+} // namespace door
+} // namespace duckdb

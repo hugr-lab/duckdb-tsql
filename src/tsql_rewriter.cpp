@@ -21,7 +21,10 @@
 #include "duckdb/parser/query_node/set_operation_node.hpp"
 #include "duckdb/parser/query_node/update_query_node.hpp"
 #include "duckdb/parser/result_modifier.hpp"
+#include "duckdb/parser/parsed_data/create_table_info.hpp"
+#include "duckdb/parser/parsed_data/create_view_info.hpp"
 #include "duckdb/parser/statement/call_statement.hpp"
+#include "duckdb/parser/statement/create_statement.hpp"
 #include "duckdb/parser/statement/delete_statement.hpp"
 #include "duckdb/parser/statement/insert_statement.hpp"
 #include "duckdb/parser/statement/merge_into_statement.hpp"
@@ -458,12 +461,32 @@ public:
 		case StatementType::CALL_STATEMENT:
 			Expression(statement.Cast<CallStatement>().function);
 			break;
+		case StatementType::CREATE_STATEMENT:
+			Create(*statement.Cast<CreateStatement>().info);
+			break;
 		default:
 			break;
 		}
 	}
 
 private:
+	void Create(CreateInfo &info) {
+		if (info.type == CatalogType::VIEW_ENTRY) {
+			Node(*info.Cast<CreateViewInfo>().query->node);
+		} else if (info.type == CatalogType::TABLE_ENTRY) {
+			auto &table = info.Cast<CreateTableInfo>();
+			auto &name = table.GetTableName().GetIdentifierName();
+			if (StringUtil::StartsWith(name, "##")) {
+				throw ParserException("global temporary tables (%s) are not supported", name);
+			}
+			// otherwise it would be an ordinary table, there for everyone
+			info.temporary = info.temporary || StringUtil::StartsWith(name, "#");
+			if (table.query) {
+				Node(*table.query->node);
+			}
+		}
+	}
+
 	void Node(QueryNode &node) {
 		NodeTree(node);
 		ParsedExpressionIterator::EnumerateQueryNodeChildren(node, [&](expr_ptr &child) { Expression(child); });
@@ -594,7 +617,18 @@ private:
 		}
 		auto &name = column.GetColumnName().GetIdentifierName();
 		if (StringUtil::StartsWith(name, "@@")) {
-			auto replacement = Function("tsql_global", Constant(Value(StringUtil::Lower(name.substr(2)))));
+			auto global = StringUtil::Lower(name.substr(2));
+			auto replacement = Function("tsql_global", Constant(Value(global)));
+			if (global == "spid" || global == "trancount") {
+				auto type = global == "spid" ? LogicalType::SMALLINT : LogicalType::INTEGER;
+				replacement = make_uniq<CastExpression>(type, std::move(replacement));
+			}
+			replacement->SetAlias(expr->GetAlias());
+			expr = std::move(replacement);
+			return;
+		}
+		if (StringUtil::CIEquals(name, "system_user")) {
+			auto replacement = Function("tsql_global", Constant(Value("user")));
 			replacement->SetAlias(expr->GetAlias());
 			expr = std::move(replacement);
 			return;

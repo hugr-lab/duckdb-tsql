@@ -116,7 +116,7 @@ jobs:
       - name: Unit suites
         run: |
           build/release/test/unittest 'test/sql/*' 2>&1 | tee suite.log
-          scripts/ci/assert_ran.sh suite.log 4 100
+          scripts/ci/assert_ran.sh suite.log 6 170
 
       - name: C++ tests
         run: make test-cpp
@@ -198,7 +198,7 @@ jobs:
       - name: Unit suites
         run: |
           build/release/test/unittest 'test/sql/*' 2>&1 | tee suite.log
-          scripts/ci/assert_ran.sh suite.log 4 100
+          scripts/ci/assert_ran.sh suite.log 6 170
 
       - name: C++ tests
         run: make test-cpp

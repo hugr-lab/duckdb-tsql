@@ -40,6 +40,14 @@ src/
   tsql_rewriter.cpp      # the AST rewrites: TOP, variables, collations, function mappings
   tsql_types.cpp         # MSSQL_VARCHAR(n): its casts and common type; tsql_length
   tsql_row_stream.cpp    # the door's values: DuckDB chunks to TDS rows, over mssql-extension's codecs
+  tds_door.cpp           # tsql_serve, tsql_stop, the settings; the listener, and how a door ends with its database
+  tds_connection.cpp     # one client: login, packets, one request at a time, cancel
+  tds_session.cpp        # the DuckDB side of a client: batches, results, error numbers
+  tds_login.cpp          # the tsql_login secret: a scrypt verifier
+  tds_channel.cpp        # TLS, inside PRELOGIN (TDS 7.x) or first (TDS 8)
+  tds_socket.cpp         # sockets on Linux, macOS and Windows
+  tds_thread.cpp         # threads with a stack DuckDB's planner fits in
+  tds_wire.cpp           # PRELOGIN, LOGIN7, the tokens of an answer
   mssql_codec_stubs.cpp  # names the codec files mention and never call (spec 002)
   include/
 test/cpp/                # what SQL cannot reach (make test-cpp)
@@ -86,6 +94,9 @@ statically linked for the tests). CI's `scripts/ci/assert_ran.sh` floor keeps a 
 - Names: files `snake_case`, types and functions `PascalCase`, variables `snake_case`.
 - Prefer sqllogictest; every feature lands with tests. A grammar change lands with `tsql_transpile` cases showing
   what the T-SQL becomes.
+- The door's threads never hold the database: they take a `weak_ptr`, and every DuckDB connection they open is counted
+  (`TdsReferences`), so a door notices that only its own connections keep a closed database open. A thread of the door
+  never waits for the door to stop. Passwords never reach a log or an error.
 - mssql-extension's files are compiled as they are, never edited here; what tsql needs from them goes upstream.
 
 ## Security rules

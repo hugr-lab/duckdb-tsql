@@ -1,4 +1,6 @@
 #include "tsql_extension.hpp"
+#include "tds_door.hpp"
+#include "tds_session.hpp"
 #include "tsql_dialect.hpp"
 #include "tsql_types.hpp"
 
@@ -60,6 +62,8 @@ void TsqlTranspileFunction(DataChunk &args, ExpressionState &state, Vector &resu
 		string text;
 		for (auto &statement : statements) {
 			if (!text.empty()) {
+				// SET and CALL bring their own
+				StringUtil::RTrim(text, ";");
 				text += ";\n";
 			}
 			text += statement->ToString();
@@ -81,7 +85,7 @@ void TsqlGlobalFunction(DataChunk &args, ExpressionState &state, Vector &result)
 		auto key = StringUtil::Lower(entry.GetValue().GetString());
 		string value;
 		if (key == "spid") {
-			value = to_string(context.GetConnectionId());
+			value = to_string(door::TsqlSpid(context));
 		} else if (key == "version") {
 			value = string("DuckDB ") + DuckDB::LibraryVersion();
 		} else if (key == "servername" || key == "servicename") {
@@ -89,7 +93,10 @@ void TsqlGlobalFunction(DataChunk &args, ExpressionState &state, Vector &result)
 		} else if (key == "language") {
 			value = "us_english";
 		} else if (key == "trancount") {
-			value = "0";
+			value = context.transaction.IsAutoCommit() ? "0" : "1";
+		} else if (key == "user") {
+			auto door = door::TdsConnectionState::Get(context);
+			value = door ? door->login : "duckdb";
 		} else {
 			writer.WriteNull();
 			continue;
@@ -139,6 +146,7 @@ void LoadInternal(ExtensionLoader &loader) {
 
 	RegisterTypes(loader);
 	RegisterTsqlVarchar(loader);
+	door::RegisterTsqlDoor(loader);
 
 	loader.RegisterFunction(ScalarFunction("tsql_version", {}, LogicalType::VARCHAR, TsqlVersionFunction));
 	ScalarFunction transpile("tsql_transpile", {LogicalType::VARCHAR}, LogicalType::VARCHAR, TsqlTranspileFunction);
