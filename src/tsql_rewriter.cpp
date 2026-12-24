@@ -245,7 +245,7 @@ expr_ptr MapFunction(FunctionExpression &function) {
 	}
 	if (name == "datalength") {
 		CheckArity(name, args, 1, 1);
-		return Function("strlen", std::move(args[0]));
+		return Function("tsql_length", std::move(args[0]));
 	}
 	if (name == "getdate" || name == "sysdatetime") {
 		CheckArity(name, args, 0, 0);

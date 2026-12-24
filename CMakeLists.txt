@@ -7,7 +7,7 @@ set_extension_version_sources(tsql src/tsql_extension.cpp)
 include_directories(src/include)
 
 build_extension_library(tsql src/tsql_extension.cpp src/tsql_tokenizer.cpp
-                        src/tsql_dialect.cpp src/tsql_rewriter.cpp)
+                        src/tsql_dialect.cpp src/tsql_rewriter.cpp src/tsql_types.cpp)
 
 install(
   TARGETS tsql_extension

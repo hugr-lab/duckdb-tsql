@@ -1,5 +1,6 @@
 #include "tsql_extension.hpp"
 #include "tsql_dialect.hpp"
+#include "tsql_types.hpp"
 
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
@@ -137,6 +138,7 @@ void LoadInternal(ExtensionLoader &loader) {
 	ParserExtension::Register(config, parser_extension);
 
 	RegisterTypes(loader);
+	RegisterTsqlVarchar(loader);
 
 	loader.RegisterFunction(ScalarFunction("tsql_version", {}, LogicalType::VARCHAR, TsqlVersionFunction));
 	ScalarFunction transpile("tsql_transpile", {LogicalType::VARCHAR}, LogicalType::VARCHAR, TsqlTranspileFunction);

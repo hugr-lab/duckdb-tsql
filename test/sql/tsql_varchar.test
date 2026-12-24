@@ -1,0 +1,135 @@
+# name: test/sql/tsql_varchar.test
+# description: MSSQL_VARCHAR(n), its casts and common type, tsql_length
+# group: [sql]
+
+require tsql
+
+# text is cut to n bytes, never inside a character
+query III
+SELECT 'abcdef'::MSSQL_VARCHAR(3), 'Привет'::MSSQL_VARCHAR(5), 'a🦆b'::MSSQL_VARCHAR(3)
+----
+abc	Пр	a
+
+query TTT
+SELECT typeof('x'::MSSQL_VARCHAR(3)), 'abc'::MSSQL_VARCHAR('max'), NULL::MSSQL_VARCHAR(3)
+----
+MSSQL_VARCHAR(3)	abc	NULL
+
+query II
+SELECT length('abcdef'::MSSQL_VARCHAR(3)), length('abcdef'::MSSQL_VARCHAR(5)::MSSQL_VARCHAR(2))
+----
+3	2
+
+# as SQL Server: int that does not fit is '*', dates are cut, the other numbers fail
+query TTTT
+SELECT 12345::MSSQL_VARCHAR(2), (-7)::MSSQL_VARCHAR(2), DATE '2026-12-24'::MSSQL_VARCHAR(4), true::MSSQL_VARCHAR(4)
+----
+*	-7	2026	true
+
+foreach value 12345::BIGINT 1.25::DOUBLE 123.45::DECIMAL(9,2) '6f9619ff-8b86-d011-b42d-00c04fc964ff'::UUID
+
+statement error
+SELECT {value}::MSSQL_VARCHAR(2)
+----
+does not fit varchar(2)
+
+query I
+SELECT TRY_CAST({value} AS MSSQL_VARCHAR(2)) IS NULL
+----
+true
+
+endloop
+
+query T
+SELECT 123.45::DECIMAL(9,2)::MSSQL_VARCHAR(10)
+----
+123.45
+
+foreach length 0 -1 8001 'abc' NULL
+
+statement error
+SELECT 'x'::MSSQL_VARCHAR({length})
+----
+<REGEX>:.*MSSQL_VARCHAR.*
+
+endloop
+
+# a table keeps the length
+statement ok
+CREATE TABLE v (a MSSQL_VARCHAR(5), w MSSQL_VARCHAR(15), b VARCHAR);
+
+statement ok
+INSERT INTO v VALUES ('abcde', 'abcdefgh', 'abcdefgh'), (NULL, NULL, NULL);
+
+# the common type is the longer one; with a plain VARCHAR there is no length
+query TT
+SELECT DISTINCT typeof(x), max(x) OVER () FROM (SELECT a AS x FROM v UNION ALL SELECT w FROM v)
+----
+MSSQL_VARCHAR(15)	abcdefgh
+
+query TT
+SELECT DISTINCT typeof(x), max(x) OVER () FROM (SELECT a AS x FROM v UNION ALL SELECT b FROM v)
+----
+VARCHAR	abcdefgh
+
+query TTTT
+SELECT coalesce(NULL::MSSQL_VARCHAR(5), w), CASE WHEN b = 'z' THEN a ELSE 'a longer text' END, greatest(a, w), [a, w][2] FROM v WHERE a IS NOT NULL
+----
+abcdefgh	a longer text	abcdefgh	abcdefgh
+
+query T
+SELECT typeof(CASE WHEN a IS NULL THEN a END) FROM v LIMIT 1
+----
+MSSQL_VARCHAR(5)
+
+query T
+SELECT max(x) FROM (SELECT a AS x FROM v UNION ALL SELECT 123456789)
+----
+abcde
+
+# a comparison cuts neither side
+query IIIII
+SELECT count(*) FILTER (a = 'abcdefgh'), count(*) FILTER (a = w), count(*) FILTER (a = b), count(*) FILTER (a IN ('abcdefgh', 'q')), count(*) FILTER (a = 'abcde') FROM v
+----
+0	0	0	0	1
+
+query I
+SELECT count(*) FROM v x JOIN v y ON x.a = y.w
+----
+0
+
+# more than one vector, and NULLs
+query III
+SELECT count(*), count(x), max(length(x)) FROM (SELECT (CASE WHEN range % 3 > 0 THEN repeat('ж', range % 20) END)::MSSQL_VARCHAR(9) AS x FROM range(10000))
+----
+10000	6666	4
+
+# tsql_length counts bytes: 'Привет' is 6 characters and 12 bytes
+query IIIII
+SELECT tsql_length('Привет'), tsql_length('a🦆'), tsql_length('ab  '), tsql_length(''), tsql_length(NULL::VARCHAR)
+----
+12	5	4	0	NULL
+
+query IIIIIIIII
+SELECT tsql_length(12345), tsql_length(1::BIGINT), tsql_length(1::SMALLINT), tsql_length(true), tsql_length(1::DOUBLE), tsql_length(DATE '2026-01-01'), tsql_length(gen_random_uuid()), tsql_length('\x00\xFF'::BLOB), tsql_length(NULL::INT)
+----
+4	8	2	1	8	3	16	2	NULL
+
+query TT
+SELECT typeof(tsql_length('abc'::MSSQL_VARCHAR(5))), typeof(tsql_length('abc'))
+----
+INTEGER	BIGINT
+
+query II
+SELECT tsql_length(a), tsql_length(b) FROM v
+----
+5	8
+NULL	NULL
+
+statement ok
+SET allow_parser_override_extension = 'fallback';
+
+query II
+TSQL SELECT DATALENGTH('Привет'), LEN('Привет  ')
+----
+12	6

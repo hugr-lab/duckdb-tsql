@@ -36,6 +36,7 @@ src/
   tsql_tokenizer.cpp     # lexical rewrites ([name], @v, #t, 0x..) with offsets mapped back to the source
   tsql_dialect.cpp       # the grammar delta on DuckDB's PEG grammar
   tsql_rewriter.cpp      # the AST rewrites: TOP, variables, collations, function mappings
+  tsql_types.cpp         # MSSQL_VARCHAR(n): its casts and common type; tsql_length
   include/
 test/sql/                # sqllogictests: parsing (tsql_transpile) and execution through TSQL
 bench/                   # a logging TDS proxy in front of SQL Server 2025, scenarios, Entra and Azure recipes,
