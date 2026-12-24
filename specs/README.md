@@ -37,3 +37,5 @@ specs are the shareable distillation of that work.
 | Spec | Title | Status |
 | --- | --- | --- |
 | [001](001-tsql-extension/spec.md) | the tsql extension: a T-SQL dialect and a TDS door, on its own or under acl | accepted |
+| [002](002-tds-door/spec.md) | the TDS door: logins, sessions, batches and parameters | accepted |
+| [003](003-varchar-length/spec.md) | varchar(n): the length of text | implemented |
