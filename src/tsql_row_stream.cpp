@@ -103,6 +103,29 @@ void TdsRowStream::WriteHeader(vector<uint8_t> &out) const {
 	}
 }
 
+idx_t TdsRowStream::RowsThatFit(const DataChunk &chunk, idx_t from, idx_t size) const {
+	vector<unique_ptr<VectorIterator<string_t>>> texts;
+	for (auto &column : chunk.data) {
+		if (column.GetType().InternalType() == PhysicalType::VARCHAR) {
+			texts.push_back(make_uniq<VectorIterator<string_t>>(column));
+		}
+	}
+	if (texts.empty()) {
+		return chunk.size() - from;
+	}
+	idx_t total = 0;
+	for (idx_t row = from; row < chunk.size(); row++) {
+		for (auto &text : texts) {
+			auto entry = (*text)[row];
+			total += entry.IsValid() ? entry.GetValue().GetSize() : 0;
+		}
+		if (total >= size) {
+			return row - from + 1;
+		}
+	}
+	return chunk.size() - from;
+}
+
 void TdsRowStream::WriteRows(DataChunk &chunk, vector<uint8_t> &out) {
 	if (chunk.size() == 0) {
 		return;

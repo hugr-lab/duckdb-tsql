@@ -110,6 +110,7 @@ build_extension_library(
   src/tds_login.cpp
   src/tds_session.cpp
   src/tds_socket.cpp
+  src/tds_thread.cpp
   src/tds_wire.cpp
   ${MSSQL_CODEC_SOURCES})
 target_include_directories(tsql_extension PRIVATE ${MSSQL_ROOT}/src/include)

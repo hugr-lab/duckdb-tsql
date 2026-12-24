@@ -18,9 +18,14 @@ struct TsqlRewrittenText {
 //! Rewrites the lexical forms of T-SQL that DuckDB's tokenizer would split or misread, so that every T-SQL token
 //! reaches the PEG grammar whole. Syntax stays in the grammar; this is lexing only:
 //!   [name]                -> "name"            bracket-delimited identifier (may hold ', --, /*, spaces)
+//!   dbo.#t, tempdb..#t    -> "#t"             a temporary table has no schema of its own
 //!   @v, @@g, #t, ##t      -> "@v", "@@g", "#t" regular identifiers that start with @ or # in T-SQL
 //!   0x1F                  -> from_hex('1F')    binary literal
 TsqlRewrittenText TsqlRewriteSource(const string &sql);
+
+//! After SET QUOTED_IDENTIFIER OFF "text" is a string: rewritten to 'text'. The option holds from where it is set, and
+//! `quoted_identifier` is its value before the batch
+string TsqlRewriteQuotes(const string &sql, bool quoted_identifier);
 
 //! DuckDB's tokenizer over the rewritten text, with token offsets mapped back to the T-SQL source
 class TsqlTokenizer : public Tokenizer {

@@ -85,7 +85,7 @@ void TsqlGlobalFunction(DataChunk &args, ExpressionState &state, Vector &result)
 		auto key = StringUtil::Lower(entry.GetValue().GetString());
 		string value;
 		if (key == "spid") {
-			value = to_string(context.GetConnectionId());
+			value = to_string(door::TsqlSpid(context));
 		} else if (key == "version") {
 			value = string("DuckDB ") + DuckDB::LibraryVersion();
 		} else if (key == "servername" || key == "servicename") {

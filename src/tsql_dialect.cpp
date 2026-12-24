@@ -2,6 +2,7 @@
 #include "tsql_tokenizer.hpp"
 
 #include "duckdb/common/exception/parser_exception.hpp"
+#include "duckdb/main/client_config.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/extension_callback_manager.hpp"
@@ -399,6 +400,10 @@ arena_ptr<TransformResultValue> FinalizeSet(PEGTransformer &transformer, ParseRe
 	for (auto &name : names) {
 		CheckOption(name, value);
 		statements.push_back(RecordOption(StringUtil::Replace(name, " ", "_"), value));
+		if (name == "ANSI_DEFAULTS") {
+			// the one of its options that the next batch reads
+			statements.push_back(RecordOption("QUOTED_IDENTIFIER", value));
+		}
 	}
 	if (statements.size() == 1) {
 		return transformer.MakeResult<unique_ptr<SQLStatement>>(std::move(statements[0]));
@@ -535,8 +540,11 @@ vector<unique_ptr<SQLStatement>> TsqlParse(ClientContext &context, ParserOptions
 	options.compiled_grammar = dialect->GetCompiledGrammar(context);
 	options.integer_division = true;
 	options.parser_override_setting = AllowParserOverride::DEFAULT_OVERRIDE;
+	auto &variables = ClientConfig::GetConfig(context).user_variables;
+	auto option = variables.find(Identifier("tsql_set_quoted_identifier"));
+	bool quoted_identifier = option == variables.end() || option->second.ToString() != "OFF";
 	Parser parser(options);
-	parser.ParseQuery(batch);
+	parser.ParseQuery(TsqlRewriteQuotes(batch, quoted_identifier));
 	vector<unique_ptr<SQLStatement>> result;
 	for (auto &statement : parser.statements) {
 		Flatten(std::move(statement), result);

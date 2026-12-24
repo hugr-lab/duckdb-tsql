@@ -141,3 +141,27 @@ query I
 SELECT count(*) FROM dbo.top_one
 ----
 1
+
+# a temporary table has no schema of its own: SQL Server ignores what stands before its name
+statement ok
+CREATE SCHEMA IF NOT EXISTS dbo
+
+statement ok
+TSQL CREATE TABLE dbo.#qualified (a int)
+
+statement ok
+TSQL INSERT INTO tempdb..#qualified VALUES (1)
+
+query I
+TSQL SELECT dbo.#qualified.a FROM [tempdb].[dbo].#qualified
+----
+1
+
+statement ok
+TSQL DROP TABLE tempdb.dbo.#qualified
+
+# a column named like one keeps its table
+query I
+SELECT tsql_transpile('SELECT o.#id FROM o')
+----
+SELECT o."#id" FROM o

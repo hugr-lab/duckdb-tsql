@@ -25,6 +25,7 @@
 #include <chrono>
 #include <cstring>
 #include <mutex>
+#include <thread>
 
 #ifdef _WIN32
 #include "duckdb/common/windows_undefs.hpp"
@@ -59,6 +60,10 @@ int LastError() {
 bool TryAgain(int error) {
 	return error == WSAEWOULDBLOCK || error == WSAEINTR;
 }
+//! The client that was about to be accepted left first
+bool GoneBefore(int error) {
+	return error == WSAECONNRESET || error == WSAECONNABORTED;
+}
 int Poll(pollfd &descriptor, int milliseconds) {
 	return WSAPoll(&descriptor, 1, milliseconds);
 }
@@ -86,6 +91,10 @@ int LastError() {
 }
 bool TryAgain(int error) {
 	return error == EAGAIN || error == EWOULDBLOCK || error == EINTR;
+}
+//! The client that was about to be accepted left first
+bool GoneBefore(int error) {
+	return error == ECONNABORTED || error == EPROTO;
 }
 int Poll(pollfd &descriptor, int milliseconds) {
 	return poll(&descriptor, 1, milliseconds);
@@ -293,11 +302,17 @@ unique_ptr<TdsSocket> TdsListener::Accept(idx_t milliseconds) {
 	pollfd descriptor {};
 	descriptor.fd = Native(handle);
 	descriptor.events = POLLIN;
-	if (Poll(descriptor, UnsafeNumericCast<int>(milliseconds)) <= 0) {
+	auto ready = Poll(descriptor, UnsafeNumericCast<int>(milliseconds));
+	if (ready == 0) {
 		return nullptr;
 	}
-	auto accepted = accept(Native(handle), nullptr, nullptr);
+	auto accepted = ready < 0 ? static_cast<native_t>(-1) : accept(Native(handle), nullptr, nullptr);
 	if (accepted == static_cast<native_t>(-1)) {
+		auto error = LastError();
+		if (!TryAgain(error) && !GoneBefore(error)) {
+			// out of descriptors: the client stays pending, so the next poll would return at once
+			std::this_thread::sleep_for(std::chrono::milliseconds(milliseconds));
+		}
 		return nullptr;
 	}
 	return make_uniq<TdsSocket>(static_cast<TdsSocket::handle_t>(accepted));

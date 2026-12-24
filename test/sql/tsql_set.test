@@ -76,3 +76,50 @@ TSQL SELECT @@TRANCOUNT
 
 statement ok
 ROLLBACK
+
+# after QUOTED_IDENTIFIER OFF "text" is a string, from where the option is set
+query I
+SELECT replace(tsql_transpile('SET QUOTED_IDENTIFIER OFF; SELECT "it''s ""x""" AS a, [b"c] /* " */ FROM t; SET ANSI_NULLS, QUOTED_IDENTIFIER ON; SELECT "col"'), chr(10), ' ')
+----
+SET VARIABLE "tsql_set_quoted_identifier" TO 'OFF'; SELECT 'it''s "x"' AS a, "b""c" FROM t; SET VARIABLE "tsql_set_ansi_nulls" TO 'ON'; SET VARIABLE "tsql_set_quoted_identifier" TO 'ON'; SELECT col
+
+query I
+SELECT tsql_transpile('UPDATE t SET quoted_identifier = "ON"')
+----
+UPDATE t SET quoted_identifier = "ON"
+
+statement ok
+TSQL SET QUOTED_IDENTIFIER OFF
+
+query I
+TSQL SELECT name FROM (SELECT 'x' AS name, 'x' AS y) t WHERE name = "y"
+----
+
+query I
+TSQL SELECT "y"
+----
+y
+
+statement ok
+TSQL SET QUOTED_IDENTIFIER ON
+
+query I
+TSQL SELECT "y" FROM (SELECT 'x' AS y) t
+----
+x
+
+statement ok
+TSQL SET QUOTED_IDENTIFIER OFF
+
+statement ok
+TSQL SET ANSI_DEFAULTS ON
+
+query I
+TSQL SELECT "y" FROM (SELECT 'x' AS y) t
+----
+x
+
+statement error
+SELECT tsql_transpile('SET QUOTED_IDENTIFIER OFF; SELECT "a""')
+----
+unterminated

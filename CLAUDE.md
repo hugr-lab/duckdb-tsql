@@ -46,6 +46,7 @@ src/
   tds_login.cpp          # the tsql_login secret: a scrypt verifier
   tds_channel.cpp        # TLS, inside PRELOGIN (TDS 7.x) or first (TDS 8)
   tds_socket.cpp         # sockets on Linux, macOS and Windows
+  tds_thread.cpp         # threads with a stack DuckDB's planner fits in
   tds_wire.cpp           # PRELOGIN, LOGIN7, the tokens of an answer
   mssql_codec_stubs.cpp  # names the codec files mention and never call (spec 002)
   include/

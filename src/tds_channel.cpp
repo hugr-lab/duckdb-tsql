@@ -236,16 +236,21 @@ void TdsChannel::Write(const TdsBytes &bytes) {
 		socket->Send(bytes.data(), bytes.size());
 		return;
 	}
-	TdsBytes encrypted;
-	{
-		lock_guard<mutex> guard(tls_lock);
-		ERR_clear_error();
-		if (SSL_write(tls.get(), bytes.data(), NumericCast<int>(bytes.size())) <= 0) {
-			throw TdsDisconnect("the TLS stream is damaged");
+	// SSL_write takes an int, and what it encrypts waits in memory
+	for (idx_t position = 0; position < bytes.size();) {
+		auto count = MinValue<idx_t>(bytes.size() - position, 1ULL << 20);
+		TdsBytes encrypted;
+		{
+			lock_guard<mutex> guard(tls_lock);
+			ERR_clear_error();
+			if (SSL_write(tls.get(), bytes.data() + position, UnsafeNumericCast<int>(count)) <= 0) {
+				throw TdsDisconnect("the TLS stream is damaged");
+			}
+			encrypted = TakeEncrypted();
 		}
-		encrypted = TakeEncrypted();
+		socket->Send(encrypted.data(), encrypted.size());
+		position += count;
 	}
-	socket->Send(encrypted.data(), encrypted.size());
 }
 
 } // namespace door

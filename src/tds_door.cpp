@@ -2,6 +2,7 @@
 
 #include "tds_connection.hpp"
 #include "tds_login.hpp"
+#include "tds_thread.hpp"
 
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -14,6 +15,7 @@
 #include <condition_variable>
 #include <cstdlib>
 #include <list>
+#include <thread>
 
 namespace duckdb {
 namespace door {
@@ -34,9 +36,9 @@ constexpr idx_t MAX_PEM_SIZE = 1ULL << 20;
 //! One listening address. Its threads own it, so it outlives the database when that closes on one of them
 class TdsDoor : public enable_shared_from_this<TdsDoor> {
 public:
-	TdsDoor(weak_ptr<DatabaseInstance> instance, TdsTlsContext tls, const string &host, uint16_t port,
+	TdsDoor(shared_ptr<TdsReferences> references, TdsTlsContext tls, const string &host, uint16_t port,
 	        idx_t max_connections_p, idx_t login_timeout)
-	    : services(std::move(instance), std::move(tls)), listener(make_uniq<TdsListener>(host, port)),
+	    : services(std::move(references), std::move(tls)), listener(make_uniq<TdsListener>(host, port)),
 	      port(listener->Port()), max_connections(max_connections_p) {
 		services.login_timeout = login_timeout;
 	}
@@ -72,7 +74,7 @@ public:
 private:
 	struct Client {
 		unique_ptr<TdsConnection> connection;
-		std::thread thread;
+		TdsThread thread;
 		atomic<bool> left {false};
 	};
 
@@ -96,7 +98,7 @@ private:
 			client->connection->Kill();
 		}
 		for (auto &client : clients) {
-			client->thread.join();
+			client->thread.Join();
 		}
 		clients.clear();
 		lock_guard<mutex> guard(lock);
@@ -107,7 +109,7 @@ private:
 	void RemoveLeft() {
 		for (auto entry = clients.begin(); entry != clients.end();) {
 			if ((*entry)->left) {
-				(*entry)->thread.join();
+				(*entry)->thread.Join();
 				entry = clients.erase(entry);
 			} else {
 				++entry;
@@ -116,6 +118,8 @@ private:
 	}
 
 	void Admit(unique_ptr<TdsSocket> socket) {
+		// somebody may have left while the door waited for this one
+		RemoveLeft();
 		if (clients.size() >= max_connections || services.before_login >= MAX_BEFORE_LOGIN) {
 			return;
 		}
@@ -124,7 +128,7 @@ private:
 		auto &entry = *client;
 		services.before_login++;
 		try {
-			client->thread = std::thread([&entry] {
+			client->thread = TdsThread([&entry] {
 				MarkDoorThread();
 				entry.connection->Serve();
 				entry.left = true;
@@ -216,6 +220,8 @@ public:
 	}
 
 	mutex lock;
+	//! Shared: to one door the connections of another would look like somebody else's
+	shared_ptr<TdsReferences> references;
 	//! By address, as tsql_serve returned it
 	unordered_map<string, shared_ptr<TdsDoor>> doors;
 };
@@ -364,8 +370,11 @@ void ServeFunction(ClientContext &context, TableFunctionInput &input, DataChunk 
 	if (existing != doors->doors.end() && !existing->second->Finished()) {
 		throw InvalidInputException("tsql_serve: a door already listens on %s", address.ToString());
 	}
-	auto door = make_shared_ptr<TdsDoor>(weak_ptr<DatabaseInstance>(instance.shared_from_this()), std::move(tls),
-	                                     address.host, address.port, DoorSetting(context, MAX_CONNECTIONS_SETTING),
+	if (!doors->references) {
+		doors->references = make_shared_ptr<TdsReferences>(weak_ptr<DatabaseInstance>(instance.shared_from_this()));
+	}
+	auto door = make_shared_ptr<TdsDoor>(doors->references, std::move(tls), address.host, address.port,
+	                                     DoorSetting(context, MAX_CONNECTIONS_SETTING),
 	                                     DoorSetting(context, LOGIN_TIMEOUT_SETTING));
 	address.port = door->Port();
 	door->Start();

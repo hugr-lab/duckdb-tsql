@@ -8,6 +8,7 @@
 #else
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #endif
@@ -402,7 +403,14 @@ public:
 	}
 
 	void SendBatch(const string &sql, uint8_t status = TDS_STATUS_LAST) {
-		SendPacket(1, BatchMessage(sql), status);
+		auto body = BatchMessage(sql);
+		const idx_t payload = 32000;
+		idx_t position = 0;
+		for (; body.size() - position > payload; position += payload) {
+			auto from = body.begin() + static_cast<int64_t>(position);
+			SendPacket(1, TdsBytes(from, from + payload), status & ~TDS_STATUS_LAST);
+		}
+		SendPacket(1, TdsBytes(body.begin() + static_cast<int64_t>(position), body.end()), status);
 	}
 
 	Answer Batch(const string &sql, uint8_t status = TDS_STATUS_LAST) {
@@ -680,6 +688,9 @@ static void TestBatches() {
 	// rows over many packets
 	auto many = client.Batch("SELECT range::INTEGER AS x FROM range(200000)");
 	Check(many.rows == 200000 && many.counts == vector<uint64_t> {200000} && many.largest_packet == 4096, "many rows");
+	auto large = client.Batch("SELECT repeat('x', CASE WHEN range % 700 = 0 THEN 9000000 ELSE 10 END) AS x "
+	                          "FROM range(2048)");
+	Check(large.rows == 2048 && large.values[0].size() == 9000000 && large.values[1].size() == 10, "large values");
 	auto wide = client.Batch("SELECT repeat('x', 1000000) AS x");
 	Check(wide.values.size() == 1 && wide.values[0].size() == 1000000, "a long value");
 
@@ -701,6 +712,74 @@ static void TestBatches() {
 		Check(client.ReadAnswer().errors.size() == 1, "an unsupported request is an error, not the end");
 	}
 	Check(client.Batch("SELECT 1::INTEGER AS x").rows == 1, "the connection still works");
+}
+
+static string Nested(const string &open, const string &inside, const string &close, idx_t depth) {
+	string text;
+	for (idx_t i = 0; i < depth; i++) {
+		text += open;
+	}
+	text += inside;
+	for (idx_t i = 0; i < depth; i++) {
+		text += close;
+	}
+	return text;
+}
+
+static void TestDeep() {
+	Server server;
+	Client client(server.port);
+	client.SignIn();
+	// what the main thread takes, a request's thread takes too
+	for (auto depth : {500, 900}) {
+		Check(client.Batch("SELECT CAST(" + Nested("1+", "1", "", depth) + " AS int) AS x").rows == 1,
+		      "many additions");
+		Check(client.Batch("SELECT CAST(" + Nested("abs(", "1", ")", depth) + " AS int) AS x").rows == 1,
+		      "nested functions");
+	}
+	client.Batch("SELECT " + Nested("(SELECT ", "1", ")", 300) + " AS x");
+	// an error is fine, the end of the process is not
+	for (auto depth : {5000, 20000}) {
+		client.Batch("SELECT " + Nested("1+", "1", "", depth) + " AS x");
+		client.Batch("SELECT " + Nested("(", "1", ")", depth) + " AS x");
+		client.Batch("SELECT " + Nested("(SELECT ", "1", ")", depth) + " AS x");
+	}
+	Check(client.Batch("SELECT 1::INTEGER AS x").rows == 1, "the process survived");
+}
+
+static void TestReset() {
+	Server server;
+	const uint8_t reset = TDS_STATUS_LAST | TDS_STATUS_RESET;
+	const uint8_t keep = TDS_STATUS_LAST | TDS_STATUS_RESET_KEEP_TRANSACTION;
+	Client client(server.port);
+	LoginOptions options;
+	options.database = "sales";
+	client.SignIn(options);
+	client.Batch("BEGIN TRANSACTION INSERT INTO o VALUES (8)");
+	auto kept = client.Batch("SELECT 1::INTEGER AS x", keep);
+	Check(kept.errors == vector<uint32_t> {50000} && kept.environment.empty(),
+	      "a transaction is not dropped unnoticed");
+	client.Batch("COMMIT");
+	Check(client.Batch("SELECT count(*)::INTEGER AS x FROM o", keep).values == vector<string> {"2"},
+	      "without a transaction it is a plain reset");
+	// a cancel may arrive at any moment of the reset
+	for (idx_t i = 0; i < 300; i++) {
+		client.SendBatch("SELECT 1::INTEGER AS x", reset);
+		std::this_thread::sleep_for(std::chrono::microseconds(i * 5));
+		client.SendPacket(6, TdsBytes());
+		auto answer = client.ReadAnswer();
+		if (answer.done.back() != TDS_DONE_ATTENTION) {
+			answer = client.ReadAnswer();
+		}
+		Check(answer.done.back() == TDS_DONE_ATTENTION, "a cancel during a reset is confirmed");
+	}
+	Check(client.Batch("SELECT DB_NAME()", reset).values == vector<string> {"sales"}, "the login's database");
+	// DuckDB's connection ids only grow
+	for (idx_t i = 0; i < 33000; i++) {
+		Connection connection(*server.db);
+	}
+	auto spid = client.Batch("SELECT CAST(@@SPID AS int) AS x", reset);
+	Check(spid.errors.empty() && spid.values.size() == 1, "@@SPID is always a SMALLINT");
 }
 
 static const string LONG_QUERY = "SELECT count(*)::INTEGER AS x FROM range(10000000000) a, range(1000) b "
@@ -749,6 +828,16 @@ static void TestLimits() {
 	std::this_thread::sleep_for(std::chrono::milliseconds(500));
 	Client first(server.port);
 	first.SignIn();
+	auto leaving = make_uniq<Client>(server.port);
+	leaving->SignIn();
+	for (idx_t i = 0; i < 5; i++) {
+		leaving.reset();
+		std::this_thread::sleep_for(std::chrono::milliseconds(50));
+		leaving = make_uniq<Client>(server.port);
+		Check(leaving->SignIn().login_ack, "the place of a client that left is free");
+	}
+	leaving.reset();
+	std::this_thread::sleep_for(std::chrono::milliseconds(50));
 	Client second(server.port);
 	second.SignIn();
 	{
@@ -763,6 +852,48 @@ static void TestLimits() {
 	}
 	std::this_thread::sleep_for(std::chrono::milliseconds(1200));
 	Check(first.Batch("SELECT 1::INTEGER AS x").rows == 1, "the timeout is only for the login");
+}
+
+//! With no descriptor left the door waits instead of spinning
+static void TestDescriptors() {
+#ifndef _WIN32
+	Server server;
+	auto pending = socket(AF_INET, SOCK_STREAM, 0);
+	rlimit before {};
+	getrlimit(RLIMIT_NOFILE, &before);
+	auto none = before;
+	none.rlim_cur = static_cast<rlim_t>(pending) + 1;
+	// the numbers below are all taken only if nothing was closed between them
+	vector<int> fill;
+	for (auto handle = dup(pending); handle >= 0 && handle < pending; handle = dup(pending)) {
+		fill.push_back(handle);
+	}
+	auto above = dup(pending);
+	setrlimit(RLIMIT_NOFILE, &none);
+	sockaddr_in address {};
+	address.sin_family = AF_INET;
+	address.sin_port = htons(server.port);
+	inet_pton(AF_INET, "127.0.0.1", &address.sin_addr);
+	Check(connect(pending, reinterpret_cast<sockaddr *>(&address), sizeof(address)) == 0, "the kernel accepts");
+	auto used = [] {
+		rusage usage {};
+		getrusage(RUSAGE_SELF, &usage);
+		return double(usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) +
+		       double(usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) / 1e6;
+	};
+	auto start = used();
+	std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+	auto spent = used() - start;
+	setrlimit(RLIMIT_NOFILE, &before);
+	Check(spent < 0.3, "out of descriptors the door used " + to_string(spent) + " s of a second");
+	for (auto handle : fill) {
+		close(handle);
+	}
+	close(above);
+	close(pending);
+	Client client(server.port);
+	Check(client.SignIn().login_ack, "the door goes on");
+#endif
 }
 
 static void TestMalformed() {
@@ -917,13 +1048,37 @@ static void TestClose() {
 	});
 	Check(time < 5, "clients do not keep a closed database open");
 	Check(Refused(port), "nobody listens after the database closed");
+
+	// each of two doors has a client of its own
+	server = make_uniq<Server>();
+	Client one(server->port);
+	one.SignIn();
+	server->Serve();
+	Client other(server->port);
+	other.SignIn();
+	instance = server->db->instance;
+	server.reset();
+	time = Seconds([&] {
+		for (idx_t i = 0; i < 250 && !instance.expired(); i++) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(20));
+		}
+	});
+	Check(time < 4 && HangsUp(one) && HangsUp(other), "two doors do not keep a closed database open");
 }
 
 int main() {
 	MakeCertificate();
-	const vector<std::pair<const char *, void (*)()>> tests = {
-	    {"verifier", TestVerifier}, {"login", TestLogin},         {"batches", TestBatches}, {"cancel", TestCancel},
-	    {"limits", TestLimits},     {"malformed", TestMalformed}, {"stop", TestStop},       {"close", TestClose}};
+	const vector<std::pair<const char *, void (*)()>> tests = {{"verifier", TestVerifier},
+	                                                           {"login", TestLogin},
+	                                                           {"batches", TestBatches},
+	                                                           {"cancel", TestCancel},
+	                                                           {"deep", TestDeep},
+	                                                           {"reset", TestReset},
+	                                                           {"descriptors", TestDescriptors},
+	                                                           {"limits", TestLimits},
+	                                                           {"malformed", TestMalformed},
+	                                                           {"stop", TestStop},
+	                                                           {"close", TestClose}};
 	for (auto &test : tests) {
 		auto before = failures;
 		double time = 0;

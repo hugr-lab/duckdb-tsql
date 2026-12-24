@@ -35,8 +35,8 @@ const TdsBytes &ServerCollation() {
 
 } // namespace
 
-TdsDoorServices::TdsDoorServices(weak_ptr<DatabaseInstance> instance, TdsTlsContext tls_p)
-    : references(make_shared_ptr<TdsReferences>(std::move(instance))), tls(std::move(tls_p)) {
+TdsDoorServices::TdsDoorServices(shared_ptr<TdsReferences> references_p, TdsTlsContext tls_p)
+    : references(std::move(references_p)), tls(std::move(tls_p)) {
 }
 
 void TdsDoorServices::Log(const string &text) const {
@@ -317,10 +317,11 @@ void TdsConnection::Start(Message message) {
 		running = true;
 		cancelled = false;
 	}
-	auto work = [this](Message received) {
+	auto received = make_shared_ptr<Message>(std::move(message));
+	auto work = [this, received] {
 		MarkDoorThread();
 		try {
-			Handle(received);
+			Handle(*received);
 		} catch (TdsDisconnect &) {
 			channel.Socket().Kill();
 		} catch (std::exception &ex) {
@@ -332,7 +333,7 @@ void TdsConnection::Start(Message message) {
 		request_done.notify_all();
 	};
 	try {
-		request = std::thread(work, std::move(message));
+		request = TdsThread(work);
 	} catch (std::system_error &) {
 		running = false;
 		throw TdsDisconnect("no thread for a request");
@@ -340,7 +341,7 @@ void TdsConnection::Start(Message message) {
 }
 
 void TdsConnection::JoinRequest() {
-	if (!request.joinable()) {
+	if (!request.Joinable()) {
 		return;
 	}
 	{
@@ -355,7 +356,7 @@ void TdsConnection::JoinRequest() {
 			request_done.wait_for(guard, std::chrono::milliseconds(50), [&] { return !running; });
 		}
 	}
-	request.join();
+	request.Join();
 }
 
 void TdsConnection::CancelRequest() {
@@ -375,6 +376,12 @@ void TdsConnection::CancelRequest() {
 
 void TdsConnection::Handle(Message &message) {
 	Answer answer(*this);
+	if ((message.status & TDS_STATUS_RESET_KEEP_TRANSACTION) && session.InTransaction()) {
+		// a reset replaces the DuckDB connection, and the transaction would go with it unnoticed
+		answer.tokens.WriteError(50000, 16, "A reset that keeps the open transaction is not supported yet.");
+		answer.Finish(TDS_DONE_ERROR, 0, 0);
+		return;
+	}
 	if (message.status & (TDS_STATUS_RESET | TDS_STATUS_RESET_KEEP_TRANSACTION)) {
 		session.Reset();
 		spid = session.Spid();

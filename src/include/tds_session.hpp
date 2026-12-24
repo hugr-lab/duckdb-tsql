@@ -49,6 +49,9 @@ private:
 	idx_t count = 0;
 };
 
+//! A connection's @@SPID: DuckDB's ids only grow, and a SMALLINT is all SQL Server's clients read
+uint16_t TsqlSpid(ClientContext &context);
+
 //! Marks a DuckDB connection that belongs to a door
 class TdsConnectionState : public ClientContextState {
 public:
@@ -79,6 +82,7 @@ public:
 	string Database();
 	//! The number clients see as @@SPID
 	uint16_t Spid();
+	bool InTransaction();
 
 	void Batch(const string &text, bool utf8, TdsAnswer &answer);
 	//! A new DuckDB connection: nothing of the previous user of a pooled connection stays

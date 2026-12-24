@@ -20,6 +20,8 @@ constexpr uint16_t COMMAND_USE = 0xE2;
 //! An empty batch, or one that failed
 constexpr uint16_t COMMAND_NONE = 0xFD;
 constexpr uint8_t ENVIRONMENT_DATABASE = 1;
+//! Text of the rows encoded at once: a chunk of large values would be gigabytes
+constexpr idx_t PIECE_SIZE = 4ULL << 20;
 
 struct SqlServerError {
 	uint32_t number;
@@ -173,6 +175,12 @@ bool TdsReferences::OnlyOurs() {
 	return UnsafeNumericCast<idx_t>(instance.use_count()) <= count;
 }
 
+uint16_t TsqlSpid(ClientContext &context) {
+	const idx_t largest = 32767;
+	auto id = context.GetConnectionId() % largest;
+	return UnsafeNumericCast<uint16_t>(id == 0 ? largest : id);
+}
+
 shared_ptr<TdsConnectionState> TdsConnectionState::Get(ClientContext &context) {
 	return context.registered_state->Get<TdsConnectionState>(NAME);
 }
@@ -231,7 +239,11 @@ string TdsSession::Database() {
 }
 
 uint16_t TdsSession::Spid() {
-	return UnsafeNumericCast<uint16_t>(connection->connection->context->GetConnectionId() & 0xFFFF);
+	return TsqlSpid(*connection->connection->context);
+}
+
+bool TdsSession::InTransaction() {
+	return !connection->connection->context->transaction.IsAutoCommit();
 }
 
 bool TdsSession::OpenDatabase(const string &database) {
@@ -239,7 +251,12 @@ bool TdsSession::OpenDatabase(const string &database) {
 	if (database.empty()) {
 		return true;
 	}
-	auto result = connection->connection->Query("USE " + SQLIdentifier::ToString(database));
+	auto query = "USE " + SQLIdentifier::ToString(database);
+	auto result = connection->connection->Query(query);
+	// a cancel meant for the batch that follows a reset, which confirms it
+	while (result->HasError() && result->GetErrorObject().Type() == ExceptionType::INTERRUPT) {
+		result = connection->connection->Query(query);
+	}
 	if (!result->HasError() && StringUtil::CIEquals(Database(), database)) {
 		return true;
 	}
@@ -369,9 +386,25 @@ void TdsSession::Run(unique_ptr<SQLStatement> statement, bool utf8, bool more, T
 		if (!chunk || chunk->size() == 0) {
 			break;
 		}
-		encoder.WriteRows(*chunk, answer.tokens.bytes);
-		rows += chunk->size();
-		answer.Flush();
+		auto size = chunk->size();
+		for (idx_t from = 0; from < size && !answer.Cancelled();) {
+			auto count = encoder.RowsThatFit(*chunk, from, PIECE_SIZE);
+			if (count == size) {
+				encoder.WriteRows(*chunk, answer.tokens.bytes);
+			} else {
+				DataChunk piece;
+				piece.InitializeEmpty(reader.types);
+				SelectionVector rows_of_piece(count);
+				for (idx_t i = 0; i < count; i++) {
+					rows_of_piece.set_index(i, from + i);
+				}
+				piece.Slice(*chunk, rows_of_piece, count);
+				encoder.WriteRows(piece, answer.tokens.bytes);
+			}
+			from += count;
+			rows += count;
+			answer.Flush();
+		}
 	}
 	reader.Close();
 	command = COMMAND_SELECT;

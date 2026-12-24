@@ -44,6 +44,8 @@ CALL tsql_stop('tds://127.0.0.1:1433');
   address.
 - `tsql_stop` cancels running requests, rolls back and joins the threads. Closing the database does the same. A client's DuckDB
   connection keeps the database open, so the door looks several times a second whether only its own connections do.
+- Requests run on threads with a stack of 16 MB: `max_expression_depth` lets through what overflows a default one.
+- A reset that keeps an open transaction (status 0x10) is refused until step 3.
 - Neither function can be called through a door, and `tsql_serve` obeys `enable_external_access`. The certificate and the key are
   read through DuckDB's file system.
 - Settings, all GLOBAL: `tsql_max_connections` (default 1000), `tsql_login_timeout` (15 s), and the three hooks of

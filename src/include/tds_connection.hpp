@@ -2,16 +2,16 @@
 
 #include "tds_channel.hpp"
 #include "tds_session.hpp"
+#include "tds_thread.hpp"
 
 #include <condition_variable>
-#include <thread>
 
 namespace duckdb {
 namespace door {
 
 //! What a client's connection needs of its door
 struct TdsDoorServices {
-	TdsDoorServices(weak_ptr<DatabaseInstance> instance, TdsTlsContext tls);
+	TdsDoorServices(shared_ptr<TdsReferences> references, TdsTlsContext tls);
 
 	shared_ptr<TdsReferences> references;
 	TdsTlsContext tls;
@@ -69,7 +69,7 @@ private:
 	atomic<uint16_t> spid {0};
 	atomic<bool> dead {false};
 
-	std::thread request;
+	TdsThread request;
 	//! Guards the three below. The answer's last packet is sent under it, so a cancel is confirmed exactly once
 	mutex request_lock;
 	std::condition_variable request_done;
