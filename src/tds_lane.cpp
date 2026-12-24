@@ -15,6 +15,7 @@ constexpr idx_t SEND_SIZE = 64ULL << 10;
 //! Packets a MARS session may send ahead
 constexpr uint32_t WINDOW = 4;
 constexpr uint16_t HEADER_TRANSACTION = 2;
+constexpr uint8_t RESET_STATUS = TDS_STATUS_RESET | TDS_STATUS_RESET_KEEP_TRANSACTION;
 
 //! Sequence numbers start over after the largest
 int32_t Distance(uint32_t from, uint32_t to) {
@@ -213,6 +214,7 @@ void TdsLane::Receive(const TdsBytes &packet) {
 	const auto status = packet[1];
 	const auto length = packet.size() - TDS_PACKET_HEADER;
 	if (type == TdsPacketType::ATTENTION) {
+		owed_reset |= incoming.status & RESET_STATUS;
 		incoming = Message();
 		Cancel();
 		Acknowledge();
@@ -242,6 +244,9 @@ void TdsLane::Cancel() {
 	bool runs;
 	{
 		lock_guard<mutex> guard(lock);
+		for (auto &message : waiting) {
+			owed_reset |= message.status & RESET_STATUS;
+		}
 		waiting.clear();
 		runs = answering;
 		cancelled = runs;
@@ -257,6 +262,8 @@ void TdsLane::Cancel() {
 }
 
 void TdsLane::Start(Message message) {
+	message.status |= owed_reset;
+	owed_reset = 0;
 	if (!mars) {
 		Join();
 	}
@@ -323,7 +330,7 @@ void TdsLane::End() {
 	if (idle) {
 		SendFrame(SMP_FIN);
 	} else {
-		worker.Interrupt();
+		worker.Abandon();
 	}
 }
 
@@ -353,7 +360,8 @@ void TdsLane::Work() {
 				message = std::move(waiting.front());
 				waiting.pop_front();
 				answering = true;
-				cancelled = false;
+				// a cancel of nothing is a request whose answer confirms it
+				cancelled = message.type == TdsPacketType::ATTENTION;
 			}
 			Acknowledge();
 			try {
@@ -388,22 +396,19 @@ void TdsLane::Work() {
 
 void TdsLane::Handle(Message &message) {
 	Answer answer(*this);
-	if (message.type == TdsPacketType::ATTENTION) {
-		answer.Finish(TDS_DONE_ATTENTION, 0, 0);
-		return;
-	}
-	if (message.status & TDS_STATUS_IGNORE) {
-		answer.Finish(0, 0, 0);
-		return;
-	}
 	auto request = ParseRequest(message);
 	worker.Run(request, context.utf8, answer);
 }
 
 TdsRequest TdsLane::ParseRequest(Message &message) {
 	TdsRequest request;
-	request.keep_transaction = message.status & TDS_STATUS_RESET_KEEP_TRANSACTION;
-	request.reset = request.keep_transaction || (message.status & TDS_STATUS_RESET);
+	request.reset = message.status & RESET_STATUS;
+	// with both, one of them is of a dropped request
+	request.keep_transaction = request.reset && !(message.status & TDS_STATUS_RESET);
+	if (message.type == TdsPacketType::ATTENTION || (message.status & TDS_STATUS_IGNORE)) {
+		request.kind = TdsRequest::Kind::NOTHING;
+		return request;
+	}
 	if (message.type == TdsPacketType::BULK_LOAD) {
 		request.text = "Bulk load is not supported.";
 		return request;

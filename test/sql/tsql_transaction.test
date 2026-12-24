@@ -45,16 +45,11 @@ SELECT count(*) FROM t
 ----
 1
 
-statement ok
-TSQL BEGIN TRAN
-
-statement ok
-TSQL IF @@TRANCOUNT > 0 ROLLBACK TRAN
-
-query I
-TSQL SELECT @@TRANCOUNT
+# DuckDB's statement has no condition
+statement error
+SELECT tsql_transpile('IF @@TRANCOUNT > 0 ROLLBACK TRAN')
 ----
-0
+only through a door
 
 # a block, not a transaction
 statement error

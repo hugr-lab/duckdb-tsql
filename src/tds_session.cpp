@@ -105,6 +105,12 @@ string TdsDuckConnection::Database() const {
 
 TdsEnvironment::TdsEnvironment(ClientContext &context)
     : config(context.config), paths(context.client_data->catalog_search_path->GetSetPaths()) {
+	// USE of a schema in the default database stores no name for it, and Apply needs one
+	for (auto &path : paths) {
+		if (path.GetCatalog().empty()) {
+			path.SetCatalog(DatabaseManager::TryGetDefaultDatabase(context));
+		}
+	}
 }
 
 void TdsEnvironment::Apply(ClientContext &context) const {
@@ -166,34 +172,53 @@ bool TdsSession::OpenDatabase(const string &database) {
 }
 
 void TdsSession::Renew() {
-	{
-		lock_guard<mutex> guard(lock);
-		for (auto &worker : workers) {
-			worker.get().own.reset();
-		}
-	}
+	DropOwn();
 	// a client keeps its @@SPID
 	auto spid = Spid();
 	shared.reset();
-	drop_after_rollback = false;
+	renew_after_rollback = false;
 	shared = Connect(spid);
 	if (!OpenDatabase(login_database)) {
 		throw TdsDisconnect("the login's database is gone");
 	}
 }
 
+void TdsSession::DropOwn() {
+	lock_guard<mutex> guard(lock);
+	for (auto &worker : workers) {
+		worker.get().own.reset();
+	}
+}
+
+void TdsSession::RenewTemporary() {
+	DropOwn();
+	shared->Context().client_data->temporary_objects = Connect(Spid())->Context().client_data->temporary_objects;
+}
+
 void TdsSession::DropTemporary() {
+	// a table goes only after those that refer to it, so there may be several rounds of them
+	static constexpr const char *KINDS[] = {
+	    "SELECT 'VIEW ', view_name FROM duckdb_views() WHERE temporary AND NOT internal",
+	    "SELECT CASE function_type WHEN 'macro' THEN 'MACRO ' ELSE 'MACRO TABLE ' END, function_name "
+	    "FROM duckdb_functions() WHERE database_name = 'temp' AND NOT internal GROUP BY ALL",
+	    "SELECT 'TABLE ', table_name FROM duckdb_tables() WHERE temporary AND table_name NOT IN "
+	    "(SELECT referenced_table FROM duckdb_constraints() WHERE database_name = 'temp' "
+	    "AND referenced_table IS NOT NULL AND referenced_table <> table_name)",
+	    "SELECT 'SEQUENCE ', sequence_name FROM duckdb_sequences() WHERE temporary",
+	    "SELECT 'TYPE ', type_name FROM duckdb_types() WHERE database_name = 'temp' AND NOT internal"};
 	auto &connection = *shared->connection;
-	auto names = connection.Query("SELECT 'VIEW ', view_name FROM duckdb_views() WHERE temporary AND NOT internal "
-	                              "UNION ALL SELECT 'TABLE ', table_name FROM duckdb_tables() WHERE temporary");
-	names->ThrowIfError();
-	while (auto chunk = names->Fetch()) {
-		if (chunk->size() == 0) {
-			break;
-		}
-		for (idx_t i = 0; i < chunk->size(); i++) {
-			auto name = SQLIdentifier::ToString(chunk->GetValue(1, i).ToString());
-			connection.Query("DROP " + chunk->GetValue(0, i).ToString() + "temp.main." + name)->ThrowIfError();
+	for (auto &kind : KINDS) {
+		while (true) {
+			auto names = connection.Query(kind);
+			names->ThrowIfError();
+			auto chunk = names->Fetch();
+			if (!chunk || chunk->size() == 0) {
+				break;
+			}
+			for (idx_t i = 0; i < chunk->size(); i++) {
+				auto name = SQLIdentifier::ToString(chunk->GetValue(1, i).ToString());
+				connection.Query("DROP " + chunk->GetValue(0, i).ToString() + "temp.main." + name)->ThrowIfError();
+			}
 		}
 	}
 }
@@ -232,13 +257,14 @@ void TdsSession::Remove(TdsWorker &worker) {
 	}
 }
 
-bool TdsSession::Enter(bool exclusive_p, const stop_t &stop) {
+bool TdsSession::Enter(TdsWorker &worker, bool exclusive_p, const stop_t &stop) {
 	std::unique_lock<mutex> guard(lock);
 	if (!Wait(guard, stop, [&] { return !exclusive && (!exclusive_p || running == 0); })) {
 		return false;
 	}
 	exclusive = exclusive_p;
 	running++;
+	worker.active = true;
 	return true;
 }
 
@@ -248,34 +274,58 @@ void TdsSession::EndExclusive() {
 	changed.notify_all();
 }
 
-void TdsSession::Leave() {
+void TdsSession::Leave(TdsWorker &worker) {
 	lock_guard<mutex> guard(lock);
 	running--;
-	exclusive = false;
+	worker.active = false;
 	changed.notify_all();
 }
 
-bool TdsSession::TryExclusive() {
-	lock_guard<mutex> guard(lock);
-	if (running > 1) {
-		return false;
-	}
+bool TdsSession::TryExclusive(TdsWorker &worker) {
+	std::unique_lock<mutex> guard(lock);
 	exclusive = true;
-	return true;
+	while (true) {
+		bool leaving = false;
+		for (auto &entry : workers) {
+			auto &other = entry.get();
+			if (!other.active || &other == &worker) {
+				continue;
+			}
+			if (!other.abandoned) {
+				exclusive = false;
+				changed.notify_all();
+				return false;
+			}
+			other.Interrupt();
+			leaving = true;
+		}
+		if (!leaving) {
+			// a closed session that tried the same may have ended it
+			exclusive = true;
+			return true;
+		}
+		changed.wait_for(guard, std::chrono::milliseconds(20));
+	}
 }
 
-bool TdsSession::TakeTurn(const stop_t &stop) {
+bool TdsSession::TakeTurn(TdsWorker &worker, bool interrupts, const stop_t &stop) {
 	std::unique_lock<mutex> guard(lock);
-	if (!Wait(guard, stop, [&] { return !turn_taken; })) {
+	auto stop_or_interrupt = [&] {
+		if (interrupts && turn) {
+			turn->Interrupt();
+		}
+		return stop();
+	};
+	if (!Wait(guard, stop_or_interrupt, [&] { return !turn; })) {
 		return false;
 	}
-	turn_taken = true;
+	turn = worker;
 	return true;
 }
 
 void TdsSession::EndTurn() {
 	lock_guard<mutex> guard(lock);
-	turn_taken = false;
+	turn = nullptr;
 	changed.notify_all();
 }
 

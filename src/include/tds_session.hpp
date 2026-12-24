@@ -57,6 +57,16 @@ public:
 	//! How the client's requests name the open transaction, 0 without one
 	atomic<uint64_t> descriptor {0};
 	string transaction_name;
+	//! DuckDB's last transaction became durable, whatever error came after that
+	bool committed = false;
+
+public:
+	void TransactionBegin(MetaTransaction &transaction, ClientContext &context) override {
+		committed = false;
+	}
+	void TransactionCommit(MetaTransaction &transaction, ClientContext &context) override {
+		committed = true;
+	}
 };
 
 //! A DuckDB connection counted among the door's references to the database
@@ -121,17 +131,21 @@ private:
 	void Renew();
 	//! Drops the temporary objects of the shared connection within its transaction
 	void DropTemporary();
+	//! New temporary objects for all connections. Not within a transaction
+	void RenewTemporary();
+	void DropOwn();
 
 	void Add(TdsWorker &worker);
 	void Remove(TdsWorker &worker);
 	//! A request begins; an exclusive one only after all others ended. False when `stop` says so meanwhile
-	bool Enter(bool exclusive, const stop_t &stop);
+	bool Enter(TdsWorker &worker, bool exclusive, const stop_t &stop);
 	void EndExclusive();
-	void Leave();
-	//! No request may begin until EndExclusive. False when others run already
-	bool TryExclusive();
+	void Leave(TdsWorker &worker);
+	//! No request may begin until EndExclusive. False when others run already, but for closed MARS sessions it waits
+	bool TryExclusive(TdsWorker &worker);
 	//! The shared connection runs one query at a time
-	bool TakeTurn(const stop_t &stop);
+	//! `interrupts`: whoever has the turn is stopped
+	bool TakeTurn(TdsWorker &worker, bool interrupts, const stop_t &stop);
 	void EndTurn();
 	bool Wait(std::unique_lock<mutex> &guard, const stop_t &stop, const std::function<bool()> &ready);
 
@@ -144,7 +158,7 @@ private:
 	//! Runs everything of a client without MARS, and with MARS the transaction of the client's library
 	unique_ptr<TdsDuckConnection> shared;
 	//! A reset kept the transaction, and a rollback would bring dropped temporary objects back
-	bool drop_after_rollback = false;
+	bool renew_after_rollback = false;
 
 	//! Guards what follows, and the environment of `shared` while no transaction uses it
 	mutex lock;
@@ -153,7 +167,8 @@ private:
 	vector<reference<TdsWorker>> workers;
 	idx_t running = 0;
 	bool exclusive = false;
-	bool turn_taken = false;
+	//! Whose query runs on the shared connection
+	optional_ptr<TdsWorker> turn;
 };
 
 } // namespace door

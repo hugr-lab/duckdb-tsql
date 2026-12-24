@@ -14,6 +14,9 @@
 #endif
 
 #include "core_functions_extension.hpp"
+#include "duckdb/main/client_context.hpp"
+#include "duckdb/main/client_context_state.hpp"
+#include "duckdb/main/connection_manager.hpp"
 #include "tds_login.hpp"
 #include "tds_socket.hpp"
 #include "tds_wire.hpp"
@@ -965,16 +968,29 @@ static void TestReset() {
 	Check(dropped.values == vector<string> {"2"} && dropped.environment == vector<string> {"10", "18"} &&
 	          client.descriptor == 0,
 	      "a reset rolls back and says so");
+	client.Batch("BEGIN TRAN CREATE TABLE #m (id int PRIMARY KEY) CREATE TABLE #n (id int REFERENCES #m (id)) "
+	             "CREATE TEMP SEQUENCE s CREATE TEMP MACRO f(x) AS x CREATE TEMP TYPE e AS ENUM ('a')");
+	Check(client
+	          .Batch("CREATE TABLE #m (a int) INSERT INTO #m VALUES (1) CREATE TEMP SEQUENCE s "
+	                 "CREATE TEMP MACRO f(x) AS x CREATE TEMP TYPE e AS ENUM ('a') COMMIT",
+	                 keep)
+	          .errors.empty(),
+	      "tables that refer to each other are gone too");
+	Check(client.Batch("SELECT a FROM #m").rows == 1, "the new one is committed");
 	// a cancel may arrive at any moment of the reset
 	for (idx_t i = 0; i < 300; i++) {
+		client.Batch("CREATE TABLE #left (a int)");
 		client.SendBatch("SELECT 1::INTEGER AS x", reset);
-		std::this_thread::sleep_for(std::chrono::microseconds(i * 5));
+		if (i >= 100) {
+			std::this_thread::sleep_for(std::chrono::microseconds(i * 5));
+		}
 		client.SendPacket(6, TdsBytes());
 		auto answer = client.ReadAnswer();
 		if (answer.done.back() != TDS_DONE_ATTENTION) {
 			answer = client.ReadAnswer();
 		}
 		Check(answer.done.back() == TDS_DONE_ATTENTION, "a cancel during a reset is confirmed");
+		Check(client.Batch("SELECT * FROM #left").errors == vector<uint32_t> {208}, "and the reset is done");
 	}
 	Check(client.Batch("SELECT DB_NAME()", reset).values == vector<string> {"sales"}, "the login's database");
 	// DuckDB's connection ids only grow
@@ -1127,12 +1143,54 @@ static void TestTransactions() {
 	client.Batch("COMMIT SET IMPLICIT_TRANSACTIONS OFF");
 	Check(client.Batch("SELECT x FROM sales.o").begun == 0 && level() == "0", "off again");
 
+	// DuckDB fails after it let go of the transaction
+	class FailingState : public ClientContextState {
+	public:
+		using ClientContextState::TransactionRollback;
+		void TransactionRollback(MetaTransaction &, ClientContext &) override {
+			throw IOException("a rollback that fails");
+		}
+	};
+	client.Batch("BEGIN TRAN");
+	for (auto &context : ConnectionManager::Get(*server.db->instance).GetConnectionList()) {
+		if (!context->transaction.IsAutoCommit()) {
+			context->registered_state->Insert("failing", make_shared_ptr<FailingState>());
+		}
+	}
+	auto broken = client.Batch("ROLLBACK");
+	Check(broken.errors == numbers {50000} && broken.environment == vector<string> {"10"} && level() == "0",
+	      "a rollback that fails ends the transaction");
+
 	// a client that leaves
 	auto leaving = make_uniq<Client>(server.port);
 	leaving->SignIn();
 	leaving->Batch("BEGIN TRAN INSERT INTO sales.o VALUES (1)");
 	leaving.reset();
 	Check(count(other) == "3", "a client that leaves rolls back");
+}
+
+//! A checkpoint that fails after the commit is no reason to run the transaction again
+static void TestDurable() {
+	const string path = "tsql_door_test.db";
+	std::remove(path.c_str());
+	{
+		Server server("ATTACH '" + path +
+		              "' AS disk; CREATE TABLE disk.t (a INTEGER); CHECKPOINT disk; "
+		              "SET GLOBAL debug_checkpoint_abort = 'before_header'; SET GLOBAL wal_autocheckpoint = '1KB'");
+		Client client(server.port);
+		client.SignIn();
+		client.Batch("BEGIN TRAN INSERT INTO disk.t SELECT range FROM range(10000)");
+		auto commit = client.Batch("COMMIT");
+		Check(commit.errors.empty() && commit.environment == vector<string> {"9"},
+		      "a commit whose checkpoint failed: " + commit.error_text);
+	}
+	{
+		DuckDB db(path);
+		Connection con(db);
+		Check(con.Query("SELECT count(*) FROM t")->Fetch()->GetValue(0, 0).ToString() == "10000", "is durable");
+	}
+	std::remove(path.c_str());
+	std::remove((path + ".wal").c_str());
 }
 
 static const string MANY_ROWS = "SELECT range::INTEGER AS x FROM range(100000)";
@@ -1243,6 +1301,47 @@ static void TestMars() {
 		Check(mars.Batch(1, "COMMIT USE sales SELECT DB_NAME()").values == vector<string> {"sales"} &&
 		          mars.client.descriptor == 0 && mars.Batch(0, "SELECT x FROM o").errors.empty(),
 		      "the environment outlives the transaction");
+	}
+	{
+		MarsClient mars(door);
+		// USE of a schema in the default database
+		mars.Batch(0, "CREATE SCHEMA app CREATE TABLE app.only_there (a int)");
+		Check(mars.Batch(0, "USE app").errors.empty() && mars.Batch(1, "SELECT a FROM only_there").errors.empty(),
+		      "a schema of the default database");
+		// a rollback does not wait for the query of another session
+		mars.Transaction(1, 5);
+		mars.SendBatch(0, LONG_QUERY);
+		std::this_thread::sleep_for(std::chrono::milliseconds(50));
+		Check(Seconds([&] { mars.Transaction(1, 8); }) < 5 && mars.client.descriptor == 0, "a rollback beside a query");
+		Check(!mars.ReadAnswer(0).errors.empty(), "ends the query");
+		mars.Transaction(1, 5);
+		mars.SendBatch(0, LONG_QUERY);
+		std::this_thread::sleep_for(std::chrono::milliseconds(50));
+		Check(mars.Batch(1, "ROLLBACK").environment == vector<string> {"10"}, "in T-SQL too");
+		mars.ReadAnswer(0);
+		// a closed session is no pending request (3981), but closing it during its query is a cancel (3930)
+		for (idx_t i = 0; i < 50; i++) {
+			const bool sends_rows = i % 2 == 0;
+			mars.Transaction(1, 5);
+			mars.SendBatch(0, MANY_ROWS);
+			if (sends_rows) {
+				mars.ReadFrame(0);
+			} else {
+				std::this_thread::sleep_for(std::chrono::microseconds(i * 100));
+			}
+			mars.Frame(4, 0);
+			auto commit = mars.Transaction(1, 7);
+			Check(commit.errors.empty() || (!sends_rows && commit.errors == numbers {3930}),
+			      "a COMMIT after a session closed: " + commit.error_text);
+			if (!commit.errors.empty()) {
+				mars.Transaction(1, 8);
+			}
+			Check(mars.client.descriptor == 0, "the transaction is over");
+			while (!mars.sessions[0].ended) {
+				mars.ReadFrame(0);
+			}
+			mars.Open(0);
+		}
 	}
 	{
 		// a COMMIT and a write of another session at the same moment
@@ -1590,6 +1689,7 @@ int main(int argc, char **argv) {
 	                                                           {"batches", TestBatches},
 	                                                           {"cancel", TestCancel},
 	                                                           {"transactions", TestTransactions},
+	                                                           {"durable", TestDurable},
 	                                                           {"mars", TestMars},
 	                                                           {"deep", TestDeep},
 	                                                           {"reset", TestReset},

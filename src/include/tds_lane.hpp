@@ -89,6 +89,8 @@ private:
 	TdsWorker worker;
 	//! The message being received
 	Message incoming;
+	//! The reset of requests that were dropped: the client takes it for done
+	uint8_t owed_reset = 0;
 	TdsThread thread;
 
 	//! Held from numbering a frame to sending it: the client takes the last window it saw for the current one

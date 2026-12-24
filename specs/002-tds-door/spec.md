@@ -109,8 +109,8 @@ thread that exists while they run. The work itself is on DuckDB's threads. At mo
   `DECLARE`, `IF` and other batch logic are not part of this spec.
 - A text with several statements gives one result per statement.
 - **An error inside a transaction ends its use**, as DuckDB does and as SQL Server does with `XACT_ABORT ON`: the following
-  statements, a `COMMIT` too, get error 3930 until the client rolls back. A cancel counts as an error. A name that does not exist
-  (207, 208) does not.
+  statements, a `COMMIT` too, get error 3930 until the client rolls back. A cancel counts as an error, and so does closing a
+  MARS session during its query. A name that does not exist (207, 208) does not.
 - `BEGIN`, `COMMIT`, `ROLLBACK TRANSACTION`, `IF @@TRANCOUNT > 0` before them and `SET IMPLICIT_TRANSACTIONS` work as in SQL Server.
   Savepoints and SERIALIZABLE are refused: DuckDB has neither. A TransactionScope asks for SERIALIZABLE unless told otherwise.
 - A cancel interrupts only its own MARS session. The answer always ends with the attention bit, also when the query had finished.

@@ -43,7 +43,7 @@ struct TdsTransactionRequest {
 };
 
 struct TdsRequest {
-	enum class Kind : uint8_t { BATCH, TRANSACTION, REFUSED };
+	enum class Kind : uint8_t { BATCH, TRANSACTION, REFUSED, NOTHING };
 
 	Kind kind = Kind::REFUSED;
 	//! The batch, or why the request is refused
@@ -67,6 +67,8 @@ public:
 	void Run(TdsRequest &request, bool utf8, TdsAnswer &answer);
 	//! From any thread: stops the running query of this worker and no other
 	void Interrupt();
+	//! From any thread: the client closed the MARS session and waits for no answer
+	void Abandon();
 
 private:
 	friend class TdsSession;
@@ -110,6 +112,10 @@ private:
 
 	//! The shared transaction this request runs in, or 0
 	uint64_t descriptor = 0;
+
+	//! In a request. Guarded by the session's lock
+	bool active = false;
+	atomic<bool> abandoned {false};
 
 	//! Guards the pointer, not the connection
 	mutex lock;

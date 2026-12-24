@@ -606,6 +606,10 @@ vector<unique_ptr<SQLStatement>> TsqlParse(ClientContext &context, ParserOptions
 	}
 	if (!door::TdsConnectionState::Get(context)) {
 		for (auto &statement : result) {
+			if (statement->type == StatementType::TRANSACTION_STATEMENT &&
+			    statement->Cast<TsqlTransactionStatement>().only_if_open) {
+				throw ParserException("IF @@TRANCOUNT > 0 is supported only through a door");
+			}
 			if (statement->type == StatementType::SET_STATEMENT &&
 			    statement->Cast<SetStatement>().name == "tsql_set_implicit_transactions" &&
 			    !StringUtil::Contains(statement->ToString(), "'OFF'")) {

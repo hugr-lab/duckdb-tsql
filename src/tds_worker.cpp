@@ -3,8 +3,10 @@
 #include "tsql_dialect.hpp"
 #include "tsql_row_stream.hpp"
 
+#include "duckdb/logging/logger.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/query_result_stream.hpp"
+#include "duckdb/main/valid_checker.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
 #include "duckdb/parser/statement/set_statement.hpp"
@@ -222,6 +224,14 @@ bool BeginsImplicitly(const SQLStatement &statement) {
 	}
 }
 
+//! ROLLBACK, or IF @@TRANCOUNT > 0 ROLLBACK
+bool StartsWithRollback(const string &text) {
+	auto start = StringUtil::Upper(text.substr(0, 64));
+	StringUtil::LTrim(start);
+	return StringUtil::StartsWith(start, "ROLLBACK") ||
+	       (StringUtil::StartsWith(start, "IF") && StringUtil::Contains(start, "ROLLBACK"));
+}
+
 void RunTransactionStatement(TdsDuckConnection &duck, TransactionType type) {
 	// a table that does not exist does not end a transaction in SQL Server either
 	auto info = make_uniq<TransactionInfo>(type, TransactionInvalidationPolicy::SYNTACTIC_ERRORS_DO_NOT_INVALIDATE);
@@ -271,7 +281,7 @@ TdsTransactionRequest TdsTransactionRequest::Parse(TdsReader &reader) {
 class TdsWorker::Place {
 public:
 	//! Without a connection when the request is over: cancelled, or its transaction is lost
-	Place(TdsWorker &worker, TdsAnswer &answer) : session(worker.session) {
+	Place(TdsWorker &worker, TdsAnswer &answer, bool interrupts = false) : session(worker.session) {
 		if (!worker.mars) {
 			duck = session.shared.get();
 			return;
@@ -280,7 +290,7 @@ public:
 			duck = &worker.Own();
 			return;
 		}
-		has_turn = session.TakeTurn([&] { return answer.Cancelled(); });
+		has_turn = session.TakeTurn(worker, interrupts, [&] { return answer.Cancelled(); });
 		if (has_turn && !worker.LostTransaction()) {
 			duck = session.shared.get();
 		}
@@ -349,7 +359,7 @@ public:
 		if (worker.own && worker.own->InTransaction()) {
 			worker.own.reset();
 		}
-		worker.session.Leave();
+		worker.session.Leave(worker);
 	}
 
 private:
@@ -391,12 +401,17 @@ void TdsWorker::Interrupt() {
 	}
 }
 
+void TdsWorker::Abandon() {
+	abandoned = true;
+	Interrupt();
+}
+
 void TdsWorker::Run(TdsRequest &request, bool utf8, TdsAnswer &answer) {
 	// the client takes a reset for done whatever its answer says, so a cancel does not stop one from waiting
 	auto stop = [&] {
 		return request.reset ? answer.Over() : answer.Cancelled();
 	};
-	if (!session.Enter(request.reset, stop)) {
+	if (!session.Enter(*this, request.reset, stop)) {
 		answer.Finish(0, 0, 0);
 		return;
 	}
@@ -423,8 +438,8 @@ void TdsWorker::Run(TdsRequest &request, bool utf8, TdsAnswer &answer) {
 
 TdsWorker::Done TdsWorker::Dispatch(TdsRequest &request, bool utf8, TdsAnswer &answer) {
 	if (request.reset) {
+		Exclusive exclusive(session, true);
 		Reset(request.keep_transaction, answer);
-		session.EndExclusive();
 	}
 	bool transaction_reset = request.reset && !request.keep_transaction;
 	// once: another MARS session may end the transaction at any moment
@@ -448,6 +463,8 @@ TdsWorker::Done TdsWorker::Dispatch(TdsRequest &request, bool utf8, TdsAnswer &a
 			ErrorData error(ex);
 			throw RequestError(MapError(error, StatementType::TRANSACTION_STATEMENT).number, error.Message());
 		}
+	case TdsRequest::Kind::NOTHING:
+		return Done();
 	default:
 		throw RequestError(50000, request.text);
 	}
@@ -457,9 +474,14 @@ void TdsWorker::Reset(bool keep_transaction, TdsAnswer &answer) {
 	auto &shared = *session.shared;
 	if (keep_transaction && shared.InTransaction()) {
 		session.login_environment->Apply(shared.Context());
-		session.drop_after_rollback = true;
+		session.renew_after_rollback = true;
 		if (!shared.Doomed()) {
-			session.DropTemporary();
+			try {
+				session.DropTemporary();
+			} catch (std::exception &ex) {
+				// what stays belongs to the previous user: only a rollback, which removes it, may follow
+				ValidChecker::Invalidate(shared.Context().ActiveTransaction(), ErrorData(ex).Message());
+			}
 		}
 	} else {
 		if (shared.InTransaction()) {
@@ -509,7 +531,8 @@ TdsWorker::Done TdsWorker::Batch(const string &text, bool utf8, TdsAnswer &answe
 	try {
 		vector<unique_ptr<SQLStatement>> statements;
 		{
-			Place place(*this, answer);
+			// even reading the text takes the turn, and a rollback must not wait for it
+			Place place(*this, answer, StartsWithRollback(text));
 			if (!place.duck) {
 				return done;
 			}
@@ -664,11 +687,10 @@ void TdsWorker::Ended(TdsDuckConnection &duck, uint8_t change, TdsAnswer &answer
 	}
 	descriptor = 0;
 	answer.tokens.WriteEnvironmentChange(change, TdsBytes(), DescriptorBytes(ended));
-	bool drops = session.drop_after_rollback && change == ENVIRONMENT_ROLLBACK;
-	session.drop_after_rollback = false;
-	if (drops) {
-		session.DropTemporary();
+	if (session.renew_after_rollback && change == ENVIRONMENT_ROLLBACK) {
+		session.RenewTemporary();
 	}
+	session.renew_after_rollback = false;
 }
 
 void TdsWorker::Commit(TdsDuckConnection &duck, TdsAnswer &answer) {
@@ -686,20 +708,24 @@ void TdsWorker::Commit(TdsDuckConnection &duck, TdsAnswer &answer) {
 		return;
 	}
 	const bool is_shared = &duck == session.shared.get();
-	if (is_shared && !session.TryExclusive()) {
-		RunTransactionStatement(duck, TransactionType::ROLLBACK);
-		Ended(duck, ENVIRONMENT_ROLLBACK, answer);
+	if (is_shared && !session.TryExclusive(*this)) {
+		Rollback(duck, string(), answer);
 		throw RequestError(3981, "The transaction operation cannot be performed because there are pending requests "
 		                         "working on this transaction.");
 	}
 	Exclusive exclusive(session, is_shared);
 	try {
 		RunTransactionStatement(duck, TransactionType::COMMIT);
-	} catch (std::exception &) {
-		if (duck.Context().transaction.IsAutoCommit()) {
-			Ended(duck, ENVIRONMENT_ROLLBACK, answer);
+	} catch (std::exception &ex) {
+		if (!duck.Context().transaction.IsAutoCommit()) {
+			throw;
 		}
-		throw;
+		if (!state.committed) {
+			Ended(duck, ENVIRONMENT_ROLLBACK, answer);
+			throw;
+		}
+		// a checkpoint after it failed. A client told of an error would run the transaction again
+		DUCKDB_LOG_WARNING(duck.Context(), string("tsql door: ") + ErrorData(ex).Message());
 	}
 	Ended(duck, ENVIRONMENT_COMMIT, answer);
 }
@@ -712,12 +738,20 @@ void TdsWorker::Rollback(TdsDuckConnection &duck, const string &name, TdsAnswer 
 	if (!name.empty() && !StringUtil::CIEquals(name, state.transaction_name)) {
 		throw RequestError(6401, "Cannot roll back " + name + ". No transaction or savepoint of that name was found.");
 	}
-	RunTransactionStatement(duck, TransactionType::ROLLBACK);
+	try {
+		RunTransactionStatement(duck, TransactionType::ROLLBACK);
+	} catch (std::exception &) {
+		// DuckDB lets go of the transaction before it fails
+		if (duck.Context().transaction.IsAutoCommit()) {
+			Ended(duck, ENVIRONMENT_ROLLBACK, answer);
+		}
+		throw;
+	}
 	Ended(duck, ENVIRONMENT_ROLLBACK, answer);
 }
 
 TdsWorker::Done TdsWorker::Transaction(TsqlTransactionStatement &statement, TdsAnswer &answer) {
-	Place place(*this, answer);
+	Place place(*this, answer, statement.info->type == TransactionType::ROLLBACK);
 	if (!place.duck) {
 		return Done {0, COMMAND_NONE, 0};
 	}
@@ -754,8 +788,8 @@ TdsWorker::Done TdsWorker::Transaction(const TdsTransactionRequest &request, Tds
 		throw RequestError(50000, "The isolation level SERIALIZABLE is not supported: transactions are snapshots.");
 	}
 	bool has_turn = mars && session.shared->InTransaction();
-	if (has_turn && !session.TakeTurn([&] { return answer.Over(); })) {
-		throw TdsDisconnect("the client left");
+	if (has_turn && !session.TakeTurn(*this, kind == Kind::ROLLBACK, [&] { return answer.Cancelled(); })) {
+		return Done();
 	}
 	struct Turn {
 		~Turn() {
@@ -766,10 +800,13 @@ TdsWorker::Done TdsWorker::Transaction(const TdsTransactionRequest &request, Tds
 		TdsSession &session;
 		bool taken;
 	} turn {session, has_turn};
+	if (LostTransaction()) {
+		return Done {0, COMMAND_NONE, 0};
+	}
 	auto &shared = *session.shared;
 	auto begin = [&](const string &name) {
 		const bool first = !shared.InTransaction();
-		if (first && !session.TryExclusive()) {
+		if (first && !session.TryExclusive(*this)) {
 			throw RequestError(3988, "New transaction is not allowed because there are other threads running in the "
 			                         "session.");
 		}
