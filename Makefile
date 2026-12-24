@@ -17,6 +17,15 @@ $(error this build needs vcpkg: run 'make vcpkg-setup' first, or set VCPKG_TOOLC
 endif
 endif
 
+# The distribution workflow reads DuckDB's public vcpkg cache, which lacks our OpenSSL, and saves only ccache's
+# directory (/ccache_dir in its Linux containers): the packages it builds are kept in there.
+ifneq ($(findstring vcpkg-cache.duckdb.org,$(VCPKG_BINARY_SOURCES)),)
+CI_CCACHE_DIR := $(firstword $(wildcard /ccache_dir $(subst \,/,$(GITHUB_WORKSPACE))/.ccache))
+ifneq ($(CI_CCACHE_DIR),)
+export VCPKG_BINARY_SOURCES := $(VCPKG_BINARY_SOURCES);files,$(CI_CCACHE_DIR)/vcpkg,readwrite
+endif
+endif
+
 # Include the Makefile from extension-ci-tools
 include extension-ci-tools/makefiles/duckdb_extension.Makefile
 
