@@ -32,22 +32,18 @@ server (the door) that lets Microsoft clients talk to DuckDB as to a SQL Server.
 
 ### The TDS codec: mssql-extension as a submodule, its codec files compiled in
 
-- **mssql-extension is a git submodule** (`third_party/mssql-extension`, initialised without recursion - its own
-  duckdb submodule is not needed), pinned to a commit; tsql's CMake compiles a list of its files into the extension.
+- **mssql-extension is a git submodule** (`third_party/mssql-extension`; its own submodules are not needed, though
+  the distribution build fetches them), pinned to a commit; tsql's CMake compiles a list of its files into the extension.
   No separate codec repository, no change in mssql-extension.
-- **The list** (checked 2026-11-05 at mssql `4c65cfb`, again 2026-12-02 at `873ca414` after its socket and row-reader
-  refactors - still clean): `src/tds/` `tds_packet`, `tds_protocol`, `tds_token_parser`,
-  `tds_column_metadata`, `tds_types`, `tds_rpc`, `tds_row_reader`, `tds_socket`; `encoding/` `utf16`,
-  `datetime_encoding`, `decimal_encoding`, `guid_encoding`; `tls/` `tds_tls_context`, `tds_tls_impl`; `auth/`
-  `gssapi_runtime`, `krb5_authenticator`; headers from `src/include`. Compiled against duckdb main and linked as objects,
-  they reference nothing of mssql (`codec`, `copy`, `dml`) and nothing of DuckDB's runtime - only the C++ runtime, libc
-  sockets, OpenSSL, simdutf and, on macOS, Security/CoreFoundation; GSSAPI is loaded at run time.
+- **The list** is in `CMakeLists.txt`: 49 files - `codec/` without `staging`, `tds/encoding/`, `tds_types`,
+  `tds_column_metadata`, `tds_row_reader`, and `target_resolver`, `bcp_writer`, `mssql_column_info`, `mssql_value_serializer`,
+  `backup_xpress`. They serve one method for every type, *chunk to TDS rows* (`TdsRowStream`), and the parameters of calls.
+- **Stubs**: three of the files mention 15 functions of mssql-extension's catalog and connection. The door never calls them;
+  `src/mssql_codec_stubs.cpp` defines them as an internal error, so that every binary links.
 - **Dependencies**: `openssl` and `simdutf` through vcpkg at mssql's pins (simdutf 6.1.1, openssl 3.6.0). The overrides
   must match every extension built beside it: since DuckDB v2.0.1 `merge_vcpkg_deps.py` refuses two different overrides
   of one port (mssql follows duckdb-azure's OpenSSL for that reason).
-- **Not taken**: `bcp_row_encoder`, `type_converter` and `codec/` (they pull in mssql's DML and COPY code), the
-  connection pool, the auth strategies (DuckDB secrets), the test functions. tsql writes its own vector-to-ROW encoder
-  over the value encodings.
+- **Not taken**: the connection and its pool, sockets and TLS as a client, the auth strategies (DuckDB secrets), the catalog.
 - **New in tsql, the server half**: PRELOGIN answers, LOGIN7 and FEDAUTH_TOKEN parsing, the token writer (COLMETADATA,
   ROW/NBCROW, DONE, ENVCHANGE, LOGINACK, ERROR/INFO, RETURNVALUE, FEATUREEXTACK, FEDAUTHINFO, SESSIONSTATE), RPC and
   SQL_BATCH parsing, TLS in the server role, the GSSAPI acceptor. What proves generally useful can go upstream to
@@ -337,3 +333,5 @@ FEDAUTH ack in FEATUREEXTACK is accepted.
 | 2026-12-02 | The extension serves on its own, as quack: SQL logins from `tsql_login` secrets (any storage, tresor's included); acl joins through connect, statement and disconnect hooks named in settings |
 | 2026-12-02 | Version 1: SQL logins, done when a linked server with a SQL login mapping reads through the door and SSMS and sqlcmd connect, without acl; version 2: FEDAUTH (our audience only); Kerberos later |
 | 2026-12-02 | Business Source License 1.1, as hugr-node and tresor-server: production use free, a hosted or managed service for others needs a commercial licence; Apache-2.0 after four years |
+| 2026-12-24 | The values go through mssql-extension's whole codec layer, 49 files of the submodule, not 16 and an encoder of our own; text is always UTF-8 (spec 002) |
+| 2026-12-24 | The door's first spec ends with OPENQUERY, `EXEC ... AT` and `sqlcmd`; the system catalog for four-part names and SSMS is the next one (spec 002) |

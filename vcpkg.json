@@ -1,5 +1,19 @@
 {
-	"dependencies": [],
+	"dependencies": [
+		"openssl",
+		"simdutf"
+	],
+	"builtin-baseline": "52c9e08cdf8580d2d9762f547d22b96fd81e82f2",
+	"overrides": [
+		{
+			"name": "openssl",
+			"version": "3.6.0"
+		},
+		{
+			"name": "simdutf",
+			"version": "6.1.1"
+		}
+	],
 	"vcpkg-configuration": {
 		"overlay-ports": [
 			"./extension-ci-tools/vcpkg_ports"

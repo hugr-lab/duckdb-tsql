@@ -174,8 +174,7 @@ client texts through the dialect (the prototype sent DuckDB SQL).
 
 Each is a pull request that leaves the tree working:
 
-1. the submodule, the stubs, the vcpkg dependencies, chunk to rows with a C++ test: proves the build on all platforms first.
-   docs/design.md 2 and 10 still describe the 16-file list and change with this step;
+1. the submodule, the stubs, the vcpkg dependencies, chunk to rows with a C++ test: proves the build on all platforms first - **done**;
 2. listener, TLS, login, `tsql_login`, a batch without MARS;
 3. MARS, cancel, reset, transactions;
 4. calls with parameters, prepared handles, the describe procedures; the dialect takes declared types;

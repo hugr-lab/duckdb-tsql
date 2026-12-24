@@ -17,9 +17,10 @@ design/
 # local environment config
 .env
 
-# local vcpkg checkout + artifacts (make vcpkg-setup, once the door brings dependencies)
+# local vcpkg checkout + artifacts (make vcpkg-setup)
 vcpkg/
 vcpkg_installed/
+vcpkg_bincache/
 
 # python bytecode from the bench scripts
 __pycache__/

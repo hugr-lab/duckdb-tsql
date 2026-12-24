@@ -30,7 +30,7 @@ jobs:
           /tmp/cf/bin/clang-format --version
       - name: clang-format check
         run: |
-          find src \( -name '*.cpp' -o -name '*.hpp' \) -print0 \
+          find src test/cpp \( -name '*.cpp' -o -name '*.hpp' \) -print0 \
             | xargs -0 /tmp/cf/bin/clang-format --dry-run --Werror
       - name: yamllint
         run: |
@@ -43,6 +43,7 @@ jobs:
     env:
       GEN: ninja
       CCACHE_DIR: ${{ github.workspace }}/.ccache
+      VCPKG_BINARY_SOURCES: 'clear;files,${{ github.workspace }}/vcpkg_bincache,readwrite'
     steps:
       - uses: actions/checkout@v7
         with:
@@ -57,6 +58,19 @@ jobs:
       # that can tell when that copy drifts from duckdb's
       - name: clang-format config is in sync with duckdb
         run: diff <(tail -n +2 .clang-format) duckdb/.clang-format
+
+      # openssl and simdutf, at the versions vcpkg.json names
+      - name: Setup vcpkg
+        run: make vcpkg-setup
+
+      - name: Cache vcpkg binary packages
+        uses: actions/cache@v6
+        with:
+          path: vcpkg_bincache
+          key: vcpkg-bincache-linux_amd64-${{ hashFiles('vcpkg.json') }}-${{ github.run_id }}
+          restore-keys: |
+            vcpkg-bincache-linux_amd64-${{ hashFiles('vcpkg.json') }}-
+            vcpkg-bincache-linux_amd64-
 
       - name: Restore ccache
         uses: actions/cache@v6
@@ -82,6 +96,13 @@ jobs:
           build/release/test/unittest 'test/sql/*' 2>&1 | tee suite.log
           scripts/ci/assert_ran.sh suite.log 3 40
 
+      - name: C++ tests
+        run: make test-cpp
+
+      - name: Prune the vcpkg binary cache
+        if: always()
+        run: scripts/ci/prune_vcpkg_cache.sh
+
       - name: Upload extension artifact
         if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v7
@@ -96,6 +117,7 @@ jobs:
     env:
       GEN: ninja
       CCACHE_DIR: ${{ github.workspace }}/.ccache
+      VCPKG_BINARY_SOURCES: 'clear;files,${{ github.workspace }}/vcpkg_bincache,readwrite'
     steps:
       - uses: actions/checkout@v7
         with:
@@ -103,6 +125,19 @@ jobs:
 
       - name: Install build dependencies
         run: brew install ninja ccache
+
+      # openssl and simdutf, at the versions vcpkg.json names
+      - name: Setup vcpkg
+        run: make vcpkg-setup
+
+      - name: Cache vcpkg binary packages
+        uses: actions/cache@v6
+        with:
+          path: vcpkg_bincache
+          key: vcpkg-bincache-osx_arm64-${{ hashFiles('vcpkg.json') }}-${{ github.run_id }}
+          restore-keys: |
+            vcpkg-bincache-osx_arm64-${{ hashFiles('vcpkg.json') }}-
+            vcpkg-bincache-osx_arm64-
 
       - name: Restore ccache
         uses: actions/cache@v6
@@ -125,6 +160,13 @@ jobs:
         run: |
           build/release/test/unittest 'test/sql/*' 2>&1 | tee suite.log
           scripts/ci/assert_ran.sh suite.log 3 40
+
+      - name: C++ tests
+        run: make test-cpp
+
+      - name: Prune the vcpkg binary cache
+        if: always()
+        run: scripts/ci/prune_vcpkg_cache.sh
 
       - name: Upload extension artifact
         uses: actions/upload-artifact@v7

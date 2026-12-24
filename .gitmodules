@@ -6,3 +6,6 @@
 	path = extension-ci-tools
 	url = https://github.com/duckdb/extension-ci-tools
 	branch = v2.0-cyanoptera
+[submodule "third_party/mssql-extension"]
+	path = third_party/mssql-extension
+	url = https://github.com/hugr-lab/mssql-extension

@@ -21,11 +21,11 @@ the function catalog in `functions/`).
   | duckdb | submodule `duckdb/` | `v2.0.1` (`8d78114e90a`), the v2.0-cyanoptera line |
   | extension-ci-tools | submodule `extension-ci-tools/` | branch `v2.0-cyanoptera` |
   | CI reusable workflows | `.github/workflows/distribution.yml` | `@v2.0-cyanoptera`, `duckdb_version: v2.0.1` |
-  | mssql-extension (the TDS codec) | submodule `third_party/mssql-extension/`, when the door lands | a commit on main; its codec files compile clean at `873ca414` (2026-12-02) |
+  | mssql-extension (the TDS codecs) | submodule `third_party/mssql-extension/` | `e6439962` on main; it must pin the same DuckDB version |
 
-- **Dependencies**: none yet. The door brings `openssl` and `simdutf` through vcpkg at mssql-extension's overrides
-  (openssl 3.6.0, simdutf 6.1.1): since DuckDB v2.0.1 two extensions built together may not override one port
-  differently.
+- **Dependencies**: `openssl` and `simdutf` through vcpkg, at mssql-extension's overrides (openssl 3.6.0, simdutf 6.1.1):
+  since DuckDB v2.0.1 two extensions built together may not override one port differently. A build directory configured
+  without the vcpkg toolchain keeps taking the machine's own libraries: remove it (`smoke_load.sh` catches it).
 - **Platforms**: Linux, macOS, Windows; **no wasm** (the door needs sockets).
 
 ## Project structure
@@ -37,7 +37,10 @@ src/
   tsql_dialect.cpp       # the grammar delta on DuckDB's PEG grammar
   tsql_rewriter.cpp      # the AST rewrites: TOP, variables, collations, function mappings
   tsql_types.cpp         # MSSQL_VARCHAR(n): its casts and common type; tsql_length
+  tsql_row_stream.cpp    # the door's values: DuckDB chunks to TDS rows, over mssql-extension's codecs
+  mssql_codec_stubs.cpp  # names the codec files mention and never call (spec 002)
   include/
+test/cpp/                # what SQL cannot reach (make test-cpp)
 test/sql/                # sqllogictests: parsing (tsql_transpile) and execution through TSQL
 bench/                   # a logging TDS proxy in front of SQL Server 2025, scenarios, Entra and Azure recipes,
                          #   captures of what clients send (bench/README.md)
@@ -51,10 +54,12 @@ design/                  # LOCAL, gitignored: research topics NNN-topic/
 
 ```sh
 git submodule update --init         # no --recursive: nothing below the submodules is needed
+make vcpkg-setup                    # once: a local vcpkg (or set VCPKG_TOOLCHAIN_PATH)
 GEN=ninja make                      # release: duckdb CLI + unittest + tsql (statically linked, and the loadable)
 GEN=ninja make debug
 
 build/release/test/unittest 'test/sql/*'    # the sqllogictest suite (what CI runs)
+make test-cpp                               # the C++ tests
 scripts/ci/smoke_load.sh                    # the loadable, out of tree: tsql_transpile and a TSQL batch
 find src \( -name '*.cpp' -o -name '*.hpp' \) | xargs clang-format -i   # pin: clang_format==11.0.1 (pip)
 make format-check                           # duckdb's format.py over src + test
@@ -92,8 +97,7 @@ statically linked for the tests). CI's `scripts/ci/assert_ran.sh` floor keeps a 
 ## License
 
 Business Source License 1.1, as hugr-node and tresor-server (`LICENSE`). Code from others keeps its license and is
-listed in `NOTICE`: keep it current - the door will compile mssql-extension's codec files (MIT, hugr lab) in, and
-they go there with it.
+listed in `NOTICE`: keep it current. mssql-extension's codec files (MIT, hugr lab) are compiled in and listed there.
 
 ## Process
 

@@ -5,11 +5,14 @@ Parts of this repository come from others under the MIT license and keep it:
 
 - The build plumbing from duckdb/extension-template: the skeletons of Makefile, CMakeLists.txt, vcpkg.json and
   extension_config.cmake, scripts/extension-upload.sh, docs/UPDATING.md.
+- The TDS codecs: 49 source files of hugr-lab/mssql-extension (third_party/mssql-extension, a submodule), compiled into
+  the extension as they are; CMakeLists.txt lists them.
 - .clang-format, .clang-tidy and .editorconfig, copied from DuckDB.
 
-The submodules keep their own terms: duckdb (MIT, Stichting DuckDB Foundation), and extension-ci-tools (DuckDB's build
+The submodules keep their own terms: duckdb (MIT, Stichting DuckDB Foundation), mssql-extension (MIT, hugr lab), and extension-ci-tools (DuckDB's build
 tooling, which carries no license file; it only builds, nothing of it is in the extension). The built extension
-contains code compiled from DuckDB's headers under DuckDB's license.
+contains code compiled from DuckDB's headers under DuckDB's license, and links simdutf (Apache-2.0 or MIT) and OpenSSL
+(Apache-2.0) from vcpkg.
 
 -------------------------------------------------------------------------------------------------------------
 Copyright 2018-2026 Stichting DuckDB Foundation

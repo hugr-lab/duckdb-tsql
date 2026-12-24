@@ -1,0 +1,27 @@
+#pragma once
+
+#include "duckdb.hpp"
+
+namespace duckdb {
+
+//! DuckDB chunks to the TDS tokens of a result: COLMETADATA, then ROW. A column's codec follows from its type alone
+class TdsRowStream {
+public:
+	//! utf8: the client acknowledged UTF8_SUPPORT; another one gets nvarchar, as from SQL Server
+	TdsRowStream(const vector<LogicalType> &types, const vector<string> &names, bool utf8);
+	~TdsRowStream();
+
+public:
+	void WriteHeader(vector<uint8_t> &out) const;
+	//! All rows of the chunk, or none and an exception: half a row would break the stream
+	void WriteRows(DataChunk &chunk, vector<uint8_t> &out);
+
+private:
+	struct Columns;
+	unique_ptr<Columns> columns;
+	//! What is encoded: the result's types, or VARCHAR where SQL Server has no such type
+	vector<LogicalType> wire_types;
+	bool needs_cast = false;
+};
+
+} // namespace duckdb

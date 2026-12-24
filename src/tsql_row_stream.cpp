@@ -1,0 +1,131 @@
+#include "tsql_row_stream.hpp"
+
+#include "duckdb/common/vector_operations/vector_operations.hpp"
+
+#include "copy/bcp_writer.hpp"
+#include "copy/target_resolver.hpp"
+#include "tds/encoding/bcp_row_encoder.hpp"
+#include "tds/encoding/utf16.hpp"
+
+#include <array>
+
+namespace duckdb {
+
+namespace {
+
+constexpr uint8_t TOKEN_COLMETADATA = 0x81;
+//! SQL Server's longest identifier, in UTF-16 units: ODBC drops the connection at a longer column name
+constexpr idx_t MAX_NAME_UNITS = 128;
+//! What DuckDB's comparison is, by name and in its five wire bytes
+constexpr const char *UTF8_COLLATION = "Latin1_General_100_BIN2_UTF8";
+constexpr std::array<uint8_t, 5> UTF8_COLLATION_BYTES = {{0x09, 0x04, 0x00, 0x26, 0x00}};
+
+LogicalType WireType(const LogicalType &type) {
+	switch (type.id()) {
+	case LogicalTypeId::SQLNULL:
+		return LogicalType::INTEGER;
+	case LogicalTypeId::BOOLEAN:
+	case LogicalTypeId::TINYINT:
+	case LogicalTypeId::SMALLINT:
+	case LogicalTypeId::INTEGER:
+	case LogicalTypeId::BIGINT:
+	case LogicalTypeId::HUGEINT:
+	case LogicalTypeId::UTINYINT:
+	case LogicalTypeId::USMALLINT:
+	case LogicalTypeId::UINTEGER:
+	case LogicalTypeId::UBIGINT:
+	case LogicalTypeId::DECIMAL:
+	case LogicalTypeId::FLOAT:
+	case LogicalTypeId::DOUBLE:
+	case LogicalTypeId::DATE:
+	case LogicalTypeId::TIME:
+	case LogicalTypeId::TIMESTAMP:
+	case LogicalTypeId::TIMESTAMP_SEC:
+	case LogicalTypeId::TIMESTAMP_MS:
+	case LogicalTypeId::TIMESTAMP_NS:
+	case LogicalTypeId::TIMESTAMP_TZ:
+	case LogicalTypeId::UUID:
+	case LogicalTypeId::BLOB:
+	case LogicalTypeId::VARCHAR:
+		return type;
+	default:
+		return LogicalType::VARCHAR;
+	}
+}
+
+void WriteName(const string &name, vector<uint8_t> &out) {
+	auto text = tds::encoding::Utf16LEEncode(name);
+	idx_t units = MinValue<idx_t>(text.size() / 2, MAX_NAME_UNITS);
+	if (units < text.size() / 2 && (text[units * 2 - 1] & 0xFC) == 0xD8) {
+		units--; // not half of a surrogate pair
+	}
+	out.push_back(UnsafeNumericCast<uint8_t>(units));
+	out.insert(out.end(), text.begin(), text.begin() + UnsafeNumericCast<int64_t>(units * 2));
+}
+
+} // namespace
+
+struct TdsRowStream::Columns {
+	vector<mssql::BCPColumnMetadata> metadata;
+};
+
+TdsRowStream::TdsRowStream(const vector<LogicalType> &types, const vector<string> &names, bool utf8)
+    : columns(make_uniq<Columns>()) {
+	if (types.size() > NumericLimits<uint16_t>::Maximum() - 1) {
+		throw InvalidInputException("A TDS result has at most 65534 columns, not %llu", types.size());
+	}
+	for (auto &type : types) {
+		wire_types.push_back(WireType(type));
+		needs_cast = needs_cast || wire_types.back() != type;
+	}
+	columns->metadata =
+	    mssql::TargetResolver::GenerateColumnMetadata(wire_types, names, utf8 ? UTF8_COLLATION : "", utf8, "");
+	for (auto &column : columns->metadata) {
+		column.collation = UTF8_COLLATION_BYTES; // the resolver names a case-insensitive one
+	}
+}
+
+TdsRowStream::~TdsRowStream() {
+}
+
+void TdsRowStream::WriteHeader(vector<uint8_t> &out) const {
+	auto &metadata = columns->metadata;
+	out.push_back(TOKEN_COLMETADATA);
+	out.push_back(UnsafeNumericCast<uint8_t>(metadata.size() & 0xFF));
+	out.push_back(UnsafeNumericCast<uint8_t>(metadata.size() >> 8));
+	for (auto &column : metadata) {
+		out.insert(out.end(), 4, 0); // UserType
+		auto flags = column.GetFlags();
+		out.push_back(UnsafeNumericCast<uint8_t>(flags & 0xFF));
+		out.push_back(UnsafeNumericCast<uint8_t>(flags >> 8));
+		mssql::BCPWriter::WriteTypeInfo(out, column);
+		WriteName(column.name, out);
+	}
+}
+
+void TdsRowStream::WriteRows(DataChunk &chunk, vector<uint8_t> &out) {
+	if (chunk.size() == 0) {
+		return;
+	}
+	DataChunk converted;
+	if (needs_cast) {
+		converted.Initialize(Allocator::DefaultAllocator(), wire_types, chunk.size());
+		for (idx_t i = 0; i < wire_types.size(); i++) {
+			if (chunk.data[i].GetType() == wire_types[i]) {
+				converted.data[i].Reference(chunk.data[i]);
+			} else {
+				VectorOperations::DefaultCast(chunk.data[i], converted.data[i], chunk.size());
+			}
+		}
+		converted.SetChildCardinality(chunk.size());
+	}
+	const auto size_before = out.size();
+	try {
+		tds::encoding::BCPRowEncoder::EncodeChunk(out, needs_cast ? converted : chunk, columns->metadata);
+	} catch (...) {
+		out.resize(size_before);
+		throw;
+	}
+}
+
+} // namespace duckdb
