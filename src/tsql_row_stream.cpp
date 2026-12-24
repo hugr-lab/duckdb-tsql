@@ -20,7 +20,7 @@ constexpr idx_t MAX_NAME_UNITS = 128;
 constexpr const char *UTF8_COLLATION = "Latin1_General_100_BIN2_UTF8";
 constexpr std::array<uint8_t, 5> UTF8_COLLATION_BYTES = {{0x09, 0x04, 0x00, 0x26, 0x00}};
 
-LogicalType WireType(const LogicalType &type) {
+LogicalType SentType(const LogicalType &type) {
 	switch (type.id()) {
 	case LogicalTypeId::SQLNULL:
 		return LogicalType::INTEGER;
@@ -75,7 +75,7 @@ TdsRowStream::TdsRowStream(const vector<LogicalType> &types, const vector<string
 		throw InvalidInputException("A TDS result has at most 65534 columns, not %llu", types.size());
 	}
 	for (auto &type : types) {
-		wire_types.push_back(WireType(type));
+		wire_types.push_back(SentType(type));
 		needs_cast = needs_cast || wire_types.back() != type;
 	}
 	columns->metadata =
@@ -86,6 +86,19 @@ TdsRowStream::TdsRowStream(const vector<LogicalType> &types, const vector<string
 }
 
 TdsRowStream::~TdsRowStream() {
+}
+
+TdsWireType TdsRowStream::WireType(idx_t column) const {
+	auto &metadata = columns->metadata[column];
+	return {metadata.tds_type_token, metadata.max_length, metadata.precision, metadata.scale};
+}
+
+TdsCollation TdsRowStream::Collation() {
+	int32_t id = 0;
+	for (idx_t i = 0; i < sizeof(id); i++) {
+		id |= int32_t(UTF8_COLLATION_BYTES[i]) << (8 * i);
+	}
+	return {UTF8_COLLATION, id};
 }
 
 void TdsRowStream::WriteHeader(vector<uint8_t> &out) const {

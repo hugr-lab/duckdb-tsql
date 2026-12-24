@@ -1,4 +1,5 @@
 #include "tds_worker.hpp"
+#include "tds_worker_scope.hpp"
 
 #include "tsql_dialect.hpp"
 #include "tsql_row_stream.hpp"
@@ -8,6 +9,9 @@
 #include "duckdb/main/query_result_stream.hpp"
 #include "duckdb/main/valid_checker.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
+#include "duckdb/parser/parsed_data/create_table_info.hpp"
+#include "duckdb/parser/statement/call_statement.hpp"
+#include "duckdb/parser/statement/create_statement.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
 #include "duckdb/parser/statement/set_statement.hpp"
 
@@ -16,10 +20,7 @@ namespace door {
 
 namespace {
 
-constexpr uint16_t COMMAND_SELECT = 0xC1;
 constexpr uint16_t COMMAND_USE = 0xE2;
-//! An empty batch, or one that failed
-constexpr uint16_t COMMAND_NONE = 0xFD;
 constexpr uint16_t COMMAND_IF = 0xC0;
 constexpr uint16_t COMMAND_ROLLBACK = 0xD2;
 constexpr uint16_t COMMAND_BEGIN = 0xD4;
@@ -36,15 +37,6 @@ constexpr idx_t PIECE_SIZE = 4ULL << 20;
 struct SqlServerError {
 	uint32_t number;
 	uint8_t severity;
-};
-
-//! An error of SQL Server itself
-class RequestError : public std::runtime_error {
-public:
-	RequestError(uint32_t number_p, const string &text) : std::runtime_error(text), number(number_p) {
-	}
-
-	const uint32_t number;
 };
 
 //! Clients branch on the number
@@ -105,28 +97,6 @@ SqlServerError MapError(const ErrorData &error, StatementType statement) {
 	return {50000, 16};
 }
 
-//! The command in DONE, as SQL Server names it: a client skips the answer of SET and counts rows only outside SELECT
-uint16_t CommandOf(StatementType type) {
-	switch (type) {
-	case StatementType::SET_STATEMENT:
-		return 0xB9;
-	case StatementType::CREATE_STATEMENT:
-		return 0xC6;
-	case StatementType::DROP_STATEMENT:
-		return 0xC7;
-	case StatementType::INSERT_STATEMENT:
-		return 0xC3;
-	case StatementType::DELETE_STATEMENT:
-		return 0xC4;
-	case StatementType::UPDATE_STATEMENT:
-		return 0xC5;
-	case StatementType::MERGE_INTO_STATEMENT:
-		return 0x117;
-	default:
-		return COMMAND_NONE;
-	}
-}
-
 //! Rows of a SELECT as they are made; of anything else, and on request, once the statement is complete
 class ResultReader {
 public:
@@ -185,13 +155,48 @@ TdsBytes DescriptorBytes(uint64_t descriptor) {
 	return writer.bytes;
 }
 
-//! An option the dialect recorded
+//! The name of the temporary table a statement creates, or an empty string
+string TemporaryTable(const SQLStatement &statement) {
+	if (statement.type != StatementType::CREATE_STATEMENT) {
+		return string();
+	}
+	auto &info = *statement.Cast<CreateStatement>().info;
+	if (info.type != CatalogType::TABLE_ENTRY || !info.temporary ||
+	    info.on_conflict != OnCreateConflict::ERROR_ON_CONFLICT) {
+		return string();
+	}
+	return info.Cast<CreateTableInfo>().GetTableName().GetIdentifierName();
+}
+
+} // namespace
+
+//! The command in DONE, as SQL Server names it: a client skips the answer of SET and counts rows only outside SELECT
+uint16_t CommandOf(StatementType type) {
+	switch (type) {
+	case StatementType::SET_STATEMENT:
+		return 0xB9;
+	case StatementType::CREATE_STATEMENT:
+		return 0xC6;
+	case StatementType::DROP_STATEMENT:
+		return 0xC7;
+	case StatementType::INSERT_STATEMENT:
+		return 0xC3;
+	case StatementType::DELETE_STATEMENT:
+		return 0xC4;
+	case StatementType::UPDATE_STATEMENT:
+		return 0xC5;
+	case StatementType::MERGE_INTO_STATEMENT:
+		return 0x117;
+	default:
+		return COMMAND_NONE;
+	}
+}
+
 bool OptionIsOn(ClientContext &context, const char *name) {
 	Value value;
 	return context.config.GetUserVariable(string("tsql_set_") + name, value) && value.ToString() == "ON";
 }
 
-//! Whether the statement begins a transaction after SET IMPLICIT_TRANSACTIONS ON
 bool BeginsImplicitly(const SQLStatement &statement) {
 	switch (statement.type) {
 	case StatementType::SELECT_STATEMENT: {
@@ -223,6 +228,8 @@ bool BeginsImplicitly(const SQLStatement &statement) {
 		return false;
 	}
 }
+
+namespace {
 
 //! ROLLBACK, or IF @@TRANCOUNT > 0 ROLLBACK
 bool StartsWithRollback(const string &text) {
@@ -273,80 +280,24 @@ TdsTransactionRequest TdsTransactionRequest::Parse(TdsReader &reader) {
 }
 
 //===--------------------------------------------------------------------===//
-// Where a statement runs
+// Where a request runs
 //===--------------------------------------------------------------------===//
 
-//! The DuckDB connection of one statement. Within the transaction of a MARS client it is shared, so there it is ours
-//! only until Release
-class TdsWorker::Place {
+//! Ends what TryExclusive began, unless the request as a whole is exclusive
+class TdsWorker::Exclusive {
 public:
-	//! Without a connection when the request is over: cancelled, or its transaction is lost
-	Place(TdsWorker &worker, TdsAnswer &answer, bool interrupts = false) : session(worker.session) {
-		if (!worker.mars) {
-			duck = session.shared.get();
-			return;
+	Exclusive(TdsWorker &worker_p, bool held_p) : worker(worker_p), held(held_p && !worker_p.exclusive) {
+		worker.exclusive = worker.exclusive || held;
+	}
+	~Exclusive() {
+		if (held) {
+			worker.exclusive = false;
+			worker.session.EndExclusive();
 		}
-		if (worker.descriptor == 0) {
-			duck = &worker.Own();
-			return;
-		}
-		has_turn = session.TakeTurn(worker, interrupts, [&] { return answer.Cancelled(); });
-		if (has_turn && !worker.LostTransaction()) {
-			duck = session.shared.get();
-		}
-	}
-	~Place() {
-		Release();
-	}
-	void Release() {
-		if (has_turn) {
-			has_turn = false;
-			session.EndTurn();
-		}
-	}
-	bool IsShared() const {
-		return has_turn;
-	}
-
-	optional_ptr<TdsDuckConnection> duck;
-
-private:
-	TdsSession &session;
-	bool has_turn = false;
-};
-
-//! While it lives, a cancel reaches the connection's query
-class TdsWorker::Running {
-public:
-	Running(TdsWorker &worker_p, Connection &connection) : worker(worker_p) {
-		lock_guard<mutex> guard(worker.lock);
-		worker.running = connection;
-	}
-	~Running() {
-		End();
-	}
-	void End() {
-		lock_guard<mutex> guard(worker.lock);
-		worker.running = nullptr;
 	}
 
 private:
 	TdsWorker &worker;
-};
-
-//! Ends what TryExclusive began
-class TdsWorker::Exclusive {
-public:
-	Exclusive(TdsSession &session_p, bool held_p) : session(session_p), held(held_p) {
-	}
-	~Exclusive() {
-		if (held) {
-			session.EndExclusive();
-		}
-	}
-
-private:
-	TdsSession &session;
 	const bool held;
 };
 
@@ -406,71 +357,86 @@ void TdsWorker::Abandon() {
 	Interrupt();
 }
 
-void TdsWorker::Run(TdsRequest &request, bool utf8, TdsAnswer &answer) {
+void TdsWorker::Run(TdsRequest &request, bool utf8_p, TdsAnswer &answer) {
+	utf8 = utf8_p;
+	// a linked server appends it to the call before
+	bool calls_reset = false;
+	for (auto &call : request.calls) {
+		calls_reset = calls_reset || call.SystemProcedure() == RESET_PROCEDURE;
+	}
+	const bool resets = request.reset || calls_reset;
 	// the client takes a reset for done whatever its answer says, so a cancel does not stop one from waiting
 	auto stop = [&] {
-		return request.reset ? answer.Over() : answer.Cancelled();
+		return resets ? answer.Over() : answer.Cancelled();
 	};
-	if (!session.Enter(*this, request.reset, stop)) {
-		answer.Finish(0, 0, 0);
+	if (!session.Enter(*this, resets, stop)) {
+		answer.Finish(0, 0, 0, TdsDone::BATCH);
 		return;
 	}
 	Done done;
 	{
 		Entered entered(*this);
+		Exclusive only_this(*this, calls_reset);
 		own_ready = false;
 		descriptor = 0;
 		try {
-			done = Dispatch(request, utf8, answer);
+			done = Dispatch(request, answer);
 		} catch (TdsDisconnect &) {
 			throw;
-		} catch (RequestError &ex) {
+		} catch (TdsError &ex) {
 			if (!answer.Cancelled()) {
-				answer.tokens.WriteError(ex.number, 16, ex.what());
+				answer.tokens.WriteError(ex.number, ex.Severity(), ex.what());
 			}
 			done = {TDS_DONE_ERROR, COMMAND_NONE, 0};
 		}
 		done = EndRequest(done, answer);
 	}
 	// only now: the client may count on this request being over
-	answer.Finish(done.status, done.command, done.rows);
+	answer.Finish(done.status, done.command, done.rows, done.token);
 }
 
-TdsWorker::Done TdsWorker::Dispatch(TdsRequest &request, bool utf8, TdsAnswer &answer) {
+TdsWorker::Done TdsWorker::Dispatch(TdsRequest &request, TdsAnswer &answer) {
 	if (request.reset) {
-		Exclusive exclusive(session, true);
+		Exclusive only_this(*this, true);
 		Reset(request.keep_transaction, answer);
+		answer.tokens.WriteEnvironmentChange(ENVIRONMENT_RESET, TdsBytes(), TdsBytes());
 	}
 	bool transaction_reset = request.reset && !request.keep_transaction;
 	// once: another MARS session may end the transaction at any moment
 	const uint64_t current = session.shared->state->descriptor;
 	if (request.descriptor && !transaction_reset && *request.descriptor != current) {
-		throw RequestError(3989, "New request is not allowed to start because it should come with valid transaction "
-		                         "descriptor.");
+		throw TdsError(3989, "New request is not allowed to start because it should come with valid transaction "
+		                     "descriptor.");
 	}
 	descriptor = current;
 	switch (request.kind) {
-	case TdsRequest::Kind::BATCH:
-		return Batch(request.text, utf8, answer);
+	case TdsRequest::Kind::BATCH: {
+		Done done;
+		auto error = Try(answer, [&] { done = Statements(request.text, {}, {}, TdsDone::BATCH, answer); });
+		return error == 0 ? done : Done {TDS_DONE_ERROR, COMMAND_NONE, 0};
+	}
+	case TdsRequest::Kind::CALLS:
+		return Calls(request.calls, answer);
 	case TdsRequest::Kind::TRANSACTION:
 		try {
 			return Transaction(request.transaction, answer);
-		} catch (RequestError &) {
+		} catch (TdsError &) {
 			throw;
 		} catch (TdsDisconnect &) {
 			throw;
 		} catch (std::exception &ex) {
 			ErrorData error(ex);
-			throw RequestError(MapError(error, StatementType::TRANSACTION_STATEMENT).number, error.Message());
+			throw TdsError(MapError(error, StatementType::TRANSACTION_STATEMENT).number, error.Message());
 		}
 	case TdsRequest::Kind::NOTHING:
 		return Done();
 	default:
-		throw RequestError(50000, request.text);
+		throw TdsError(request.error, request.text);
 	}
 }
 
 void TdsWorker::Reset(bool keep_transaction, TdsAnswer &answer) {
+	session.DropPrepared();
 	auto &shared = *session.shared;
 	if (keep_transaction && shared.InTransaction()) {
 		session.login_environment->Apply(shared.Context());
@@ -490,13 +456,14 @@ void TdsWorker::Reset(bool keep_transaction, TdsAnswer &answer) {
 		}
 		session.Renew();
 	}
-	answer.tokens.WriteEnvironmentChange(ENVIRONMENT_RESET, TdsBytes(), TdsBytes());
+	own_ready = false;
+	descriptor = session.shared->state->descriptor;
 }
 
 TdsWorker::Done TdsWorker::EndRequest(Done done, TdsAnswer &answer) {
 	auto fail = [&](uint32_t number, const string &text) {
 		if (!answer.Cancelled()) {
-			answer.tokens.WriteDone(done.status | TDS_DONE_MORE, done.command, done.rows);
+			answer.tokens.WriteDone(done.status | TDS_DONE_MORE, done.command, done.rows, done.token);
 			answer.tokens.WriteError(number, 16, text);
 		}
 		done = {TDS_DONE_ERROR, COMMAND_NONE, 0};
@@ -524,49 +491,139 @@ TdsWorker::Done TdsWorker::EndRequest(Done done, TdsAnswer &answer) {
 // Batches
 //===--------------------------------------------------------------------===//
 
-TdsWorker::Done TdsWorker::Batch(const string &text, bool utf8, TdsAnswer &answer) {
-	auto type = StatementType::INVALID_STATEMENT;
-	Done done;
-	done.command = COMMAND_NONE;
+uint32_t TdsWorker::Try(TdsAnswer &answer, const std::function<void()> &run) {
+	SqlServerError error;
+	string text;
 	try {
-		vector<unique_ptr<SQLStatement>> statements;
-		{
-			// even reading the text takes the turn, and a rollback must not wait for it
-			Place place(*this, answer, StartsWithRollback(text));
-			if (!place.duck) {
-				return done;
-			}
-			statements = TsqlParse(place.duck->Context(), text);
-		}
-		for (idx_t i = 0; i < statements.size() && !answer.Cancelled(); i++) {
-			if (i > 0) {
-				answer.tokens.WriteDone(done.status | TDS_DONE_MORE, done.command, done.rows);
-				answer.Flush();
-			}
-			type = statements[i]->type;
-			done = Statement(std::move(statements[i]), utf8, answer);
-			if (LostTransaction()) {
-				break;
-			}
-		}
-		return done;
+		run();
+		return 0;
 	} catch (TdsDisconnect &) {
 		throw;
-	} catch (RequestError &) {
-		throw;
+	} catch (TdsError &ex) {
+		error = {ex.number, ex.Severity()};
+		text = ex.what();
 	} catch (std::exception &ex) {
-		if (!answer.Cancelled()) {
-			ErrorData error(ex);
-			auto mapped = MapError(error, type);
-			answer.tokens.WriteError(mapped.number, mapped.severity, error.Message());
-		}
-		return {TDS_DONE_ERROR, COMMAND_NONE, 0};
+		ErrorData data(ex);
+		error = MapError(data, statement_type);
+		text = data.Message();
+	}
+	if (!answer.Cancelled()) {
+		answer.tokens.WriteError(error.number, error.severity, text);
+	}
+	return error.number;
+}
+
+void TdsWorker::CheckDoomed(const TdsDuckConnection &duck) const {
+	if (duck.Doomed()) {
+		throw TdsError(3930, "The current transaction cannot be committed and cannot support operations that write to "
+		                     "the log file. Roll back the transaction.");
 	}
 }
 
-TdsWorker::Done TdsWorker::Statement(unique_ptr<SQLStatement> statement, bool utf8, TdsAnswer &answer) {
+//! What the text of a call sets and creates ends with it
+class TdsWorker::CallScope {
+public:
+	CallScope(TdsWorker &worker_p, TdsAnswer &answer_p, bool sets)
+	    : worker(worker_p), answer(answer_p), outer(worker_p.scope) {
+		worker.scope = this;
+		if (!sets) {
+			return;
+		}
+		Place place(worker, answer);
+		if (place.duck) {
+			environment = make_uniq<TdsEnvironment>(place.duck->Context());
+		}
+	}
+	~CallScope() {
+		worker.scope = outer;
+		if (tables.empty() && !environment) {
+			return;
+		}
+		// a cancelled call ends too
+		const bool shares = worker.mars && worker.descriptor != 0;
+		if (shares && !worker.session.TakeTurn(worker, false, [&] { return answer.Over(); })) {
+			return;
+		}
+		try {
+			auto &duck = worker.mars && !shares ? worker.Own() : *worker.session.shared;
+			for (idx_t i = tables.size(); i > 0 && !duck.Doomed(); i--) {
+				duck.connection->Query("DROP TABLE IF EXISTS temp.main." + SQLIdentifier::ToString(tables[i - 1]));
+			}
+			if (environment) {
+				environment->Apply(duck.Context());
+			}
+		} catch (std::exception &) {
+			// the database is gone
+		}
+		if (shares) {
+			worker.session.EndTurn();
+		}
+	}
+
+	//! In the order of their creation
+	vector<string> tables;
+
+private:
+	TdsWorker &worker;
+	TdsAnswer &answer;
+	const optional_ptr<CallScope> outer;
+	unique_ptr<TdsEnvironment> environment;
+};
+
+TdsWorker::Done TdsWorker::Statements(const string &text, const vector<TsqlVariable> &variables,
+                                      const TdsValues &values, TdsDone token, TdsAnswer &answer) {
+	Done done {0, COMMAND_NONE, 0, token};
+	statement_type = StatementType::INVALID_STATEMENT;
+	vector<unique_ptr<SQLStatement>> statements;
+	{
+		// even reading the text takes the turn, and a rollback must not wait for it
+		Place place(*this, answer, StartsWithRollback(text));
+		if (!place.duck) {
+			return done;
+		}
+		statements = TsqlParse(place.duck->Context(), text);
+	}
+	bool sets = false;
+	for (auto &statement : statements) {
+		TsqlDeclareVariables(*statement, variables);
+		sets = sets || statement->type == StatementType::SET_STATEMENT;
+	}
+	unique_ptr<CallScope> scope_of_text;
+	if (token == TdsDone::IN_PROCEDURE) {
+		scope_of_text = make_uniq<CallScope>(*this, answer, sets);
+	}
+	for (idx_t i = 0; i < statements.size() && !answer.Cancelled(); i++) {
+		if (i > 0) {
+			answer.tokens.WriteDone(done.status | TDS_DONE_MORE, done.command, done.rows, done.token);
+			answer.Flush();
+		}
+		statement_type = statements[i]->type;
+		if (statement_type == StatementType::CALL_STATEMENT && IsSystemCall(statements[i]->Cast<CallStatement>())) {
+			done = Call(CallOf(statements[i]->Cast<CallStatement>(), values, answer), answer);
+			if (token == TdsDone::IN_PROCEDURE) {
+				done.token = token;
+			}
+		} else {
+			done = Statement(std::move(statements[i]), values, answer);
+			done.token = token;
+		}
+		if (LostTransaction()) {
+			break;
+		}
+	}
+	return done;
+}
+
+TdsWorker::Done TdsWorker::Statement(unique_ptr<SQLStatement> statement, const TdsValues &values, TdsAnswer &answer) {
 	auto type = statement->type;
 	if (type == StatementType::TRANSACTION_STATEMENT) {
+		{
+			Place place(*this, answer,
+			            statement->Cast<TsqlTransactionStatement>().info->type == TransactionType::ROLLBACK);
+			if (place.duck && OptionIsOn(place.duck->Context(), OPTION_FORMAT_ONLY)) {
+				return Done();
+			}
+		}
 		return Transaction(statement->Cast<TsqlTransactionStatement>(), answer);
 	}
 	Place place(*this, answer);
@@ -574,24 +631,26 @@ TdsWorker::Done TdsWorker::Statement(unique_ptr<SQLStatement> statement, bool ut
 		return Done {0, COMMAND_NONE, 0};
 	}
 	auto &duck = *place.duck;
-	if (duck.Doomed()) {
-		throw RequestError(3930, "The current transaction cannot be committed and cannot support operations that write "
-		                         "to the log file. Roll back the transaction.");
-	}
-	if (!duck.InTransaction() && BeginsImplicitly(*statement) && OptionIsOn(duck.Context(), "implicit_transactions")) {
-		Begin(duck, string(), 1, answer);
+	if (OptionIsOn(duck.Context(), OPTION_FORMAT_ONLY) &&
+	    (type != StatementType::SET_STATEMENT || statement->Cast<SetStatement>().name == "schema")) {
+		return FormatOnly(duck, std::move(statement), answer);
 	}
 	bool uses = type == StatementType::SET_STATEMENT && statement->Cast<SetStatement>().name == "schema";
 	auto database_before = uses ? duck.Database() : string();
-
-	Running query(*this, *duck.connection);
-	auto result = duck.connection->Submit(std::move(statement));
-	// an interrupt before the query began was forgotten when it began
-	if (answer.Cancelled()) {
-		return Done();
+	const bool begins_implicitly = BeginsImplicitly(*statement);
+	auto table = scope ? TemporaryTable(*statement) : string();
+	auto done = Execute(
+	    place, type, begins_implicitly,
+	    [&](Connection &connection) {
+		    auto used = UsedValues(statement->named_param_map, values);
+		    return used.empty() ? connection.Submit(std::move(statement))
+		                        : connection.Submit(std::move(statement), used);
+	    },
+	    answer);
+	// after a cancel nobody knows whether it was created, and one from outside may have the same name
+	if (!table.empty() && !answer.Cancelled()) {
+		scope->tables.push_back(std::move(table));
 	}
-	result->ThrowIfError();
-	auto done = Rows(place, query, std::move(result), type, utf8, answer);
 	if (uses) {
 		done.command = COMMAND_USE;
 		auto database = duck.Database();
@@ -603,8 +662,25 @@ TdsWorker::Done TdsWorker::Statement(unique_ptr<SQLStatement> statement, bool ut
 	return done;
 }
 
+TdsWorker::Done TdsWorker::Execute(Place &place, StatementType type, bool begins_implicitly, const submit_t &submit,
+                                   TdsAnswer &answer) {
+	auto &duck = *place.duck;
+	CheckDoomed(duck);
+	if (begins_implicitly && !duck.InTransaction() && OptionIsOn(duck.Context(), "implicit_transactions")) {
+		Begin(duck, string(), 1, answer);
+	}
+	Running query(*this, *duck.connection);
+	auto result = submit(*duck.connection);
+	// an interrupt before the query began was forgotten when it began
+	if (answer.Cancelled()) {
+		return Done();
+	}
+	result->ThrowIfError();
+	return Rows(place, query, std::move(result), type, answer);
+}
+
 TdsWorker::Done TdsWorker::Rows(Place &place, Running &query, unique_ptr<QueryResult> result, StatementType type,
-                                bool utf8, TdsAnswer &answer) {
+                                TdsAnswer &answer) {
 	Done done;
 	done.command = CommandOf(type);
 	auto &context = place.duck->Context();
@@ -696,12 +772,12 @@ void TdsWorker::Ended(TdsDuckConnection &duck, uint8_t change, TdsAnswer &answer
 void TdsWorker::Commit(TdsDuckConnection &duck, TdsAnswer &answer) {
 	auto &state = *duck.state;
 	if (state.transactions == 0) {
-		throw RequestError(3902, "The COMMIT TRANSACTION request has no corresponding BEGIN TRANSACTION.");
+		throw TdsError(3902, "The COMMIT TRANSACTION request has no corresponding BEGIN TRANSACTION.");
 	}
 	if (duck.Doomed()) {
 		// DuckDB would roll back and call it a success
-		throw RequestError(3930, "The current transaction cannot be committed and cannot support operations that write "
-		                         "to the log file. Roll back the transaction.");
+		throw TdsError(3930, "The current transaction cannot be committed and cannot support operations that write "
+		                     "to the log file. Roll back the transaction.");
 	}
 	if (state.transactions > 1) {
 		state.transactions--;
@@ -710,10 +786,10 @@ void TdsWorker::Commit(TdsDuckConnection &duck, TdsAnswer &answer) {
 	const bool is_shared = &duck == session.shared.get();
 	if (is_shared && !session.TryExclusive(*this)) {
 		Rollback(duck, string(), answer);
-		throw RequestError(3981, "The transaction operation cannot be performed because there are pending requests "
-		                         "working on this transaction.");
+		throw TdsError(3981, "The transaction operation cannot be performed because there are pending requests "
+		                     "working on this transaction.");
 	}
-	Exclusive exclusive(session, is_shared);
+	Exclusive only_this(*this, is_shared);
 	try {
 		RunTransactionStatement(duck, TransactionType::COMMIT);
 	} catch (std::exception &ex) {
@@ -733,10 +809,10 @@ void TdsWorker::Commit(TdsDuckConnection &duck, TdsAnswer &answer) {
 void TdsWorker::Rollback(TdsDuckConnection &duck, const string &name, TdsAnswer &answer) {
 	auto &state = *duck.state;
 	if (state.transactions == 0) {
-		throw RequestError(3903, "The ROLLBACK TRANSACTION request has no corresponding BEGIN TRANSACTION.");
+		throw TdsError(3903, "The ROLLBACK TRANSACTION request has no corresponding BEGIN TRANSACTION.");
 	}
 	if (!name.empty() && !StringUtil::CIEquals(name, state.transaction_name)) {
-		throw RequestError(6401, "Cannot roll back " + name + ". No transaction or savepoint of that name was found.");
+		throw TdsError(6401, "Cannot roll back " + name + ". No transaction or savepoint of that name was found.");
 	}
 	try {
 		RunTransactionStatement(duck, TransactionType::ROLLBACK);
@@ -781,11 +857,11 @@ TdsWorker::Done TdsWorker::Transaction(const TdsTransactionRequest &request, Tds
 	using Kind = TdsTransactionRequest::Kind;
 	auto kind = static_cast<Kind>(request.kind);
 	if (kind != Kind::BEGIN && kind != Kind::COMMIT && kind != Kind::ROLLBACK) {
-		throw RequestError(50000, kind == Kind::SAVE ? "Savepoints are not supported."
-		                                             : "Distributed transactions are not supported.");
+		throw TdsError(50000, kind == Kind::SAVE ? "Savepoints are not supported."
+		                                         : "Distributed transactions are not supported.");
 	}
 	if ((kind == Kind::BEGIN || request.begins) && request.isolation == ISOLATION_SERIALIZABLE) {
-		throw RequestError(50000, "The isolation level SERIALIZABLE is not supported: transactions are snapshots.");
+		throw TdsError(50000, "The isolation level SERIALIZABLE is not supported: transactions are snapshots.");
 	}
 	bool has_turn = mars && session.shared->InTransaction();
 	if (has_turn && !session.TakeTurn(*this, kind == Kind::ROLLBACK, [&] { return answer.Cancelled(); })) {
@@ -807,10 +883,10 @@ TdsWorker::Done TdsWorker::Transaction(const TdsTransactionRequest &request, Tds
 	auto begin = [&](const string &name) {
 		const bool first = !shared.InTransaction();
 		if (first && !session.TryExclusive(*this)) {
-			throw RequestError(3988, "New transaction is not allowed because there are other threads running in the "
-			                         "session.");
+			throw TdsError(3988, "New transaction is not allowed because there are other threads running in the "
+			                     "session.");
 		}
-		Exclusive exclusive(session, first);
+		Exclusive only_this(*this, first);
 		Begin(shared, name, 1, answer);
 	};
 	if (kind == Kind::BEGIN) {

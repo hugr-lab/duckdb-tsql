@@ -14,7 +14,9 @@ constexpr uint8_t TOKEN_INFO = 0xAB;
 constexpr uint8_t TOKEN_LOGINACK = 0xAD;
 constexpr uint8_t TOKEN_FEATUREEXTACK = 0xAE;
 constexpr uint8_t TOKEN_ENVCHANGE = 0xE3;
-constexpr uint8_t TOKEN_DONE = 0xFD;
+constexpr uint8_t TOKEN_RETURNSTATUS = 0x79;
+constexpr uint8_t TOKEN_RETURNVALUE = 0xAC;
+constexpr uint8_t TYPE_INTN = 0x26;
 
 constexpr uint8_t FEATURE_FEDAUTH = 0x02;
 constexpr uint8_t FEATURE_UTF8_SUPPORT = 0x0A;
@@ -80,6 +82,13 @@ uint32_t TdsReader::ReadUInt32() {
 void TdsReader::Skip(idx_t count) {
 	Require(count);
 	position += count;
+}
+
+const_data_ptr_t TdsReader::ReadBytes(idx_t count) {
+	Require(count);
+	auto result = data + position;
+	position += count;
+	return result;
 }
 
 void TdsReader::Seek(idx_t position_p) {
@@ -202,11 +211,31 @@ void TdsWriter::WriteUtf8Ack() {
 	WriteByte(FEATURE_END);
 }
 
-void TdsWriter::WriteDone(uint16_t status, uint16_t command, uint64_t rows) {
-	WriteByte(TOKEN_DONE);
+void TdsWriter::WriteDone(uint16_t status, uint16_t command, uint64_t rows, TdsDone token) {
+	WriteByte(static_cast<uint8_t>(token));
 	WriteUInt16(status);
 	WriteUInt16(command);
 	WriteUInt64(rows);
+}
+
+void TdsWriter::WriteReturnStatus(int32_t status) {
+	WriteByte(TOKEN_RETURNSTATUS);
+	WriteUInt32(static_cast<uint32_t>(status));
+}
+
+void TdsWriter::WriteHandle(optional<int32_t> handle) {
+	WriteByte(TOKEN_RETURNVALUE);
+	WriteUInt16(0);     // the parameter's position
+	WriteShortText(""); // and its name
+	WriteByte(1);       // an output parameter
+	WriteUInt32(0);     // UserType
+	WriteUInt16(0);     // flags
+	WriteByte(TYPE_INTN);
+	WriteByte(sizeof(int32_t));
+	WriteByte(handle ? sizeof(int32_t) : 0);
+	if (handle) {
+		WriteUInt32(static_cast<uint32_t>(*handle));
+	}
 }
 
 //===--------------------------------------------------------------------===//

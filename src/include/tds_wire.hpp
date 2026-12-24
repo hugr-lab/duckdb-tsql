@@ -15,6 +15,20 @@ public:
 	using std::runtime_error::runtime_error;
 };
 
+//! An error the client gets, with SQL Server's number: clients branch on it. The connection goes on
+class TdsError : public std::runtime_error {
+public:
+	TdsError(uint32_t number_p, const string &text) : std::runtime_error(text), number(number_p) {
+	}
+
+	//! The severity: 15 for an error of the text
+	uint8_t Severity() const {
+		return number >= 100 && number < 200 ? 15 : 16;
+	}
+
+	const uint32_t number;
+};
+
 enum class TdsPacketType : uint8_t {
 	SQL_BATCH = 1,
 	RPC = 3,
@@ -34,6 +48,11 @@ constexpr uint8_t TDS_STATUS_RESET_KEEP_TRANSACTION = 0x10;
 
 constexpr uint16_t TDS_DONE_MORE = 0x01;
 constexpr uint16_t TDS_DONE_ERROR = 0x02;
+//! What a DONE ends: a statement of a batch, a statement inside a call, a call
+enum class TdsDone : uint8_t { BATCH = 0xFD, PROCEDURE = 0xFE, IN_PROCEDURE = 0xFF };
+
+//! Another call of the same request follows
+constexpr uint16_t TDS_DONE_CALLS = 0x80;
 constexpr uint16_t TDS_DONE_COUNT = 0x10;
 constexpr uint16_t TDS_DONE_ATTENTION = 0x20;
 
@@ -51,6 +70,12 @@ public:
 	uint32_t ReadUInt32();
 	void Skip(idx_t count);
 	void Seek(idx_t position);
+	//! `count` bytes in place
+	const_data_ptr_t ReadBytes(idx_t count);
+	//! The bytes not read yet
+	const_data_ptr_t Rest() const {
+		return data + position;
+	}
 	//! UTF-16LE to UTF-8
 	string ReadText(idx_t units);
 	idx_t Remaining() const {
@@ -88,7 +113,10 @@ public:
 	void WriteLoginAck(uint32_t tds_version);
 	//! Tells the client that varchar is UTF-8 here
 	void WriteUtf8Ack();
-	void WriteDone(uint16_t status, uint16_t command = 0, uint64_t rows = 0);
+	void WriteDone(uint16_t status, uint16_t command = 0, uint64_t rows = 0, TdsDone token = TdsDone::BATCH);
+	void WriteReturnStatus(int32_t status);
+	//! The handle of a prepared statement, as the call's first output parameter. NULL without one
+	void WriteHandle(optional<int32_t> handle);
 
 private:
 	void WriteToken(uint8_t token, const TdsWriter &body);

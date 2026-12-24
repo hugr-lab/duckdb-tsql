@@ -1,6 +1,7 @@
 #pragma once
 
 #include "tds_wire.hpp"
+#include "tsql_variables.hpp"
 
 #include "duckdb.hpp"
 #include "duckdb/catalog/catalog_search_path.hpp"
@@ -69,6 +70,20 @@ public:
 	}
 };
 
+//! What a handle of the client stands for
+struct TdsPrepared {
+	string text;
+	vector<TsqlVariable> variables;
+};
+
+//! A handle's statement as one DuckDB connection prepared it
+struct TdsPlan {
+	weak_ptr<const TdsPrepared> prepared;
+	//! None when DuckDB cannot prepare the text, such as several statements: it is parsed each time
+	unique_ptr<PreparedStatement> statement;
+	bool begins_implicitly = false;
+};
+
 //! A DuckDB connection counted among the door's references to the database
 struct TdsDuckConnection {
 	TdsDuckConnection(shared_ptr<TdsReferences> references, DatabaseInstance &instance, const string &login,
@@ -88,6 +103,12 @@ struct TdsDuckConnection {
 	shared_ptr<TdsReferences> references;
 	unique_ptr<Connection> connection;
 	shared_ptr<TdsConnectionState> state;
+	unordered_map<int32_t, TdsPlan> plans;
+	//! Plans of dropped handles are looked for once there are that many
+	idx_t max_plans = 64;
+
+	//! A new plan for the handle
+	TdsPlan &AddPlan(int32_t handle, const shared_ptr<const TdsPrepared> &prepared);
 };
 
 //! What SET and USE changed: moves between the DuckDB connections of one client
@@ -135,6 +156,13 @@ private:
 	void RenewTemporary();
 	void DropOwn();
 
+	//! A handle for the client. All its MARS sessions share them
+	int32_t Keep(shared_ptr<const TdsPrepared> prepared);
+	//! Null when there is no such handle
+	shared_ptr<const TdsPrepared> Find(int32_t handle);
+	bool Drop(int32_t handle);
+	void DropPrepared();
+
 	void Add(TdsWorker &worker);
 	void Remove(TdsWorker &worker);
 	//! A request begins; an exclusive one only after all others ended. False when `stop` says so meanwhile
@@ -165,6 +193,9 @@ private:
 	std::condition_variable changed;
 	//! One for each MARS session
 	vector<reference<TdsWorker>> workers;
+	unordered_map<int32_t, shared_ptr<const TdsPrepared>> prepared;
+	//! Never used again, so a handle dropped by one MARS session is not another one's
+	int32_t last_handle = 0;
 	idx_t running = 0;
 	bool exclusive = false;
 	//! Whose query runs on the shared connection
