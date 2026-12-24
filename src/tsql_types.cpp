@@ -278,6 +278,21 @@ LogicalType TsqlNvarchar(int32_t length) {
 	return mssql::codec::MakeTargetStringType(result);
 }
 
+LogicalType TsqlSqlVariant() {
+	return LogicalType::VARIANT().WithAlias(SQL_VARIANT_NAME);
+}
+
+void RegisterTsqlSqlVariant(ExtensionLoader &loader) {
+	auto type = TsqlSqlVariant();
+	loader.RegisterType(SQL_VARIANT_NAME, type);
+	loader.RegisterCastFunction(type, LogicalType::VARIANT(), BoundCastInfo(DefaultCasts::ReinterpretCast), 0);
+	loader.RegisterCastFunction(LogicalType::VARIANT(), type, BoundCastInfo(DefaultCasts::ReinterpretCast), 0);
+}
+
+bool IsTsqlSqlVariant(const LogicalType &type) {
+	return type.id() == LogicalTypeId::VARIANT && type.HasAlias() && type.GetAlias() == SQL_VARIANT_NAME;
+}
+
 void RegisterTsqlVarchar(ExtensionLoader &loader) {
 	auto &db = loader.GetDatabaseInstance();
 	auto type = VarcharBase();

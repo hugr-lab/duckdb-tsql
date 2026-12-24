@@ -1,0 +1,110 @@
+# name: test/sql/tsql_types.test
+# description: T-SQL types that are not DuckDB's of the same name, and where NULL sorts
+# group: [sql]
+
+require tsql
+
+statement ok
+SET allow_parser_override_extension = 'fallback'
+
+statement ok
+TSQL CREATE TABLE types(a float, b float(24), c float(25), d real, e tinyint, f sql_variant)
+
+query II
+SELECT column_name, column_type FROM (DESCRIBE types)
+----
+a	DOUBLE
+b	FLOAT
+c	DOUBLE
+d	FLOAT
+e	UTINYINT
+f	sql_variant
+
+query II
+TSQL SELECT CAST(0.1 AS float) + CAST(0.2 AS float), CONVERT(tinyint, 255)
+----
+0.30000000000000004	255
+
+statement error
+TSQL SELECT CAST(-1 AS tinyint)
+----
+Conversion Error
+
+statement error
+SELECT tsql_transpile('SELECT CAST(1 AS float(54))')
+----
+float(54): the number has to be from 1 to 53
+
+query I
+TSQL SELECT CAST('03:04:05.123456' AS time(6))
+----
+03:04:05.123456
+
+statement error
+SELECT tsql_transpile('SELECT CAST(1 AS time(8))')
+----
+time(8): the number has to be from 0 to 7
+
+# a value keeps its own type
+statement ok
+TSQL INSERT INTO types(f) SELECT CAST(5 AS int) UNION ALL SELECT N'text' UNION ALL SELECT NULL
+
+statement ok
+TSQL CREATE TABLE variants(id int, v sql_variant)
+
+statement ok
+TSQL INSERT INTO variants VALUES (1, 5) INSERT INTO variants VALUES (2, N'text') INSERT INTO variants VALUES (3, CAST(1.50 AS decimal(5,2))) INSERT INTO variants VALUES (4, NULL)
+
+query II
+SELECT variant_typeof(v), v FROM variants ORDER BY id
+----
+INT32	5
+VARCHAR	text
+DECIMAL(5, 2)	1.50
+VARIANT_NULL	NULL
+
+statement ok
+CREATE TABLE ordered(i INTEGER)
+
+statement ok
+INSERT INTO ordered VALUES (2), (NULL), (1)
+
+query I
+TSQL SELECT i FROM ordered ORDER BY i
+----
+NULL
+1
+2
+
+query I
+TSQL SELECT i FROM ordered ORDER BY i DESC
+----
+2
+1
+NULL
+
+query I
+TSQL SELECT TOP 1 i FROM ordered ORDER BY i
+----
+NULL
+
+query II
+TSQL SELECT i, ROW_NUMBER() OVER (ORDER BY i) AS n FROM ordered ORDER BY n
+----
+NULL	1
+1	2
+2	3
+
+query I
+TSQL SELECT (SELECT TOP 1 i FROM ordered ORDER BY i) AS i UNION ALL SELECT i FROM ordered WHERE i = 1 ORDER BY i
+----
+NULL
+1
+
+# DuckDB's own dialect stays as it is
+query I
+SELECT i FROM ordered ORDER BY i
+----
+1
+2
+NULL

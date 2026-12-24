@@ -132,7 +132,7 @@ thread that exists while they run. The work itself is on DuckDB's threads. At mo
 - `SET FMTONLY ON` sends the columns of what follows and runs nothing: JDBC describes a statement this way. An error ends it.
 - A linked server sends `sp_reset_connection` in one message with the call before it, so a reset runs at its place there.
 - Differences: `sp_describe_first_result_set` names no source tables and calls every column nullable; `char(n)` and `binary(n)`
-  parameters are not padded; an `sql_variant` comes back as text; a transaction a call leaves open is not error 266.
+  parameters are not padded; a transaction a call leaves open is not error 266.
 - OUTPUT parameters, table-valued parameters, CLR types and Always Encrypted are refused with an error. A wrong call never costs
   the connection: the packets already say where the message ends.
 
@@ -142,6 +142,8 @@ One method, *chunk to TDS rows*; the codec of a column follows from its DuckDB t
 
 - Text is always UTF-8. `MSSQL_VARCHAR(n)` (spec 003) is `varchar(n)`, a VARCHAR without a length is `varchar(max)`. A client
   without UTF8_SUPPORT (go-mssqldb) gets `nvarchar` of the same length, as from SQL Server itself.
+- `sql_variant` is sent as such, each value with its own type; a value it cannot hold (a list, a text over 8000 bytes) fails
+  the query. A plain VARIANT may hold anything, so it is sent as text.
 - Types SQL Server has no counterpart for (INTERVAL, ENUM, lists, structs, maps) are sent as text.
 - A value the target type cannot hold (a date beyond year 9999, a HUGEINT over 38 digits) fails the query, not the connection.
 

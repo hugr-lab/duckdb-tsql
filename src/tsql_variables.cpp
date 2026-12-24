@@ -1,4 +1,5 @@
 #include "tsql_variables.hpp"
+#include "tsql_types.hpp"
 
 #include "tds_wire.hpp"
 
@@ -160,7 +161,7 @@ void CheckLength(const string &name, const vector<string> &modifiers) {
 LogicalType DeclaredType(const string &written, const vector<string> &modifiers) {
 	auto name = StringUtil::Lower(written);
 	if (name == "sql_variant") {
-		return LogicalType::VARIANT();
+		return TsqlSqlVariant();
 	}
 	if (name == "decimal" || name == "dec" || name == "numeric") {
 		return DecimalType(name, modifiers);

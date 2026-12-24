@@ -8,19 +8,19 @@ require tsql
 query I
 SELECT tsql_transpile($tsql$SELECT TOP 3 id, amount FROM dbo.t1 ORDER BY amount DESC$tsql$)
 ----
-SELECT id, amount FROM dbo.t1 ORDER BY amount DESC LIMIT 3
+SELECT id, amount FROM dbo.t1 ORDER BY amount DESC NULLS LAST LIMIT 3
 
 # TOP (n) PERCENT
 query I
 SELECT tsql_transpile($tsql$SELECT TOP (10) PERCENT * FROM dbo.t1 ORDER BY id$tsql$)
 ----
-SELECT * FROM dbo.t1 ORDER BY id LIMIT (10) %
+SELECT * FROM dbo.t1 ORDER BY id ASC NULLS FIRST LIMIT (10) %
 
 # TOP in a subquery
 query I
 SELECT tsql_transpile($tsql$SELECT * FROM (SELECT TOP 1 id FROM dbo.t1 ORDER BY id DESC) x$tsql$)
 ----
-SELECT * FROM (SELECT id FROM dbo.t1 ORDER BY id DESC LIMIT 1) AS x
+SELECT * FROM (SELECT id FROM dbo.t1 ORDER BY id DESC NULLS LAST LIMIT 1) AS x
 
 # linked-server SQL with a parameter
 query I
