@@ -42,7 +42,10 @@ CALL tsql_stop('tds://127.0.0.1:1433');
 
 - `tsql_serve` fails when the certificate, the key or a named hook is missing. It listens where the URI says; there is no default
   address.
-- `tsql_stop` cancels running requests, rolls back and joins the threads. Closing the database does the same.
+- `tsql_stop` cancels running requests, rolls back and joins the threads. Closing the database does the same. A client's DuckDB
+  connection keeps the database open, so the door looks several times a second whether only its own connections do.
+- Neither function can be called through a door, and `tsql_serve` obeys `enable_external_access`. The certificate and the key are
+  read through DuckDB's file system.
 - Settings, all GLOBAL: `tsql_max_connections` (default 1000), `tsql_login_timeout` (15 s), and the three hooks of
   docs/design.md 4.2. **A door reads the hooks once, when it starts**: a later `SET` cannot take acl off a running door.
 
@@ -66,7 +69,8 @@ Mux does not know DuckDB and Request does not know SMP, so a front (docs/design.
   required. TDS 7.x uses TLS 1.2; TDS 8 uses 1.2 or 1.3 with ALPN `tds/8.0`.
 - MARS is accepted when the client asks: MSOLEDBSQL refuses a server that does not.
 - The only feature acknowledged is UTF8_SUPPORT. The packet size is the client's, between 512 and 16383 (32767 in TDS 8).
-- `tsql_login` stores a scrypt verifier (docs/design.md 4.4). An unknown login costs the same work as a known one.
+- `tsql_login` stores a scrypt verifier (docs/design.md 4.4): `$scrypt$ln=14,r=8,p=5$<salt>$<hash>`. Only these parameters are
+  accepted: others would make a known login take another time than an unknown one. An unknown login costs the same work as a known one.
 - At most 100 connections may be before their login; failed logins are throttled per login and per address.
 - Every refusal is error 18456 with no reason; an unknown database is 4060. The reason goes to DuckDB's log.
 
@@ -175,8 +179,9 @@ client texts through the dialect (the prototype sent DuckDB SQL).
 Each is a pull request that leaves the tree working:
 
 1. the submodule, the stubs, the vcpkg dependencies, chunk to rows with a C++ test: proves the build on all platforms first - **done**;
-2. listener, TLS, login, `tsql_login`, a batch without MARS;
-3. MARS, cancel, reset, transactions;
+2. listener, TLS, login, `tsql_login`, a batch without MARS; a cancel and a connection reset too, since both came with the
+   reading thread - **done**;
+3. MARS, transactions;
 4. calls with parameters, prepared handles, the describe procedures; the dialect takes declared types;
 5. the hooks, throttling, `tsql_connections`, the sanitizer job.
 

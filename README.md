@@ -1,6 +1,6 @@
 # duckdb-tsql
 
-T-SQL for DuckDB: a dialect for DuckDB's PEG parser that parses T-SQL into DuckDB's own AST, and (planned) a TDS
+T-SQL for DuckDB: a dialect for DuckDB's PEG parser that parses T-SQL into DuckDB's own AST, and a TDS
 server so that SQL Server, Power BI, SSMS and Azure SQL Elastic Query talk to DuckDB as to a SQL Server.
 
 ```sql
@@ -13,8 +13,20 @@ FROM dbo.customers ORDER BY total DESC;
 SELECT tsql_transpile('SELECT TOP 5 * FROM [dbo].[orders] WHERE created >= DATEADD(month, -1, GETDATE())');
 ```
 
+The door:
+
+```sql
+CREATE SECRET reader (TYPE tsql_login, USER 'reader', PASSWORD '...');   -- keeps a scrypt verifier, not the password
+CALL tsql_serve('tds://127.0.0.1:1433', cert := 'cert.pem', key := 'key.pem');   -- always encrypted
+CALL tsql_stop('tds://127.0.0.1:1433');
+```
+
+**Every login has all the rights of the DuckDB instance**, its files and its other secrets included. Until the
+authorization hooks exist, serve only people you would give the process itself.
+
 **Status**: a prototype (2026-12). The dialect parses most of T-SQL's query and DML surface (CTEs, subqueries, TOP,
-OFFSET/FETCH, MERGE, EXEC); the door is being built ([spec 002](specs/002-tds-door/spec.md)): so far the encoding of results. Built against DuckDB v2.0.1.
+OFFSET/FETCH, MERGE, EXEC). The door is being built ([spec 002](specs/002-tds-door/spec.md)): clients sign in and send
+batches; calls with parameters, transactions of the client's library and MARS are not there yet. Built against DuckDB v2.0.1.
 
 ## Layout
 

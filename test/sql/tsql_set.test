@@ -1,0 +1,78 @@
+# name: test/sql/tsql_set.test
+# description: SET options: recorded when they change nothing, refused when they would
+# group: [sql]
+
+require tsql
+
+statement ok
+SET allow_parser_override_extension = 'fallback'
+
+foreach option NOCOUNT QUOTED_IDENTIFIER ANSI_NULLS ARITHABORT XACT_ABORT CONCAT_NULL_YIELDS_NULL ANSI_WARNINGS
+
+query T
+SELECT tsql_transpile('SET {option} ON') = 'SET VARIABLE "tsql_set_' || lower('{option}') || '" TO ''ON'';'
+----
+true
+
+endloop
+
+query I
+SELECT replace(tsql_transpile('SET ANSI_NULLS, QUOTED_IDENTIFIER ON'), chr(10), ' ')
+----
+SET VARIABLE "tsql_set_ansi_nulls" TO 'ON'; SET VARIABLE "tsql_set_quoted_identifier" TO 'ON';
+
+query I
+SELECT tsql_transpile('SET LOCK_TIMEOUT -1')
+----
+SET VARIABLE "tsql_set_lock_timeout" TO '-1';
+
+query I
+TSQL SET TRANSACTION ISOLATION LEVEL READ COMMITTED SET TEXTSIZE 2147483647 SET LANGUAGE us_english SET DATEFIRST 7 SELECT 1
+----
+1
+
+query I
+SELECT getvariable('tsql_set_transaction_isolation_level')
+----
+READ COMMITTED
+
+statement error
+SELECT tsql_transpile('SET ANSI_NULLS OFF')
+----
+SET ANSI_NULLS OFF is not supported
+
+statement error
+SELECT tsql_transpile('SET TRANSACTION ISOLATION LEVEL SERIALIZABLE')
+----
+SET TRANSACTION ISOLATION LEVEL SERIALIZABLE is not supported
+
+statement error
+SELECT tsql_transpile('SET ROWCOUNT 10')
+----
+SET ROWCOUNT 10 is not supported
+
+statement error
+SELECT tsql_transpile('SET DATEFORMAT dmy')
+----
+SET DATEFORMAT DMY is not supported
+
+statement error
+SELECT tsql_transpile('SET NOSUCHOPTION ON')
+----
+SET NOSUCHOPTION ON is not supported
+
+query III
+TSQL SELECT @@TRANCOUNT, SYSTEM_USER, SUSER_SNAME()
+----
+0	duckdb	duckdb
+
+statement ok
+BEGIN
+
+query I
+TSQL SELECT @@TRANCOUNT
+----
+1
+
+statement ok
+ROLLBACK

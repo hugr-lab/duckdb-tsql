@@ -95,3 +95,49 @@ TSQL SELECT DATEDIFF(day, CAST('2026-01-01' AS date), CAST('2026-03-01' AS date)
             DAY(EOMONTH(CAST('2026-02-10' AS date)))
 ----
 59	1	11	28
+
+# a word that starts a statement is not an alias, in brackets it is a name
+statement ok
+TSQL CREATE TABLE dbo.words (a int, [delete] int); INSERT INTO dbo.words VALUES (1, 2)
+
+query I
+TSQL SELECT a FROM dbo.words DELETE FROM dbo.words
+----
+1
+
+query I
+SELECT count(*) FROM dbo.words
+----
+0
+
+query I
+TSQL SELECT 1 AS [update] UPDATE dbo.words SET a = 2
+----
+1
+
+query I
+TSQL SELECT [set].[delete] FROM dbo.words [set]
+----
+
+# #t is a temporary table of the session, never an ordinary one
+statement ok
+TSQL CREATE TABLE #t (a int); INSERT INTO #t VALUES (3)
+
+query IT
+SELECT a, (SELECT temporary::VARCHAR FROM duckdb_tables() WHERE table_name = '#t') FROM "#t"
+----
+3	true
+
+statement error
+SELECT tsql_transpile('CREATE TABLE ##t (a int)')
+----
+global temporary tables
+
+# the body of a view is T-SQL too
+statement ok
+TSQL CREATE VIEW dbo.top_one AS SELECT TOP 1 [name] FROM dbo.customers ORDER BY id
+
+query I
+SELECT count(*) FROM dbo.top_one
+----
+1

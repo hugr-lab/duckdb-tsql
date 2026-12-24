@@ -1,0 +1,128 @@
+# name: test/sql/tsql_door.test
+# description: tsql_login secrets, the settings of a door, what tsql_serve refuses (clients: test/cpp/test_door.cpp)
+# group: [sql]
+
+require tsql
+
+statement ok
+SET allow_persistent_secrets = false
+
+statement ok
+CREATE SECRET reader (TYPE tsql_login, USER 'reader', PASSWORD 'pass-word')
+
+# the password is not kept, and what is kept is not shown
+query IT
+SELECT scope, secret_string LIKE '%user=reader;verifier=redacted' FROM duckdb_secrets() WHERE name = 'reader'
+----
+['login:reader']	true
+
+query I
+SELECT count(*) FROM duckdb_secrets() WHERE secret_string LIKE '%pass-word%'
+----
+0
+
+statement ok
+CREATE SECRET verified (TYPE tsql_login, USER 'v', VERIFIER '$scrypt$ln=14,r=8,p=5$AAECAwQFBgcICQoLDA0ODw==$AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=', CLAIMS MAP {'roles': ['automation']})
+
+statement error
+CREATE SECRET x (TYPE tsql_login, PASSWORD 'p')
+----
+USER is missing
+
+statement error
+CREATE SECRET x (TYPE tsql_login, USER 'x')
+----
+give either PASSWORD or VERIFIER
+
+statement error
+CREATE SECRET x (TYPE tsql_login, USER 'x', PASSWORD 'p', VERIFIER 'v')
+----
+give either PASSWORD or VERIFIER
+
+statement error
+CREATE SECRET x (TYPE tsql_login, USER 'x', VERIFIER '$scrypt$ln=1,r=8,p=5$AAECAwQFBgcICQoLDA0ODw==$AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=')
+----
+VERIFIER must be
+
+statement error
+CREATE SECRET x (TYPE tsql_login, USER 'x', VERIFIER '$scrypt$ln=14,r=8,p=5$AAEC$AAEC')
+----
+VERIFIER must be
+
+statement error
+CREATE SECRET x (TYPE tsql_login, USER repeat('x', 129), PASSWORD 'p')
+----
+longer than 128 characters
+
+statement error
+CREATE SECRET x (TYPE tsql_login, USER 'x', PASSWORD repeat('x', 129))
+----
+longer than 128 characters
+
+# settings
+query II
+SELECT current_setting('tsql_max_connections'), current_setting('tsql_login_timeout')
+----
+1000	15
+
+statement ok
+SET GLOBAL tsql_max_connections = 10
+
+statement ok
+RESET GLOBAL tsql_max_connections
+
+statement error
+SET SESSION tsql_max_connections = 10
+----
+global
+
+statement error
+SET GLOBAL tsql_login_timeout = 0
+----
+between 1 and 1000000
+
+# serving
+statement error
+CALL tsql_serve('tds://127.0.0.1:0')
+----
+cert is missing
+
+statement error
+CALL tsql_serve('tds://127.0.0.1:0', cert := 'cert.pem')
+----
+key is missing
+
+foreach address 127.0.0.1:1433 http://127.0.0.1:1433 tds://127.0.0.1 tds://:1433 tds://127.0.0.1:x tds://127.0.0.1:65536 tds://::1:1433
+
+statement error
+CALL tsql_serve('{address}', cert := 'cert.pem', key := 'key.pem')
+----
+the address must be tds://<host>:<port>
+
+endloop
+
+statement error
+CALL tsql_serve('tds://127.0.0.1:0', cert := '__TEST_DIR__/nosuch.pem', key := '__TEST_DIR__/nosuch.pem')
+----
+nosuch.pem
+
+statement ok
+COPY (SELECT 'not a certificate') TO '__TEST_DIR__/tsql_door.pem' (FORMAT csv, HEADER false)
+
+statement error
+CALL tsql_serve('tds://127.0.0.1:0', cert := '__TEST_DIR__/tsql_door.pem', key := '__TEST_DIR__/tsql_door.pem')
+----
+cert is not a certificate in PEM format
+
+statement error
+CALL tsql_stop('tds://127.0.0.1:1433')
+----
+no door listens on tds://127.0.0.1:1433
+
+statement ok
+SET enable_external_access = false
+
+statement error
+CALL tsql_serve('tds://127.0.0.1:0', cert := '__TEST_DIR__/tsql_door.pem', key := '__TEST_DIR__/tsql_door.pem')
+----
+disabled by enable_external_access

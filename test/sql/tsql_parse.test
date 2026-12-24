@@ -50,7 +50,7 @@ SELECT "order", "it's", "a--b", "x]y" FROM "my table"
 query I
 SELECT tsql_transpile($tsql$SELECT @@SPID, @x, 0x1F2A FROM #tmp$tsql$)
 ----
-SELECT tsql_global('spid'), $x, from_hex('1F2A') FROM "#tmp"
+SELECT CAST(tsql_global('spid') AS SMALLINT), $x, from_hex('1F2A') FROM "#tmp"
 
 # types
 query I

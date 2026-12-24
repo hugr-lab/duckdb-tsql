@@ -104,10 +104,21 @@ build_extension_library(
   src/tsql_types.cpp
   src/tsql_row_stream.cpp
   src/mssql_codec_stubs.cpp
+  src/tds_channel.cpp
+  src/tds_connection.cpp
+  src/tds_door.cpp
+  src/tds_login.cpp
+  src/tds_session.cpp
+  src/tds_socket.cpp
+  src/tds_wire.cpp
   ${MSSQL_CODEC_SOURCES})
 target_include_directories(tsql_extension PRIVATE ${MSSQL_ROOT}/src/include)
 target_link_libraries(tsql_extension OpenSSL::SSL OpenSSL::Crypto
                       simdutf::simdutf)
+if(WIN32)
+  # sockets, and what OpenSSL needs
+  target_link_libraries(tsql_extension ws2_32 crypt32)
+endif()
 
 install(
   TARGETS tsql_extension
@@ -120,9 +131,13 @@ if(BUILD_UNITTESTS
    AND NOT EXTENSION_TESTS_ONLY
    AND NOT EMSCRIPTEN)
   add_executable(tsql_cpp_test test/cpp/test_row_stream.cpp)
-  target_include_directories(
-    tsql_cpp_test PRIVATE ${MSSQL_ROOT}/src/include
-                          ${DuckDB_SOURCE_DIR}/extension/core_functions/include)
-  target_link_libraries(tsql_cpp_test tsql_extension core_functions_extension
-                        duckdb_static)
+  add_executable(tsql_door_test test/cpp/test_door.cpp)
+  foreach(TSQL_TEST tsql_cpp_test tsql_door_test)
+    target_include_directories(
+      ${TSQL_TEST}
+      PRIVATE ${MSSQL_ROOT}/src/include
+              ${DuckDB_SOURCE_DIR}/extension/core_functions/include)
+    target_link_libraries(${TSQL_TEST} tsql_extension core_functions_extension
+                          duckdb_static)
+  endforeach()
 endif()

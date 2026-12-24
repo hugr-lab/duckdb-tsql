@@ -33,9 +33,11 @@ tidy-check: EXT_DEBUG_FLAGS += $(VCPKG_MANIFEST_FLAGS)
 TEST_CPP_BUILD ?= release
 .PHONY: test-cpp
 test-cpp:
-	@bin=$$(ls build/$(TEST_CPP_BUILD)/extension/tsql/tsql_cpp_test* 2>/dev/null | grep -E 'test(\.exe)?$$' | head -1); \
-	test -n "$$bin" || { echo "test-cpp: no tsql_cpp_test in build/$(TEST_CPP_BUILD): run make first" >&2; exit 1; }; \
-	echo "$$bin"; "$$bin"
+	@for name in tsql_cpp_test tsql_door_test; do \
+		bin=$$(ls build/$(TEST_CPP_BUILD)/extension/tsql/$$name* 2>/dev/null | grep -E 'test(\.exe)?$$' | head -1); \
+		test -n "$$bin" || { echo "test-cpp: no $$name in build/$(TEST_CPP_BUILD): run make first" >&2; exit 1; }; \
+		echo "$$bin"; "$$bin" || exit 1; \
+	done
 
 # The distribution runs `make test_release` on every platform. Its second Linux pass, on the host, cannot run what the
 # container built (LINUX_CI_IN_DOCKER=0).
