@@ -25,8 +25,8 @@ CALL tsql_stop('tds://127.0.0.1:1433');
 authorization hooks exist, serve only people you would give the process itself.
 
 **Status**: a prototype (2026-12). The dialect parses most of T-SQL's query and DML surface (CTEs, subqueries, TOP,
-OFFSET/FETCH, MERGE, EXEC). The door is being built ([spec 002](specs/002-tds-door/spec.md)): clients sign in and send
-batches; calls with parameters, transactions of the client's library and MARS are not there yet. Built against DuckDB v2.0.1.
+OFFSET/FETCH, MERGE, EXEC). The door is being built ([spec 002](specs/002-tds-door/spec.md)): clients sign in,
+send batches, run transactions and use MARS; calls with parameters are not there yet, so `OPENQUERY` fails and `EXEC ... AT` works. Built against DuckDB v2.0.1.
 
 ## Layout
 

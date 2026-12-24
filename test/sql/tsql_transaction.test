@@ -1,0 +1,73 @@
+# name: test/sql/tsql_transaction.test
+# description: BEGIN, COMMIT and ROLLBACK TRANSACTION
+# group: [sql]
+
+require tsql
+
+statement ok
+SET allow_parser_override_extension = 'fallback'
+
+statement ok
+CREATE TABLE t (a INTEGER)
+
+foreach begin BEGIN_TRAN BEGIN_TRANSACTION BEGIN_TRAN_x
+
+foreach end COMMIT_TRAN COMMIT_TRANSACTION_x COMMIT_WORK COMMIT
+
+query I
+SELECT replace(tsql_transpile(replace('{begin} SELECT 1 {end} SELECT 2', '_', ' ')), chr(10), ' ')
+----
+BEGIN; SELECT 1; COMMIT; SELECT 2
+
+endloop
+
+endloop
+
+statement ok
+TSQL BEGIN TRAN
+
+statement ok
+TSQL INSERT t VALUES (1)
+
+statement ok
+TSQL ROLLBACK TRAN
+
+query I
+SELECT count(*) FROM t
+----
+0
+
+statement ok
+TSQL BEGIN TRANSACTION INSERT t VALUES (1) COMMIT TRANSACTION
+
+query I
+SELECT count(*) FROM t
+----
+1
+
+# DuckDB's statement has no condition
+statement error
+SELECT tsql_transpile('IF @@TRANCOUNT > 0 ROLLBACK TRAN')
+----
+only through a door
+
+# a block, not a transaction
+statement error
+SELECT tsql_transpile('BEGIN')
+----
+syntax error
+
+statement error
+SELECT tsql_transpile('SAVE TRAN s')
+----
+Savepoints are not supported
+
+statement error
+SELECT tsql_transpile('IF @@ROWCOUNT > 0 COMMIT')
+----
+IF is supported only as
+
+statement error
+SELECT tsql_transpile('IF @@TRANCOUNT > 0 SELECT 1')
+----
+syntax error

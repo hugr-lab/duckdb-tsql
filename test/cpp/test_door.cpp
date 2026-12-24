@@ -14,6 +14,9 @@
 #endif
 
 #include "core_functions_extension.hpp"
+#include "duckdb/main/client_context.hpp"
+#include "duckdb/main/client_context_state.hpp"
+#include "duckdb/main/connection_manager.hpp"
 #include "tds_login.hpp"
 #include "tds_socket.hpp"
 #include "tds_wire.hpp"
@@ -28,8 +31,10 @@
 #include <openssl/ssl.h>
 #include <openssl/x509.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <deque>
 #include <functional>
 #include <iostream>
 #include <random>
@@ -91,6 +96,7 @@ struct LoginOptions {
 	bool alpn = true;
 	bool integrated = false;
 	uint32_t packet_size = 4096;
+	bool mars = false;
 };
 
 //! What the answer consists of
@@ -107,6 +113,9 @@ struct Answer {
 	vector<string> values;
 	bool login_ack = false;
 	bool utf8 = false;
+	//! The transaction that began, and the one that ended
+	uint64_t begun = 0;
+	uint64_t ended = 0;
 	idx_t largest_packet = 0;
 };
 
@@ -135,6 +144,19 @@ static Answer ParseAnswer(const TdsBytes &body) {
 		case 0xE3: {
 			auto length = reader.ReadUInt16();
 			auto type = reader.ReadByte();
+			if (type >= 8 && type <= 10) {
+				auto read = [&] {
+					if (reader.ReadByte() == 0) {
+						return uint64_t(0);
+					}
+					uint64_t low = reader.ReadUInt32();
+					return low | uint64_t(reader.ReadUInt32()) << 32;
+				};
+				answer.begun = read();
+				answer.ended = read();
+				answer.environment.push_back(to_string(type));
+				break;
+			}
 			if (type == 7 || type == 18) {
 				reader.Skip(length - 1);
 				answer.environment.push_back(to_string(type));
@@ -216,6 +238,8 @@ public:
 	}
 
 	unique_ptr<TdsSocket> socket;
+	//! The open transaction, which every request names
+	uint64_t descriptor = 0;
 
 public:
 	void SendPacket(uint8_t type, const TdsBytes &body, uint8_t status = TDS_STATUS_LAST) {
@@ -261,7 +285,14 @@ public:
 		idx_t largest = 0;
 		auto answer = ParseAnswer(ReadMessage(&largest));
 		answer.largest_packet = largest;
+		Follow(answer);
 		return answer;
+	}
+
+	void Follow(const Answer &answer) {
+		if (answer.begun != 0 || answer.ended != 0) {
+			descriptor = answer.begun;
+		}
 	}
 
 	void StartTls(bool inside_prelogin, bool alpn) {
@@ -365,8 +396,8 @@ public:
 		return message.bytes;
 	}
 
-	static TdsBytes PreloginMessage(uint8_t encryption) {
-		auto message = TdsPrelogin::Answer(static_cast<TdsEncryption>(encryption), false);
+	static TdsBytes PreloginMessage(uint8_t encryption, bool mars) {
+		auto message = TdsPrelogin::Answer(static_cast<TdsEncryption>(encryption), mars);
 		return message;
 	}
 
@@ -375,10 +406,11 @@ public:
 		if (options.strict) {
 			StartTls(false, options.alpn);
 		}
-		SendPacket(18, PreloginMessage(options.encryption));
+		SendPacket(18, PreloginMessage(options.encryption, options.mars));
 		auto answer = TdsPrelogin::Parse(ReadMessage());
 		Check(answer.encryption == TdsEncryption::ON || answer.encryption == TdsEncryption::REQUIRED,
 		      "the door always encrypts");
+		Check(answer.mars == options.mars, "MARS is there when the client asks for it");
 		if (!options.strict) {
 			StartTls(true, false);
 		}
@@ -390,20 +422,25 @@ public:
 		return ReadAnswer();
 	}
 
-	static TdsBytes BatchMessage(const string &sql) {
+	static TdsWriter Headers(uint64_t descriptor) {
 		TdsWriter body;
 		body.WriteUInt32(22);
 		body.WriteUInt32(18);
 		body.WriteUInt16(2);
-		body.WriteUInt64(0);
+		body.WriteUInt64(descriptor);
 		body.WriteUInt32(1);
+		return body;
+	}
+
+	static TdsBytes BatchMessage(const string &sql, uint64_t descriptor = 0) {
+		auto body = Headers(descriptor);
 		auto text = tds::encoding::Utf16LEEncode(sql);
 		body.WriteBytes(text.data(), text.size());
 		return body.bytes;
 	}
 
 	void SendBatch(const string &sql, uint8_t status = TDS_STATUS_LAST) {
-		auto body = BatchMessage(sql);
+		auto body = BatchMessage(sql, descriptor);
 		const idx_t payload = 32000;
 		idx_t position = 0;
 		for (; body.size() - position > payload; position += payload) {
@@ -418,21 +455,35 @@ public:
 		return ReadAnswer();
 	}
 
-private:
-	void Flush() {
-		TdsBytes bytes(BIO_ctrl_pending(outgoing));
-		if (!bytes.empty()) {
-			BIO_read(outgoing, bytes.data(), static_cast<int>(bytes.size()));
-			socket->Send(bytes.data(), bytes.size());
+	//! A request of the client's library. `next`: a new transaction right after
+	static TdsBytes TransactionMessage(uint16_t kind, uint64_t descriptor, const string &name = "", bool next = false,
+	                                   uint8_t isolation = 2) {
+		auto body = Headers(descriptor);
+		auto add_name = [&](const string &text) {
+			auto encoded = tds::encoding::Utf16LEEncode(text);
+			body.WriteByte(static_cast<uint8_t>(encoded.size()));
+			body.WriteBytes(encoded.data(), encoded.size());
+		};
+		body.WriteUInt16(kind);
+		if (kind == 5) {
+			body.WriteByte(isolation);
 		}
-	}
-	void ReadRaw(data_ptr_t buffer, idx_t size) {
-		while (size > 0) {
-			auto count = socket->Receive(buffer, size);
-			buffer += count;
-			size -= count;
+		add_name(name);
+		if (kind == 7 || kind == 8) {
+			body.WriteByte(next);
+			if (next) {
+				body.WriteByte(isolation);
+				add_name("");
+			}
 		}
+		return body.bytes;
 	}
+
+	Answer Transaction(uint16_t kind, const string &name = "", bool next = false, uint8_t isolation = 2) {
+		SendPacket(14, TransactionMessage(kind, descriptor, name, next, isolation));
+		return ReadAnswer();
+	}
+
 	void Read(data_ptr_t buffer, idx_t size) {
 		if (!tls) {
 			ReadRaw(buffer, size);
@@ -455,10 +506,150 @@ private:
 	}
 
 private:
+	void Flush() {
+		TdsBytes bytes(BIO_ctrl_pending(outgoing));
+		if (!bytes.empty()) {
+			BIO_read(outgoing, bytes.data(), static_cast<int>(bytes.size()));
+			socket->Send(bytes.data(), bytes.size());
+		}
+	}
+	void ReadRaw(data_ptr_t buffer, idx_t size) {
+		while (size > 0) {
+			auto count = socket->Receive(buffer, size);
+			buffer += count;
+			size -= count;
+		}
+	}
+
+private:
 	unique_ptr<SSL_CTX, void (*)(SSL_CTX *)> context;
 	unique_ptr<SSL, void (*)(SSL *)> tls;
 	BIO *incoming = nullptr;
 	BIO *outgoing = nullptr;
+};
+
+//! A client with several MARS sessions. Reads only when asked to, so the door's windows close
+class MarsClient {
+public:
+	explicit MarsClient(uint16_t port, idx_t sessions = 2) : client(port) {
+		LoginOptions options;
+		options.mars = true;
+		client.SignIn(options);
+		for (uint16_t id = 0; id < sessions; id++) {
+			Open(id);
+		}
+	}
+
+	struct Session {
+		uint32_t sent = 0;
+		uint32_t received = 0;
+		uint32_t window = 4;
+		uint32_t door_window = 4;
+		bool ended = false;
+		TdsBytes body;
+		std::deque<TdsBytes> messages;
+	};
+
+	Client client;
+	map<uint16_t, Session> sessions;
+	//! Whether to keep to the door's window
+	bool careful = true;
+
+public:
+	void Frame(uint8_t flags, uint16_t id, const TdsBytes &packet = TdsBytes()) {
+		auto &session = sessions[id];
+		while (careful && flags == 8 && session.sent >= session.door_window) {
+			ReadFrame(NumericLimits<uint16_t>::Maximum());
+		}
+		TdsWriter frame;
+		frame.WriteByte(0x53);
+		frame.WriteByte(flags);
+		frame.WriteUInt16(id);
+		frame.WriteUInt32(static_cast<uint32_t>(16 + packet.size()));
+		frame.WriteUInt32(flags == 8 ? ++session.sent : session.sent);
+		frame.WriteUInt32(session.window);
+		frame.WriteBytes(packet);
+		client.Send(frame.bytes);
+	}
+	void Open(uint16_t id) {
+		sessions[id] = Session();
+		Frame(1, id);
+	}
+	void Send(uint16_t id, uint8_t type, const TdsBytes &body, uint8_t status = TDS_STATUS_LAST) {
+		auto length = body.size() + TDS_PACKET_HEADER;
+		TdsWriter packet;
+		packet.WriteByte(type);
+		packet.WriteByte(status);
+		packet.WriteByte(static_cast<uint8_t>(length >> 8));
+		packet.WriteByte(static_cast<uint8_t>(length & 0xFF));
+		packet.WriteUInt32(0);
+		packet.WriteBytes(body);
+		Frame(8, id, packet.bytes);
+	}
+	void SendBatch(uint16_t id, const string &sql, uint8_t status = TDS_STATUS_LAST) {
+		Send(id, 1, Client::BatchMessage(sql, client.descriptor), status);
+	}
+
+	//! Takes one frame of any session. A reader that does not `accept` leaves its window as it is
+	void ReadFrame(uint16_t accept) {
+		TdsBytes header(16);
+		client.Read(header.data(), header.size());
+		TdsReader reader(header);
+		Check(reader.ReadByte() == 0x53, "a frame");
+		auto flags = reader.ReadByte();
+		auto id = reader.ReadUInt16();
+		TdsBytes packet(reader.ReadUInt32() - header.size());
+		auto sequence = reader.ReadUInt32();
+		auto window = reader.ReadUInt32();
+		client.Read(packet.data(), packet.size());
+		auto &session = sessions[id];
+		Check(window >= session.door_window, "a window only grows");
+		session.door_window = window;
+		if (flags == 4) {
+			session.ended = true;
+			return;
+		}
+		if (flags != 8) {
+			return;
+		}
+		Check(sequence == session.received + 1, "frames in their order");
+		Check(sequence <= session.window, "the door keeps to the window");
+		session.received = sequence;
+		session.body.insert(session.body.end(), packet.begin() + 8, packet.end());
+		if (packet[1] & TDS_STATUS_LAST) {
+			session.messages.push_back(std::move(session.body));
+			session.body.clear();
+		}
+		if (id == accept) {
+			Accept(id);
+		}
+	}
+	void Accept(uint16_t id) {
+		auto &session = sessions[id];
+		if (session.window != session.received + 4) {
+			session.window = session.received + 4;
+			Frame(2, id);
+		}
+	}
+	Answer ReadAnswer(uint16_t id) {
+		auto &session = sessions[id];
+		Accept(id);
+		while (session.messages.empty()) {
+			ReadFrame(id);
+		}
+		auto answer = ParseAnswer(session.messages.front());
+		session.messages.pop_front();
+		client.Follow(answer);
+		return answer;
+	}
+	Answer Batch(uint16_t id, const string &sql, uint8_t status = TDS_STATUS_LAST) {
+		SendBatch(id, sql, status);
+		return ReadAnswer(id);
+	}
+	Answer Transaction(uint16_t id, uint16_t kind) {
+		Send(id, 14, Client::TransactionMessage(kind, client.descriptor));
+		return ReadAnswer(id);
+	}
 };
 
 //===--------------------------------------------------------------------===//
@@ -615,7 +806,7 @@ static void TestLogin() {
 
 	{
 		Client client(server.port);
-		client.SendPacket(18, Client::PreloginMessage(2));
+		client.SendPacket(18, Client::PreloginMessage(2, false));
 		client.ReadMessage();
 		Check(HangsUp(client), "a client that cannot encrypt");
 	}
@@ -707,7 +898,7 @@ static void TestBatches() {
 	Check(reset.environment == vector<string> {"18"} && reset.values == vector<string> {"memory"}, "a reset");
 	Check(number("SELECT a FROM #t") == 208, "temporary tables are gone after a reset");
 
-	for (uint8_t type : {3, 7, 14}) {
+	for (uint8_t type : {3, 7}) {
 		client.SendPacket(type, body);
 		Check(client.ReadAnswer().errors.size() == 1, "an unsupported request is an error, not the end");
 	}
@@ -756,29 +947,61 @@ static void TestReset() {
 	options.database = "sales";
 	client.SignIn(options);
 	client.Batch("BEGIN TRANSACTION INSERT INTO o VALUES (8)");
-	auto kept = client.Batch("SELECT 1::INTEGER AS x", keep);
-	Check(kept.errors == vector<uint32_t> {50000} && kept.environment.empty(),
-	      "a transaction is not dropped unnoticed");
+	client.Batch("CREATE TABLE #a (a int) SET NOCOUNT ON USE memory");
+	auto kept = client.Batch("SELECT count(*)::INTEGER AS x FROM o", keep);
+	Check(kept.values == vector<string> {"2"} && kept.environment == vector<string> {"18"} && client.descriptor != 0 &&
+	          kept.done == vector<uint16_t> {TDS_DONE_COUNT},
+	      "a reset keeps the transaction, not the database and the options");
+	Check(client.Batch("SELECT * FROM #a").errors == vector<uint32_t> {208}, "nor the temporary tables");
 	client.Batch("COMMIT");
 	Check(client.Batch("SELECT count(*)::INTEGER AS x FROM o", keep).values == vector<string> {"2"},
 	      "without a transaction it is a plain reset");
+	client.Batch("CREATE TABLE #a (a int) BEGIN TRAN CREATE TABLE #b (a int)");
+	client.Batch("CREATE TABLE #c (a int)", keep);
+	Check(client.Batch("ROLLBACK").errors.empty(), "a rollback after a reset");
+	for (auto name : {"#a", "#b", "#c"}) {
+		Check(client.Batch(string("SELECT * FROM ") + name).errors == vector<uint32_t> {208},
+		      "a rollback brings nothing of the previous user back");
+	}
+	client.Batch("BEGIN TRANSACTION INSERT INTO o VALUES (9)");
+	auto dropped = client.Batch("SELECT count(*)::INTEGER AS x FROM o", reset);
+	Check(dropped.values == vector<string> {"2"} && dropped.environment == vector<string> {"10", "18"} &&
+	          client.descriptor == 0,
+	      "a reset rolls back and says so");
+	client.Batch("BEGIN TRAN CREATE TABLE #m (id int PRIMARY KEY) CREATE TABLE #n (id int REFERENCES #m (id)) "
+	             "CREATE TEMP SEQUENCE s CREATE TEMP MACRO f(x) AS x CREATE TEMP TYPE e AS ENUM ('a')");
+	Check(client
+	          .Batch("CREATE TABLE #m (a int) INSERT INTO #m VALUES (1) CREATE TEMP SEQUENCE s "
+	                 "CREATE TEMP MACRO f(x) AS x CREATE TEMP TYPE e AS ENUM ('a') COMMIT",
+	                 keep)
+	          .errors.empty(),
+	      "tables that refer to each other are gone too");
+	Check(client.Batch("SELECT a FROM #m").rows == 1, "the new one is committed");
 	// a cancel may arrive at any moment of the reset
 	for (idx_t i = 0; i < 300; i++) {
+		client.Batch("CREATE TABLE #left (a int)");
 		client.SendBatch("SELECT 1::INTEGER AS x", reset);
-		std::this_thread::sleep_for(std::chrono::microseconds(i * 5));
+		if (i >= 100) {
+			std::this_thread::sleep_for(std::chrono::microseconds(i * 5));
+		}
 		client.SendPacket(6, TdsBytes());
 		auto answer = client.ReadAnswer();
 		if (answer.done.back() != TDS_DONE_ATTENTION) {
 			answer = client.ReadAnswer();
 		}
 		Check(answer.done.back() == TDS_DONE_ATTENTION, "a cancel during a reset is confirmed");
+		Check(client.Batch("SELECT * FROM #left").errors == vector<uint32_t> {208}, "and the reset is done");
 	}
 	Check(client.Batch("SELECT DB_NAME()", reset).values == vector<string> {"sales"}, "the login's database");
 	// DuckDB's connection ids only grow
 	for (idx_t i = 0; i < 33000; i++) {
 		Connection connection(*server.db);
 	}
-	auto spid = client.Batch("SELECT CAST(@@SPID AS int) AS x", reset);
+	auto before = client.Batch("SELECT CAST(@@SPID AS int) AS x");
+	Check(client.Batch("SELECT CAST(@@SPID AS int) AS x", reset).values == before.values, "a client keeps its @@SPID");
+	Client later(server.port);
+	later.SignIn();
+	auto spid = later.Batch("SELECT CAST(@@SPID AS int) AS x");
 	Check(spid.errors.empty() && spid.values.size() == 1, "@@SPID is always a SMALLINT");
 }
 
@@ -818,6 +1041,397 @@ static void TestCancel() {
 		Check(answer.done.back() == TDS_DONE_ATTENTION, "exactly one confirmation");
 	}
 	Check(client.Batch("SELECT 3::INTEGER AS x").values == vector<string> {"3"}, "nothing is left over");
+}
+
+static void TestTransactions() {
+	Server server;
+	Client client(server.port);
+	Client other(server.port);
+	client.SignIn();
+	other.SignIn();
+	using numbers = vector<uint32_t>;
+	auto count = [](Client &from) {
+		return from.Batch("SELECT count(*)::INTEGER AS x FROM sales.o").values[0];
+	};
+	auto level = [&] {
+		return client.Batch("SELECT CAST(@@TRANCOUNT AS int) AS x").values[0];
+	};
+	// in T-SQL
+	auto begin = client.Batch("BEGIN TRAN");
+	Check(begin.environment == vector<string> {"8"} && begin.begun != 0 && begin.commands == vector<uint16_t> {0xD4},
+	      "BEGIN TRAN");
+	Check(client.Batch("BEGIN TRANSACTION inner_one").environment.empty() && level() == "2", "transactions nest");
+	client.Batch("INSERT INTO sales.o VALUES (1)");
+	Check(count(client) == "2" && count(other) == "1", "only the transaction sees its rows");
+	Check(client.Batch("COMMIT").environment.empty() && level() == "1" && count(other) == "1", "an inner COMMIT");
+	auto commit = client.Batch("COMMIT TRAN");
+	Check(commit.environment == vector<string> {"9"} && commit.ended == begin.begun &&
+	          commit.commands == vector<uint16_t> {0xD5} && level() == "0" && count(other) == "2",
+	      "the last COMMIT");
+	Check(client.Batch("COMMIT").errors == numbers {3902}, "3902");
+	Check(client.Batch("ROLLBACK").errors == numbers {3903}, "3903");
+	client.Batch("BEGIN TRAN outer_one BEGIN TRAN INSERT INTO sales.o VALUES (1)");
+	Check(client.Batch("ROLLBACK TRAN nosuch").errors == numbers {6401} && level() == "2", "6401");
+	auto rollback = client.Batch("ROLLBACK TRAN outer_one");
+	Check(rollback.environment == vector<string> {"10"} && rollback.commands == vector<uint16_t> {0xD2} &&
+	          level() == "0" && count(client) == "2",
+	      "ROLLBACK ends all levels");
+	auto condition = client.Batch("IF @@TRANCOUNT > 0 ROLLBACK TRAN");
+	Check(condition.errors.empty() && condition.commands == vector<uint16_t> {0xC0}, "IF without a transaction");
+	client.Batch("BEGIN TRAN");
+	Check(client.Batch("IF @@TRANCOUNT > 0 COMMIT TRAN").commands == vector<uint16_t> {0xC0, 0xD5} && level() == "0",
+	      "IF with one");
+	Check(client.Batch("SAVE TRAN s").errors == numbers {50000}, "no savepoints");
+	Check(client.Batch("BEGIN").errors == numbers {102} && level() == "0", "a bare BEGIN is no transaction");
+
+	// errors
+	client.Batch("BEGIN TRAN INSERT INTO sales.o VALUES (1)");
+	Check(client.Batch("SELECT * FROM nosuch").errors == numbers {208} && level() == "1", "208 changes nothing");
+	Check(client.Batch("SELECT 1/0").errors == numbers {8134}, "8134");
+	Check(client.Batch("SELECT 1").errors == numbers {3930}, "after an error a transaction is of no use");
+	Check(client.Batch("COMMIT").errors == numbers {3930} && client.descriptor != 0,
+	      "a COMMIT that would roll back is an error");
+	Check(client.Batch("IF @@TRANCOUNT > 0 ROLLBACK").errors.empty() && level() == "0" && count(client) == "2",
+	      "and it can be rolled back");
+	client.Batch("CREATE TABLE sales.k (a int PRIMARY KEY, b int NOT NULL, c int CHECK (c > 0))");
+	client.Batch("INSERT INTO sales.k VALUES (1, 1, 1)");
+	Check(client.Batch("INSERT INTO sales.k VALUES (1, 1, 1)").errors == numbers {2627}, "2627");
+	Check(client.Batch("INSERT INTO sales.k VALUES (2, NULL, 1)").errors == numbers {515}, "515");
+	Check(client.Batch("INSERT INTO sales.k VALUES (2, 1, 0)").errors == numbers {547}, "547");
+	other.Batch("BEGIN TRAN UPDATE sales.k SET b = 5");
+	client.Batch("BEGIN TRAN");
+	Check(client.Batch("UPDATE sales.k SET b = 6").errors == numbers {3960}, "3960");
+	client.Batch("ROLLBACK");
+	Check(other.Batch("COMMIT").errors.empty(), "the first writer wins");
+	client.Batch("BEGIN TRAN INSERT INTO sales.k VALUES (3, 1, 1)");
+	other.Batch("INSERT INTO sales.k VALUES (3, 1, 1)");
+	auto failed = client.Batch("COMMIT");
+	Check(failed.errors == numbers {2627} && failed.environment == vector<string> {"10"} && level() == "0",
+	      "a failed COMMIT ends the transaction");
+
+	// of the client's library
+	Check(client.Transaction(5, "named").environment == vector<string> {"8"} && level() == "1", "begin");
+	Check(client.Transaction(5).environment.empty() && level() == "2", "begin again");
+	client.Batch("INSERT INTO sales.o VALUES (1)");
+	Check(client.Transaction(7).environment.empty() && client.Transaction(7).environment == vector<string> {"9"} &&
+	          count(other) == "3",
+	      "commit");
+	Check(client.Transaction(7).errors == numbers {3902} && client.Transaction(8).errors == numbers {3903},
+	      "nothing to end");
+	client.Transaction(5);
+	Check(client.Transaction(7, "", true).environment == vector<string> {"9", "8"} && level() == "1",
+	      "commit and begin");
+	Check(client.Transaction(8, "", true).environment == vector<string> {"10", "8"} && level() == "1",
+	      "roll back and begin");
+	Check(client.Transaction(9, "s").errors == numbers {50000} && level() == "1", "no savepoints here either");
+	Check(client.Transaction(8).errors.empty() && level() == "0", "rollback");
+	Check(client.Transaction(5, "", false, 4).errors == numbers {50000} && level() == "0", "SERIALIZABLE");
+	Check(client.Transaction(0).errors == numbers {50000}, "a distributed transaction");
+	auto descriptor = client.descriptor = 77;
+	Check(client.Batch("SELECT 1").errors == numbers {3989} && client.Transaction(5).errors == numbers {3989} &&
+	          client.descriptor == descriptor,
+	      "a request of another transaction");
+	client.descriptor = 0;
+
+	// implicit ones
+	client.Batch("SET IMPLICIT_TRANSACTIONS ON");
+	Check(client.Batch("SELECT 1").environment.empty() && level() == "0", "no table, no transaction");
+	Check(client.Batch("INSERT INTO sales.o VALUES (1)").environment == vector<string> {"8"} && level() == "1",
+	      "an implicit transaction");
+	Check(client.Batch("IF @@TRANCOUNT > 0 ROLLBACK TRAN").errors.empty() && count(other) == "3", "is rolled back");
+	Check(client.Batch("SELECT x FROM sales.o").begun != 0, "a read begins one too");
+	client.Batch("COMMIT SET IMPLICIT_TRANSACTIONS OFF");
+	Check(client.Batch("SELECT x FROM sales.o").begun == 0 && level() == "0", "off again");
+
+	// DuckDB fails after it let go of the transaction
+	class FailingState : public ClientContextState {
+	public:
+		using ClientContextState::TransactionRollback;
+		void TransactionRollback(MetaTransaction &, ClientContext &) override {
+			throw IOException("a rollback that fails");
+		}
+	};
+	client.Batch("BEGIN TRAN");
+	for (auto &context : ConnectionManager::Get(*server.db->instance).GetConnectionList()) {
+		if (!context->transaction.IsAutoCommit()) {
+			context->registered_state->Insert("failing", make_shared_ptr<FailingState>());
+		}
+	}
+	auto broken = client.Batch("ROLLBACK");
+	Check(broken.errors == numbers {50000} && broken.environment == vector<string> {"10"} && level() == "0",
+	      "a rollback that fails ends the transaction");
+
+	// a client that leaves
+	auto leaving = make_uniq<Client>(server.port);
+	leaving->SignIn();
+	leaving->Batch("BEGIN TRAN INSERT INTO sales.o VALUES (1)");
+	leaving.reset();
+	Check(count(other) == "3", "a client that leaves rolls back");
+}
+
+//! A checkpoint that fails after the commit is no reason to run the transaction again
+static void TestDurable() {
+	const string path = "tsql_door_test.db";
+	std::remove(path.c_str());
+	{
+		Server server("ATTACH '" + path +
+		              "' AS disk; CREATE TABLE disk.t (a INTEGER); CHECKPOINT disk; "
+		              "SET GLOBAL debug_checkpoint_abort = 'before_header'; SET GLOBAL wal_autocheckpoint = '1KB'");
+		Client client(server.port);
+		client.SignIn();
+		client.Batch("BEGIN TRAN INSERT INTO disk.t SELECT range FROM range(10000)");
+		auto commit = client.Batch("COMMIT");
+		Check(commit.errors.empty() && commit.environment == vector<string> {"9"},
+		      "a commit whose checkpoint failed: " + commit.error_text);
+	}
+	{
+		DuckDB db(path);
+		Connection con(db);
+		Check(con.Query("SELECT count(*) FROM t")->Fetch()->GetValue(0, 0).ToString() == "10000", "is durable");
+	}
+	std::remove(path.c_str());
+	std::remove((path + ".wal").c_str());
+}
+
+static const string MANY_ROWS = "SELECT range::INTEGER AS x FROM range(100000)";
+
+static void TestMars() {
+	Server server;
+	using numbers = vector<uint32_t>;
+	auto door = server.port;
+	{
+		MarsClient mars(door);
+		// a reader nobody reads does not hold the others
+		mars.SendBatch(0, MANY_ROWS);
+		for (idx_t i = 0; i < 100; i++) {
+			Check(mars.Batch(1, "SELECT " + to_string(i) + "::INTEGER AS x").values[0] == to_string(i), "beside it");
+		}
+		Check(mars.sessions[0].received == 4, "a closed window holds the answer");
+		Check(mars.ReadAnswer(0).rows == 100000, "and nothing of it is lost");
+		// one session is cancelled, the other goes on
+		mars.SendBatch(0, MANY_ROWS);
+		mars.SendBatch(1, LONG_QUERY);
+		std::this_thread::sleep_for(std::chrono::milliseconds(50));
+		mars.Send(1, 6, TdsBytes());
+		Check(mars.ReadAnswer(1).done.back() == TDS_DONE_ATTENTION, "a cancel of one session");
+		Check(mars.ReadAnswer(0).rows == 100000, "is not one of the other");
+		mars.SendBatch(0, MANY_ROWS);
+		std::this_thread::sleep_for(std::chrono::milliseconds(50));
+		mars.Send(0, 6, TdsBytes());
+		Check(mars.ReadAnswer(0).done.back() == TDS_DONE_ATTENTION, "a cancel with a closed window");
+		for (idx_t i = 0; i < 200; i++) {
+			mars.SendBatch(1, "SELECT 1::INTEGER AS x");
+			mars.Send(1, 6, TdsBytes());
+			auto answer = mars.ReadAnswer(1);
+			if (answer.done.back() != TDS_DONE_ATTENTION) {
+				answer = mars.ReadAnswer(1);
+			}
+			Check(answer.done.back() == TDS_DONE_ATTENTION, "exactly one confirmation");
+		}
+		// what the sessions share
+		mars.Batch(0, "CREATE TABLE #t (a int) INSERT INTO #t VALUES (3) USE sales SET NOCOUNT ON");
+		auto shared = mars.Batch(1, "SELECT a FROM #t SELECT x FROM o");
+		Check(shared.values == vector<string> {"3", "7"} && shared.done.back() == 0, "one environment");
+		Check(mars.Batch(0, "SELECT CAST(@@SPID AS int) AS x").values ==
+		          mars.Batch(1, "SELECT CAST(@@SPID AS int) AS x").values,
+		      "one @@SPID");
+		mars.Batch(1, "SET NOCOUNT OFF");
+		// requests sent ahead
+		for (idx_t i = 0; i < 4; i++) {
+			mars.SendBatch(1, "SELECT " + to_string(i) + "::INTEGER AS x");
+		}
+		for (idx_t i = 0; i < 4; i++) {
+			Check(mars.ReadAnswer(1).values[0] == to_string(i), "requests sent ahead are answered in turn");
+		}
+		// a reset
+		auto reset = mars.Batch(1, "SELECT DB_NAME()", TDS_STATUS_LAST | TDS_STATUS_RESET);
+		Check(reset.environment == vector<string> {"18"} && reset.values == vector<string> {"memory"}, "a reset");
+		Check(mars.Batch(0, "SELECT a FROM #t").errors == numbers {208}, "is one for all sessions");
+	}
+	{
+		// a transaction of the client's library is one for all sessions
+		MarsClient mars(door, 3);
+		Check(mars.Transaction(0, 5).environment == vector<string> {"8"}, "begin");
+		mars.Batch(0, "CREATE TABLE sales.big AS SELECT range::INTEGER AS x FROM range(100000)");
+		mars.SendBatch(0, "SELECT x FROM sales.big");
+		for (idx_t i = 0; i < 20; i++) {
+			Check(mars.Batch(1, "INSERT INTO sales.o VALUES (1)").errors.empty(), "a write beside a reader");
+		}
+		Check(mars.Batch(2, "SELECT count(*)::INTEGER AS x FROM sales.o").values[0] == "21", "seen by the third");
+		Check(mars.Batch(1, "SELECT CAST(@@TRANCOUNT AS int) AS x").values[0] == "1", "@@TRANCOUNT");
+		Check(mars.ReadAnswer(0).rows == 100000, "the reader reads on");
+		auto end = mars.Transaction(1, 8);
+		Check(end.environment == vector<string> {"10"} && mars.client.descriptor == 0, "rollback");
+		Check(mars.Batch(0, "SELECT count(*)::INTEGER AS x FROM sales.o").values[0] == "1", "of all sessions");
+
+		// in the way of an open request
+		mars.SendBatch(0, MANY_ROWS);
+		std::this_thread::sleep_for(std::chrono::milliseconds(50));
+		Check(mars.Transaction(1, 5).errors == numbers {3988}, "3988");
+		mars.ReadAnswer(0);
+		mars.Transaction(1, 5);
+		mars.Batch(1, "INSERT INTO sales.o VALUES (1)");
+		mars.SendBatch(0, MANY_ROWS + " INSERT INTO sales.o VALUES (2)");
+		std::this_thread::sleep_for(std::chrono::milliseconds(200));
+		auto refused = mars.Transaction(1, 7);
+		Check(refused.errors == numbers {3981} && refused.environment == vector<string> {"10"}, "3981");
+		auto lost = mars.ReadAnswer(0);
+		Check(lost.rows == 100000 && lost.errors == numbers {3998}, "a request that lost its transaction ends");
+		Check(mars.Batch(0, "SELECT count(*)::INTEGER AS x FROM sales.o").values[0] == "1",
+		      "and writes nothing outside of it");
+		mars.Transaction(1, 5);
+		mars.SendBatch(0, LONG_QUERY);
+		std::this_thread::sleep_for(std::chrono::milliseconds(50));
+		mars.SendBatch(1, "SELECT 1::INTEGER AS x");
+		mars.Send(1, 6, TdsBytes());
+		Check(mars.ReadAnswer(1).done.back() == TDS_DONE_ATTENTION, "a cancel of a request that waits for its turn");
+		mars.Send(0, 6, TdsBytes());
+		Check(mars.ReadAnswer(0).done.back() == TDS_DONE_ATTENTION, "a cancel in a transaction");
+		mars.Transaction(0, 8);
+
+		// a transaction of a batch ends with it
+		auto batch = mars.Batch(0, "BEGIN TRAN INSERT INTO sales.o VALUES (1) COMMIT");
+		Check(batch.errors.empty() && batch.environment.empty(), "a transaction inside a batch");
+		auto left = mars.Batch(0, "BEGIN TRAN INSERT INTO sales.o VALUES (1)");
+		Check(left.errors == numbers {3997} && left.environment.empty() && left.done.back() == TDS_DONE_ERROR, "3997");
+		Check(mars.Batch(0, "BEGIN TRAN SELECT 1/0").errors.back() == 3997, "3997 after an error");
+		Check(mars.Batch(1, "SELECT count(*)::INTEGER AS x FROM sales.o").values[0] == "2", "is rolled back");
+		mars.Transaction(0, 5);
+		Check(mars.Batch(1, "BEGIN TRAN COMMIT").errors.empty() && mars.client.descriptor != 0, "nested in T-SQL");
+		Check(mars.Batch(1, "COMMIT USE sales SELECT DB_NAME()").values == vector<string> {"sales"} &&
+		          mars.client.descriptor == 0 && mars.Batch(0, "SELECT x FROM o").errors.empty(),
+		      "the environment outlives the transaction");
+	}
+	{
+		MarsClient mars(door);
+		// USE of a schema in the default database
+		mars.Batch(0, "CREATE SCHEMA app CREATE TABLE app.only_there (a int)");
+		Check(mars.Batch(0, "USE app").errors.empty() && mars.Batch(1, "SELECT a FROM only_there").errors.empty(),
+		      "a schema of the default database");
+		// a rollback does not wait for the query of another session
+		mars.Transaction(1, 5);
+		mars.SendBatch(0, LONG_QUERY);
+		std::this_thread::sleep_for(std::chrono::milliseconds(50));
+		Check(Seconds([&] { mars.Transaction(1, 8); }) < 5 && mars.client.descriptor == 0, "a rollback beside a query");
+		Check(!mars.ReadAnswer(0).errors.empty(), "ends the query");
+		mars.Transaction(1, 5);
+		mars.SendBatch(0, LONG_QUERY);
+		std::this_thread::sleep_for(std::chrono::milliseconds(50));
+		Check(mars.Batch(1, "ROLLBACK").environment == vector<string> {"10"}, "in T-SQL too");
+		mars.ReadAnswer(0);
+		// a closed session is no pending request (3981), but closing it during its query is a cancel (3930)
+		for (idx_t i = 0; i < 50; i++) {
+			const bool sends_rows = i % 2 == 0;
+			mars.Transaction(1, 5);
+			mars.SendBatch(0, MANY_ROWS);
+			if (sends_rows) {
+				mars.ReadFrame(0);
+			} else {
+				std::this_thread::sleep_for(std::chrono::microseconds(i * 100));
+			}
+			mars.Frame(4, 0);
+			auto commit = mars.Transaction(1, 7);
+			Check(commit.errors.empty() || (!sends_rows && commit.errors == numbers {3930}),
+			      "a COMMIT after a session closed: " + commit.error_text);
+			if (!commit.errors.empty()) {
+				mars.Transaction(1, 8);
+			}
+			Check(mars.client.descriptor == 0, "the transaction is over");
+			while (!mars.sessions[0].ended) {
+				mars.ReadFrame(0);
+			}
+			mars.Open(0);
+		}
+	}
+	{
+		// a COMMIT and a write of another session at the same moment
+		MarsClient mars(door);
+		mars.Batch(0, "CREATE TABLE sales.race (a int)");
+		idx_t expected = 0;
+		for (idx_t i = 0; i < 300; i++) {
+			mars.Transaction(1, 5);
+			auto descriptor = mars.client.descriptor;
+			mars.Send(0, 1, Client::BatchMessage("INSERT INTO sales.race VALUES (1)", descriptor));
+			std::this_thread::sleep_for(std::chrono::microseconds(i % 50 * 10));
+			auto committed = mars.Transaction(1, 7).errors.empty();
+			auto written = mars.ReadAnswer(0).errors.empty();
+			expected += committed && written;
+		}
+		Check(mars.Batch(0, "SELECT count(*)::INTEGER AS x FROM sales.race").values[0] == to_string(expected),
+		      "nothing is written outside of the transaction");
+	}
+	{
+		// sessions come and go
+		MarsClient mars(door, 32);
+		for (idx_t i = 0; i < 100; i++) {
+			if (i % 2 == 0) {
+				mars.SendBatch(5, i % 4 == 0 ? LONG_QUERY : MANY_ROWS);
+			}
+			mars.Frame(4, 5);
+			while (!mars.sessions[5].ended) {
+				mars.ReadFrame(0);
+			}
+			mars.Open(5);
+			Check(mars.Batch(5, "SELECT 1::INTEGER AS x").rows == 1, "a session opened again");
+		}
+		for (uint16_t id = 0; id < 32; id++) {
+			mars.SendBatch(id, "SELECT range::INTEGER AS x FROM range(10000)");
+		}
+		for (uint16_t id = 0; id < 32; id++) {
+			Check(mars.ReadAnswer(id).rows == 10000, "32 readers at once");
+		}
+		mars.Open(32);
+		try {
+			mars.Batch(32, "SELECT 1");
+			Check(false, "too many sessions");
+		} catch (std::exception &) {
+		}
+	}
+	// frames that are none
+	const vector<std::function<void(MarsClient &)>> damages = {
+	    [](MarsClient &mars) { mars.Frame(1, 0); },
+	    [](MarsClient &mars) { mars.Frame(16, 0); },
+	    [](MarsClient &mars) { mars.Frame(8, 9, TdsBytes(20)); },
+	    [](MarsClient &mars) { mars.Frame(8, 0, TdsBytes(20)); },
+	    [](MarsClient &mars) { mars.Frame(8, 0); },
+	    [](MarsClient &mars) {
+		    mars.sessions[0].sent = 1;
+		    mars.SendBatch(0, "SELECT 1");
+	    },
+	    [](MarsClient &mars) { mars.client.SendBatch("SELECT 1"); },
+	    [](MarsClient &mars) {
+		    mars.careful = false;
+		    // over the window: the first request runs, so nothing is acknowledged
+		    for (idx_t i = 0; i < 20; i++) {
+			    mars.SendBatch(0, LONG_QUERY);
+		    }
+	    }};
+	for (idx_t i = 0; i < damages.size(); i++) {
+		MarsClient mars(door);
+		bool ended = false;
+		try {
+			damages[i](mars);
+			while (true) {
+				mars.ReadFrame(0);
+			}
+		} catch (std::exception &) {
+			ended = true;
+		}
+		Check(ended, "damage " + to_string(i));
+	}
+	// a client that asked for MARS and does not use it
+	Client plain(door);
+	LoginOptions options;
+	options.mars = true;
+	plain.SignIn(options);
+	Check(plain.Batch("BEGIN TRAN").begun != 0 && plain.Batch("ROLLBACK").errors.empty(), "plain packets after all");
+	// closed windows and waiting requests do not hold the end
+	MarsClient stuck(door);
+	stuck.Transaction(0, 5);
+	stuck.SendBatch(0, MANY_ROWS);
+	stuck.SendBatch(1, LONG_QUERY);
+	std::this_thread::sleep_for(std::chrono::milliseconds(100));
+	Check(Seconds([&] { server.Stop(); }) < 5, "a door with stuck sessions stops");
 }
 
 static void TestLimits() {
@@ -947,7 +1561,7 @@ static void TestMalformed() {
 		};
 		for (idx_t i = 0; i < 100; i++) {
 			attempt([&](Client &client) {
-				client.SendPacket(18, damage(Client::PreloginMessage(1)));
+				client.SendPacket(18, damage(Client::PreloginMessage(1, false)));
 				client.ReadMessage();
 			});
 		}
@@ -1066,12 +1680,17 @@ static void TestClose() {
 	Check(time < 4 && HangsUp(one) && HangsUp(other), "two doors do not keep a closed database open");
 }
 
-int main() {
+//! Runs the groups named as arguments, or all
+int main(int argc, char **argv) {
+	const vector<string> chosen(argv + 1, argv + argc);
 	MakeCertificate();
 	const vector<std::pair<const char *, void (*)()>> tests = {{"verifier", TestVerifier},
 	                                                           {"login", TestLogin},
 	                                                           {"batches", TestBatches},
 	                                                           {"cancel", TestCancel},
+	                                                           {"transactions", TestTransactions},
+	                                                           {"durable", TestDurable},
+	                                                           {"mars", TestMars},
 	                                                           {"deep", TestDeep},
 	                                                           {"reset", TestReset},
 	                                                           {"descriptors", TestDescriptors},
@@ -1080,6 +1699,9 @@ int main() {
 	                                                           {"stop", TestStop},
 	                                                           {"close", TestClose}};
 	for (auto &test : tests) {
+		if (!chosen.empty() && std::find(chosen.begin(), chosen.end(), test.first) == chosen.end()) {
+			continue;
+		}
 		auto before = failures;
 		double time = 0;
 		try {

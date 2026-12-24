@@ -107,11 +107,13 @@ build_extension_library(
   src/tds_channel.cpp
   src/tds_connection.cpp
   src/tds_door.cpp
+  src/tds_lane.cpp
   src/tds_login.cpp
   src/tds_session.cpp
   src/tds_socket.cpp
   src/tds_thread.cpp
   src/tds_wire.cpp
+  src/tds_worker.cpp
   ${MSSQL_CODEC_SOURCES})
 target_include_directories(tsql_extension PRIVATE ${MSSQL_ROOT}/src/include)
 target_link_libraries(tsql_extension OpenSSL::SSL OpenSSL::Crypto
