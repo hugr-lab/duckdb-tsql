@@ -93,7 +93,8 @@ void TsqlGlobalFunction(DataChunk &args, ExpressionState &state, Vector &result)
 		} else if (key == "language") {
 			value = "us_english";
 		} else if (key == "trancount") {
-			value = context.transaction.IsAutoCommit() ? "0" : "1";
+			auto door = door::TdsConnectionState::Get(context);
+			value = to_string(door ? idx_t(door->transactions) : context.transaction.IsAutoCommit() ? 0 : 1);
 		} else if (key == "user") {
 			auto door = door::TdsConnectionState::Get(context);
 			value = door ? door->login : "duckdb";

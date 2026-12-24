@@ -3,28 +3,14 @@
 #include "tds_wire.hpp"
 
 #include "duckdb.hpp"
+#include "duckdb/catalog/catalog_search_path.hpp"
+#include "duckdb/main/client_config.hpp"
 #include "duckdb/main/client_context_state.hpp"
+
+#include <condition_variable>
 
 namespace duckdb {
 namespace door {
-
-//! Where a request writes its answer. The session does not know how the bytes travel
-class TdsAnswer {
-public:
-	virtual ~TdsAnswer() = default;
-
-public:
-	//! Tokens not sent yet
-	TdsWriter tokens;
-
-public:
-	//! Sends what is ready once there is enough of it
-	virtual void Flush() = 0;
-	//! The client asked to stop, or is gone
-	virtual bool Cancelled() = 0;
-	//! The last token: the client may send its next request after it
-	virtual void Finish(uint16_t status, uint16_t command, uint64_t rows) = 0;
-};
 
 //! The calling thread belongs to a door: it must never wait for that door to stop
 void MarkDoorThread();
@@ -52,21 +38,60 @@ private:
 //! A connection's @@SPID: DuckDB's ids only grow, and a SMALLINT is all SQL Server's clients read
 uint16_t TsqlSpid(ClientContext &context);
 
-//! Marks a DuckDB connection that belongs to a door
+//! Marks a DuckDB connection that belongs to a door, and keeps what DuckDB does not know of its transaction
 class TdsConnectionState : public ClientContextState {
 public:
 	static constexpr const char *NAME = "tsql_door";
 
-	explicit TdsConnectionState(string login_p) : login(std::move(login_p)) {
+	TdsConnectionState(string login_p, uint16_t spid_p) : login(std::move(login_p)), spid(spid_p) {
 	}
 
 	//! The connection's state, or nullptr when it is not a door's
 	static shared_ptr<TdsConnectionState> Get(ClientContext &context);
 
 	const string login;
+	//! The client's @@SPID when another connection gave it, else 0
+	const uint16_t spid;
+	//! @@TRANCOUNT: BEGIN TRANSACTION nests, only the last COMMIT is one
+	atomic<idx_t> transactions {0};
+	//! How the client's requests name the open transaction, 0 without one
+	atomic<uint64_t> descriptor {0};
+	string transaction_name;
 };
 
-//! The DuckDB side of a client's connection: runs its requests one after another
+//! A DuckDB connection counted among the door's references to the database
+struct TdsDuckConnection {
+	TdsDuckConnection(shared_ptr<TdsReferences> references, DatabaseInstance &instance, const string &login,
+	                  uint16_t spid);
+	~TdsDuckConnection();
+
+	ClientContext &Context() const {
+		return *connection->context;
+	}
+	bool InTransaction() const {
+		return state->transactions > 0;
+	}
+	//! After an error a transaction can only be rolled back
+	bool Doomed() const;
+	string Database() const;
+
+	shared_ptr<TdsReferences> references;
+	unique_ptr<Connection> connection;
+	shared_ptr<TdsConnectionState> state;
+};
+
+//! What SET and USE changed: moves between the DuckDB connections of one client
+struct TdsEnvironment {
+	explicit TdsEnvironment(ClientContext &context);
+	void Apply(ClientContext &context) const;
+
+	ClientConfig config;
+	vector<CatalogSearchEntry> paths;
+};
+
+class TdsWorker;
+
+//! What the MARS sessions of a client share: its login, its environment and the transaction of its library
 class TdsSession {
 public:
 	explicit TdsSession(shared_ptr<TdsReferences> references);
@@ -82,31 +107,53 @@ public:
 	string Database();
 	//! The number clients see as @@SPID
 	uint16_t Spid();
-	bool InTransaction();
-
-	void Batch(const string &text, bool utf8, TdsAnswer &answer);
-	//! A new DuckDB connection: nothing of the previous user of a pooled connection stays
-	void Reset();
 	//! Rolls back and drops everything. No request may run
 	void Close();
-	//! From any thread
-	void Interrupt();
 
 private:
-	struct Counted;
-	unique_ptr<Counted> Connect();
-	void Run(unique_ptr<SQLStatement> statement, bool utf8, bool more, TdsAnswer &answer);
+	friend class TdsWorker;
+	using stop_t = std::function<bool()>;
+
+	unique_ptr<TdsDuckConnection> Connect(uint16_t spid) const;
+	//! A connection for one MARS session, which sees the temporary objects of the others
+	unique_ptr<TdsDuckConnection> ConnectBeside();
+	//! New DuckDB connections: nothing of the previous user of a pooled connection stays. No other request may run
+	void Renew();
+	//! Drops the temporary objects of the shared connection within its transaction
+	void DropTemporary();
+
+	void Add(TdsWorker &worker);
+	void Remove(TdsWorker &worker);
+	//! A request begins; an exclusive one only after all others ended. False when `stop` says so meanwhile
+	bool Enter(bool exclusive, const stop_t &stop);
+	void EndExclusive();
+	void Leave();
+	//! No request may begin until EndExclusive. False when others run already
+	bool TryExclusive();
+	//! The shared connection runs one query at a time
+	bool TakeTurn(const stop_t &stop);
+	void EndTurn();
+	bool Wait(std::unique_lock<mutex> &guard, const stop_t &stop, const std::function<bool()> &ready);
 
 private:
 	shared_ptr<TdsReferences> references;
-	//! Guards the pointer, not the connection
-	mutex lock;
-	unique_ptr<Counted> connection;
 	string login;
 	//! What the client asked for at its login
 	string login_database;
-	//! SET NOCOUNT ON: rows are not counted in the answers
-	bool nocount = false;
+	unique_ptr<TdsEnvironment> login_environment;
+	//! Runs everything of a client without MARS, and with MARS the transaction of the client's library
+	unique_ptr<TdsDuckConnection> shared;
+	//! A reset kept the transaction, and a rollback would bring dropped temporary objects back
+	bool drop_after_rollback = false;
+
+	//! Guards what follows, and the environment of `shared` while no transaction uses it
+	mutex lock;
+	std::condition_variable changed;
+	//! One for each MARS session
+	vector<reference<TdsWorker>> workers;
+	idx_t running = 0;
+	bool exclusive = false;
+	bool turn_taken = false;
 };
 
 } // namespace door

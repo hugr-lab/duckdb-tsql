@@ -123,3 +123,11 @@ statement error
 SELECT tsql_transpile('SET QUOTED_IDENTIFIER OFF; SELECT "a""')
 ----
 unterminated
+
+statement error
+SELECT tsql_transpile('SET IMPLICIT_TRANSACTIONS ON')
+----
+only through a door
+
+statement ok
+TSQL SET IMPLICIT_TRANSACTIONS OFF

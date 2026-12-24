@@ -3,6 +3,7 @@
 #include "duckdb/parser/peg/dialect_extension.hpp"
 #include "duckdb/parser/parser_options.hpp"
 #include "duckdb/parser/sql_statement.hpp"
+#include "duckdb/parser/statement/transaction_statement.hpp"
 
 namespace duckdb {
 
@@ -17,6 +18,22 @@ public:
 
 	void ApplyGrammarChanges(GrammarChangesInput &input) override;
 	unique_ptr<Tokenizer> CreateTokenizer(CreateTokenizerInput &input) override;
+};
+
+//! What DuckDB's transaction statement has no words for. The door acts on it, elsewhere it is DuckDB's own
+class TsqlTransactionStatement : public TransactionStatement {
+public:
+	explicit TsqlTransactionStatement(TransactionType type);
+
+	string name;
+	//! IF @@TRANCOUNT > 0 before it
+	bool only_if_open = false;
+
+public:
+	unique_ptr<SQLStatement> Copy() const override;
+
+protected:
+	TsqlTransactionStatement(const TsqlTransactionStatement &other) = default;
 };
 
 //! Parses a T-SQL batch with the tsql grammar into DuckDB statements (a batch needs no ';' between statements)

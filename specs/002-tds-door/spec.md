@@ -45,7 +45,8 @@ CALL tsql_stop('tds://127.0.0.1:1433');
 - `tsql_stop` cancels running requests, rolls back and joins the threads. Closing the database does the same. A client's DuckDB
   connection keeps the database open, so the door looks several times a second whether only its own connections do.
 - Requests run on threads with a stack of 16 MB: `max_expression_depth` lets through what overflows a default one.
-- A reset that keeps an open transaction (status 0x10) is refused until step 3.
+- A reset that keeps the open transaction (status 0x10, SqlClient's TransactionScope) drops the temporary tables within it and
+  restores the login's environment.
 - Neither function can be called through a door, and `tsql_serve` obeys `enable_external_access`. The certificate and the key are
   read through DuckDB's file system.
 - Settings, all GLOBAL: `tsql_max_connections` (default 1000), `tsql_login_timeout` (15 s), and the three hooks of
@@ -58,9 +59,9 @@ CALL tsql_stop('tds://127.0.0.1:1433');
 | Listener | accept, limits before the login | new |
 | Channel | socket, TLS inside PRELOGIN or first | new |
 | Login | PRELOGIN, LOGIN7, the verifier, the connect hook | new |
-| Mux | TDS packets, SMP frames per MARS session, windows | new |
-| Session | database, transaction, temporary objects, prepared handles | new |
-| Request | batch, RPC, transaction manager; the statement hook; tokens of the answer | new |
+| Mux (`TdsConnection`, `TdsLane`) | TDS packets, SMP frames per MARS session, windows | new |
+| Session (`TdsSession`) | database, transaction, temporary objects, prepared handles | new |
+| Request (`TdsWorker`) | batch, RPC, transaction manager; the statement hook; tokens of the answer | new |
 | Values | type descriptions, rows out, parameters in | mssql-extension |
 
 Mux does not know DuckDB and Request does not know SMP, so a front (docs/design.md 6) can reuse the first four alone.
@@ -88,6 +89,15 @@ SMP starts after the login's answer, not after PRELOGIN. A DuckDB connection run
 The second row exists for a common pattern: reading rows and writing for each of them on a second session. A streamed reader would
 hold the connection and the write would wait for ever. The price is a later first row inside a transaction.
 
+The rest is as recorded from SQL Server 2025:
+
+- What `SET` and `USE` change in one session, a request that starts later in another sees: a request copies the client's environment
+  when it starts and gives it back when it ends.
+- Only the client's library (a transaction manager request) opens the shared transaction. `BEGIN TRANSACTION` in a MARS batch is the
+  batch's own; one left open is rolled back with error 3997.
+- A transaction cannot begin beside running requests (3988). `COMMIT` beside them rolls back (3981), a rollback beside them ends
+  them (3998). Every request names its transaction, and a wrong one is refused (3989).
+
 One thread reads each connection; it also takes the cancel, which is why it never runs a query. A session's requests run on a
 thread that exists while they run. The work itself is on DuckDB's threads. At most 32 MARS sessions per connection.
 
@@ -99,7 +109,10 @@ thread that exists while they run. The work itself is on DuckDB's threads. At mo
   `DECLARE`, `IF` and other batch logic are not part of this spec.
 - A text with several statements gives one result per statement.
 - **An error inside a transaction ends its use**, as DuckDB does and as SQL Server does with `XACT_ABORT ON`: the following
-  statements get error 3930 until the client rolls back.
+  statements, a `COMMIT` too, get error 3930 until the client rolls back. A cancel counts as an error. A name that does not exist
+  (207, 208) does not.
+- `BEGIN`, `COMMIT`, `ROLLBACK TRANSACTION`, `IF @@TRANCOUNT > 0` before them and `SET IMPLICIT_TRANSACTIONS` work as in SQL Server.
+  Savepoints and SERIALIZABLE are refused: DuckDB has neither. A TransactionScope asks for SERIALIZABLE unless told otherwise.
 - A cancel interrupts only its own MARS session. The answer always ends with the attention bit, also when the query had finished.
 - `sp_reset_connection`, as a call or as the packet's bit: rollback, a new DuckDB connection, handles dropped.
 
@@ -128,7 +141,8 @@ One method, *chunk to TDS rows*; the codec of a column follows from its DuckDB t
 ### Errors
 
 Clients branch on the number. Calls use SQL Server's (137, 201, 2812, 8144, 8178, 8179 and others). DuckDB's errors map by
-kind: parser 102, a missing table 208, a missing column 207, conversion 245; the rest are 50000 with DuckDB's message.
+kind: parser 102, a missing table 208, a missing column 207, conversion 245, constraints 2627, 515 and 547, a write conflict 3960; the
+rest are 50000 with DuckDB's message.
 
 ### The codecs: a submodule
 
@@ -183,7 +197,7 @@ Each is a pull request that leaves the tree working:
 1. the submodule, the stubs, the vcpkg dependencies, chunk to rows with a C++ test: proves the build on all platforms first - **done**;
 2. listener, TLS, login, `tsql_login`, a batch without MARS; a cancel and a connection reset too, since both came with the
    reading thread - **done**;
-3. MARS, transactions;
+3. MARS, transactions - **done**;
 4. calls with parameters, prepared handles, the describe procedures; the dialect takes declared types;
 5. the hooks, throttling, `tsql_connections`, the sanitizer job.
 

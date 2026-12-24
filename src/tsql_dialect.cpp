@@ -1,4 +1,5 @@
 #include "tsql_dialect.hpp"
+#include "tds_session.hpp"
 #include "tsql_tokenizer.hpp"
 
 #include "duckdb/common/exception/parser_exception.hpp"
@@ -342,7 +343,8 @@ void CheckOption(const string &option, const string &value) {
 	    {"ANSI_DEFAULTS", "ON"},
 	    {"ANSI_NULLS", "ON"},
 	    {"CONCAT_NULL_YIELDS_NULL", "ON"},
-	    {"IMPLICIT_TRANSACTIONS", "OFF"},
+	    // on only through a door, see TsqlParse
+	    {"IMPLICIT_TRANSACTIONS", nullptr},
 	    {"FMTONLY", "OFF"},
 	    {"NOEXEC", "OFF"},
 	    {"PARSEONLY", "OFF"},
@@ -413,7 +415,48 @@ arena_ptr<TransformResultValue> FinalizeSet(PEGTransformer &transformer, ParseRe
 	return transformer.MakeResult<unique_ptr<SQLStatement>>(std::move(multi));
 }
 
+//===--------------------------------------------------------------------===//
+// BEGIN, COMMIT and ROLLBACK [TRAN[SACTION] [name]]
+//===--------------------------------------------------------------------===//
+
+// TransactionStatement <- TsqlIfOpen? TsqlTransactionCommand
+arena_ptr<TransformResultValue> FinalizeTransaction(PEGTransformer &transformer, ParseResult &parse_result) {
+	auto &list = parse_result.Cast<ListParseResult>();
+	auto condition = OptionalChild(list, 0);
+	vector<string> words;
+	if (condition) {
+		CollectWords(*condition, words);
+		if (words != vector<string> {"IF", "@@TRANCOUNT", ">", "0"}) {
+			throw ParserException("IF is supported only as IF @@TRANCOUNT > 0 before COMMIT or ROLLBACK");
+		}
+		words.clear();
+	}
+	// the keyword, TRAN or WORK, the name
+	CollectWords(list.GetChild(1), words);
+	if (words[0] == "SAVE") {
+		throw NotImplementedException("Savepoints are not supported");
+	}
+	auto type = words[0] == "BEGIN"    ? TransactionType::BEGIN_TRANSACTION
+	            : words[0] == "COMMIT" ? TransactionType::COMMIT
+	                                   : TransactionType::ROLLBACK;
+	auto statement = make_uniq<TsqlTransactionStatement>(type);
+	statement->only_if_open = condition;
+	if (words.size() > 2) {
+		statement->name = words[2];
+	}
+	unique_ptr<SQLStatement> result = std::move(statement);
+	return transformer.MakeResult<unique_ptr<SQLStatement>>(std::move(result));
+}
+
 } // namespace
+
+TsqlTransactionStatement::TsqlTransactionStatement(TransactionType type)
+    : TransactionStatement(make_uniq<TransactionInfo>(type)) {
+}
+
+unique_ptr<SQLStatement> TsqlTransactionStatement::Copy() const {
+	return unique_ptr<TsqlTransactionStatement>(new TsqlTransactionStatement(*this));
+}
 
 //===--------------------------------------------------------------------===//
 // The grammar
@@ -494,6 +537,18 @@ void TsqlDialect::ApplyGrammarChanges(GrammarChangesInput &input) {
 	grammar.AddRule("TsqlSetValueWord <- NumberLiteral / StringLiteral / ColId");
 	grammar.PrependChoice("Statement", "TsqlSetStatement");
 
+	// transactions: a bare BEGIN starts a block in T-SQL
+	grammar.ReplaceRule("TransactionStatement <- TsqlIfOpen? TsqlTransactionCommand", Start<FinalizeTransaction>);
+	grammar.AddRule("TsqlIfOpen <- 'IF' ColId '>' NumberLiteral");
+	grammar.AddRule("TsqlTransactionCommand <- TsqlBeginTransaction / TsqlSaveTransaction / TsqlEndTransaction");
+	grammar.AddRule("TsqlTransactionWord <- 'TRANSACTION' / 'TRAN'");
+	grammar.AddRule("TsqlBeginTransaction <- 'BEGIN' TsqlTransactionWord ColId?");
+	grammar.AddRule("TsqlSaveTransaction <- 'SAVE' TsqlTransactionWord ColId");
+	grammar.AddRule("TsqlEndTransaction <- TsqlEndWord TsqlEndWhat?");
+	grammar.AddRule("TsqlEndWord <- 'COMMIT' / 'ROLLBACK'");
+	grammar.AddRule("TsqlEndWhat <- 'WORK' / TsqlNamedTransaction");
+	grammar.AddRule("TsqlNamedTransaction <- TsqlTransactionWord ColId?");
+
 	// DML: INTO and FROM are optional in T-SQL
 	grammar.ReplaceRule("InsertStatement <- WithClause? 'INSERT' OrAction? 'INTO'? InsertTarget ByNameOrPosition? "
 	                    "InsertColumnList? OverridingClause? InsertValues OnConflictClause? ReturningClause?",
@@ -548,6 +603,15 @@ vector<unique_ptr<SQLStatement>> TsqlParse(ClientContext &context, ParserOptions
 	vector<unique_ptr<SQLStatement>> result;
 	for (auto &statement : parser.statements) {
 		Flatten(std::move(statement), result);
+	}
+	if (!door::TdsConnectionState::Get(context)) {
+		for (auto &statement : result) {
+			if (statement->type == StatementType::SET_STATEMENT &&
+			    statement->Cast<SetStatement>().name == "tsql_set_implicit_transactions" &&
+			    !StringUtil::Contains(statement->ToString(), "'OFF'")) {
+				throw ParserException("SET IMPLICIT_TRANSACTIONS ON is supported only through a door");
+			}
+		}
 	}
 	return result;
 }
