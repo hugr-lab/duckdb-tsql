@@ -4,7 +4,8 @@ project(TsqlExtension)
 
 set_extension_version_sources(tsql src/tsql_extension.cpp)
 
-# --- The TDS codecs: files of mssql-extension, compiled as they are (spec 002) ---
+# --- The TDS codecs: files of mssql-extension, compiled as they are (spec 002)
+# ---
 set(MSSQL_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/third_party/mssql-extension)
 if(NOT EXISTS ${MSSQL_ROOT}/src/copy/bcp_writer.cpp)
   message(
@@ -68,7 +69,8 @@ set(MSSQL_CODEC_SOURCES
     tds/tds_types.cpp)
 list(TRANSFORM MSSQL_CODEC_SOURCES PREPEND ${MSSQL_ROOT}/src/)
 
-# GCC for Win64 does not realign the stack for the x86 code-page kernels: as mssql-extension's own CMakeLists.txt
+# GCC for Win64 does not realign the stack for the x86 code-page kernels: as
+# mssql-extension's own CMakeLists.txt
 if(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
   include(CheckCXXCompilerFlag)
   check_cxx_compiler_flag("-Wa,-muse-unaligned-vector-move"
@@ -84,11 +86,11 @@ if(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
       PROPERTIES COMPILE_DEFINITIONS MSSQL_CODE_PAGE_NO_X86_KERNELS)
   endif()
 endif()
-# UBSan's vptr check would need the type information of mssql-extension's catalog
+# UBSan's vptr check would need the type information of mssql-extension's
+# catalog
 if(NOT MSVC)
-  set_source_files_properties(
-    ${MSSQL_ROOT}/src/copy/target_resolver.cpp
-    PROPERTIES COMPILE_OPTIONS "-fno-sanitize=vptr")
+  set_source_files_properties(${MSSQL_ROOT}/src/copy/target_resolver.cpp
+                              PROPERTIES COMPILE_OPTIONS "-fno-sanitize=vptr")
 endif()
 
 include_directories(src/include)
@@ -104,7 +106,8 @@ build_extension_library(
   src/mssql_codec_stubs.cpp
   ${MSSQL_CODEC_SOURCES})
 target_include_directories(tsql_extension PRIVATE ${MSSQL_ROOT}/src/include)
-target_link_libraries(tsql_extension OpenSSL::SSL OpenSSL::Crypto simdutf::simdutf)
+target_link_libraries(tsql_extension OpenSSL::SSL OpenSSL::Crypto
+                      simdutf::simdutf)
 
 install(
   TARGETS tsql_extension
@@ -113,10 +116,13 @@ install(
   ARCHIVE DESTINATION "${INSTALL_LIB_DIR}")
 
 # --- C++ tests of what SQL cannot reach (make test-cpp) ---
-if(BUILD_UNITTESTS AND NOT EXTENSION_TESTS_ONLY AND NOT EMSCRIPTEN)
+if(BUILD_UNITTESTS
+   AND NOT EXTENSION_TESTS_ONLY
+   AND NOT EMSCRIPTEN)
   add_executable(tsql_cpp_test test/cpp/test_row_stream.cpp)
-  target_include_directories(tsql_cpp_test PRIVATE ${MSSQL_ROOT}/src/include
-            ${DuckDB_SOURCE_DIR}/extension/core_functions/include)
+  target_include_directories(
+    tsql_cpp_test PRIVATE ${MSSQL_ROOT}/src/include
+                          ${DuckDB_SOURCE_DIR}/extension/core_functions/include)
   target_link_libraries(tsql_cpp_test tsql_extension core_functions_extension
                         duckdb_static)
 endif()

@@ -10,8 +10,7 @@ on:
   push:
     branches:
       - main
-    tags:
-      - 'v*'
+    # tags are release.yml's: the same build, followed by the GitHub release
 
 concurrency:
   group: distribution-${{ github.ref }}
@@ -26,9 +25,8 @@ jobs:
       extension_name: tsql
       duckdb_version: v2.0.1
       ci_tools_version: v2.0-cyanoptera
-      # wasm is out: the extension is the TDS door as much as the dialect, and a browser tab has no socket
-      # to listen on
-      exclude_archs: 'wasm_mvp;wasm_eh;wasm_threads'
+      # the platforms of mssql-extension, whose codecs are compiled in; no wasm: the door listens on a socket
+      exclude_archs: 'osx_amd64;windows_arm64;wasm_mvp;wasm_eh;wasm_threads'
 
   code-quality-check:
     name: Code Quality Check

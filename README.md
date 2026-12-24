@@ -14,7 +14,7 @@ SELECT tsql_transpile('SELECT TOP 5 * FROM [dbo].[orders] WHERE created >= DATEA
 ```
 
 **Status**: a prototype (2026-12). The dialect parses most of T-SQL's query and DML surface (CTEs, subqueries, TOP,
-OFFSET/FETCH, MERGE, EXEC); the door exists as a bench proxy only. Built against DuckDB v2.0.1.
+OFFSET/FETCH, MERGE, EXEC); the door is being built ([spec 002](specs/002-tds-door/spec.md)): so far the encoding of results. Built against DuckDB v2.0.1.
 
 ## Layout
 
@@ -22,6 +22,7 @@ OFFSET/FETCH, MERGE, EXEC); the door exists as a bench proxy only. Built against
 | --- | --- |
 | `src/` | the extension: tokenizer (lexical rewrites), dialect (grammar delta), rewriter (functions, variables, collations), entry point |
 | `test/sql/` | sqllogictests: parsing (`tsql_transpile`) and execution through the `TSQL` marker |
+| `test/cpp/` | C++ tests of what SQL cannot reach |
 | `docs/design.md` | the design: dialect, door, authentication, acl and hugr integration, SQL Server recipes, what clients send |
 | `specs/` | one spec per feature: [specs/README.md](specs/README.md) |
 | `bench/` | a logging TDS proxy, SQL Server scenarios, Entra and Azure recipes, captures - see [bench/README.md](bench/README.md) |
@@ -29,11 +30,16 @@ OFFSET/FETCH, MERGE, EXEC); the door exists as a bench proxy only. Built against
 ## Build and test
 
 ```sh
-git submodule update --init            # duckdb (v2.0.1) and extension-ci-tools (v2.0-cyanoptera)
+git submodule update --init            # duckdb (v2.0.1), extension-ci-tools and mssql-extension
+make vcpkg-setup                       # once: openssl and simdutf come from vcpkg
 GEN=ninja make
 build/release/test/unittest 'test/sql/*'
+make test-cpp
 scripts/ci/smoke_load.sh               # the built file loads from outside the tree
 ```
+
+Platforms: Linux x64 and arm64, macOS arm64, Windows x64 (MSVC and MinGW), as mssql-extension. A tag `vX.Y.Z` that
+matches `description.yml` builds and publishes a release.
 
 ## License
 

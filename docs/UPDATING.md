@@ -8,9 +8,9 @@ as follows:
   - `./extension-ci-tools` should be set to the branch for that release: a per-release branch where one exists
     (`v1.5.6`), otherwise the release line's branch (`v2.0-cyanoptera` for 2.0.x).
 - Bump versions in `.github/workflows`
-  - `duckdb_version` in both jobs of `distribution.yml` should be set to the tag
+  - `duckdb_version` in both jobs of `distribution.yml` and in `release.yml` should be set to the tag
   - the reusable workflows (`_extension_distribution.yml`, `_extension_code_quality.yml`) and `ci_tools_version` in
-    `distribution.yml` should be set to the extension-ci-tools branch above
+    both files should be set to the extension-ci-tools branch above
 - Update the pin table in `CLAUDE.md` in the same commit: everything moves together.
 
 # API changes

@@ -20,13 +20,15 @@ the function catalog in `functions/`).
   | --- | --- | --- |
   | duckdb | submodule `duckdb/` | `v2.0.1` (`8d78114e90a`), the v2.0-cyanoptera line |
   | extension-ci-tools | submodule `extension-ci-tools/` | branch `v2.0-cyanoptera` |
-  | CI reusable workflows | `.github/workflows/distribution.yml` | `@v2.0-cyanoptera`, `duckdb_version: v2.0.1` |
+  | CI reusable workflows | `.github/workflows/distribution.yml`, `release.yml` | `@v2.0-cyanoptera`, `duckdb_version: v2.0.1` |
   | mssql-extension (the TDS codecs) | submodule `third_party/mssql-extension/` | `e6439962` on main; it must pin the same DuckDB version |
 
 - **Dependencies**: `openssl` and `simdutf` through vcpkg, at mssql-extension's overrides (openssl 3.6.0, simdutf 6.1.1):
   since DuckDB v2.0.1 two extensions built together may not override one port differently. A build directory configured
   without the vcpkg toolchain keeps taking the machine's own libraries: remove it (`smoke_load.sh` catches it).
-- **Platforms**: Linux, macOS, Windows; **no wasm** (the door needs sockets).
+- **Platforms**: those of mssql-extension - linux_amd64, linux_arm64, osx_arm64, windows_amd64, windows_amd64_mingw;
+  no wasm (the door needs sockets). `distribution.yml`, `release.yml` and `description.yml` name the excluded ones.
+- **Release**: set `version` and `ref` in `description.yml`, then tag `vX.Y.Z`: `release.yml` builds and publishes it.
 
 ## Project structure
 
@@ -46,7 +48,7 @@ bench/                   # a logging TDS proxy in front of SQL Server 2025, scen
                          #   captures of what clients send (bench/README.md)
 docs/design.md           # the design
 specs/                   # one lightweight spec per feature, NNN-slug/spec.md (specs/README.md)
-scripts/ci/              # smoke_load.sh, assert_ran.sh
+scripts/ci/              # smoke_load.sh, assert_ran.sh, prune_vcpkg_cache.sh
 design/                  # LOCAL, gitignored: research topics NNN-topic/
 ```
 

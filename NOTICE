@@ -1,5 +1,5 @@
 duckdb-tsql (the tsql extension)
-Copyright (c) 2026 hugr lab - Business Source License 1.1, see LICENSE.
+Copyright (c) 2026 Vladimir Gribanov, trading as hugr lab - Business Source License 1.1, see LICENSE.
 
 Parts of this repository come from others under the MIT license and keep it:
 
@@ -9,9 +9,9 @@ Parts of this repository come from others under the MIT license and keep it:
   the extension as they are; CMakeLists.txt lists them.
 - .clang-format, .clang-tidy and .editorconfig, copied from DuckDB.
 
-The submodules keep their own terms: duckdb (MIT, Stichting DuckDB Foundation), mssql-extension (MIT, hugr lab), and extension-ci-tools (DuckDB's build
-tooling, which carries no license file; it only builds, nothing of it is in the extension). The built extension
-contains code compiled from DuckDB's headers under DuckDB's license, and links simdutf (Apache-2.0 or MIT) and OpenSSL
+The submodules keep their own terms: duckdb (MIT, Stichting DuckDB Foundation), mssql-extension (MIT, hugr lab), and
+extension-ci-tools (DuckDB's build tooling, which carries no license file; it only builds, nothing of it is in the
+extension). The built extension contains code compiled from DuckDB's headers under DuckDB's license, and links simdutf (Apache-2.0 or MIT) and OpenSSL
 (Apache-2.0) from vcpkg.
 
 -------------------------------------------------------------------------------------------------------------
