@@ -27,8 +27,10 @@
 #include "duckdb/parser/parsed_data/create_table_info.hpp"
 #include "duckdb/parser/parsed_data/create_view_info.hpp"
 #include "duckdb/parser/statement/call_statement.hpp"
+#include "duckdb/parser/statement/copy_statement.hpp"
 #include "duckdb/parser/statement/create_statement.hpp"
 #include "duckdb/parser/statement/delete_statement.hpp"
+#include "duckdb/parser/statement/explain_statement.hpp"
 #include "duckdb/parser/statement/insert_statement.hpp"
 #include "duckdb/parser/statement/merge_into_statement.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
@@ -484,6 +486,16 @@ public:
 			break;
 		case StatementType::CREATE_STATEMENT:
 			Create(*statement.Cast<CreateStatement>().info);
+			break;
+		case StatementType::COPY_STATEMENT: {
+			auto &copy = *statement.Cast<CopyStatement>().info;
+			if (copy.select_statement) {
+				Node(*copy.select_statement);
+			}
+			break;
+		}
+		case StatementType::EXPLAIN_STATEMENT:
+			Statement(*statement.Cast<ExplainStatement>().stmt);
 			break;
 		default:
 			break;

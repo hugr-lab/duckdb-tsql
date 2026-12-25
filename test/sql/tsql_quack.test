@@ -1,0 +1,226 @@
+# name: test/sql/tsql_quack.test
+# description: QUACK <text>: DuckDB's own SQL in the place of T-SQL (spec 005)
+# group: [sql]
+
+require tsql
+
+statement ok
+CREATE TABLE o(id INTEGER, quack INTEGER, l INTEGER[])
+
+statement ok
+INSERT INTO o VALUES (1, -2, [10, 20]), (3, -4, [30]), (NULL, 0, NULL)
+
+# what the dialect has no words for, or gives another meaning
+query III
+TSQL $x$QUACK FROM o SELECT l[1], id / 2, 7 ^ 2 WHERE id IS NOT NULL ORDER BY ALL$x$
+----
+10	0.5	49.0
+30	1.5	49.0
+
+query I
+TSQL $x$QUACK SELECT id FROM o ORDER BY id$x$
+----
+1
+3
+NULL
+
+query II
+TSQL $x$QUACK SELECT * EXCLUDE (l) FROM o QUALIFY row_number() OVER (ORDER BY id) = 1$x$
+----
+1	-2
+
+# the first word, in any case, after spaces and comments
+foreach head quack QuAcK /**/QUACK /*_/*_*/_--_*/_QUACK QUACK/**/
+
+query I
+SELECT tsql_transpile(replace('{head} SELECT [1, 2]', '_', ' '))
+----
+SELECT list_value(1, 2)
+
+endloop
+
+query I
+SELECT tsql_transpile(E'-- a comment\n\t QUACK\nSELECT [1]')
+----
+SELECT list_value(1)
+
+# elsewhere it is a name like any other
+query I
+TSQL 'SELECT TOP 1 quack FROM o ORDER BY id DESC'
+----
+-4
+
+query I
+TSQL 'SELECT TOP 1 [quack] AS quack FROM o quack ORDER BY quack.id DESC'
+----
+-4
+
+foreach text QUACK QUACKS_SELECT_1 'QUACK'_SELECT_1 "QUACK"_SELECT_1 QUACK;_SELECT_1
+
+statement error
+SELECT tsql_transpile(replace($t${text}$t$, '_', ' '))
+----
+syntax error
+
+endloop
+
+statement error
+TSQL 'SELECT 1; QUACK SELECT 2'
+----
+syntax error
+
+# T-SQL is not read after it
+statement error
+TSQL 'QUACK SELECT TOP 1 id FROM o'
+----
+syntax error
+
+# nor what extensions add to the grammar, the statement around it included
+statement error
+TSQL $x$QUACK TSQL 'SELECT 1'$x$
+----
+syntax error
+
+# variables: @name wherever T-SQL would read one
+query III
+TSQL 'QUACK SELECT @a + 1, @A+@b,-@b' (a := -5, b := 2)
+----
+-4	-3	-2
+
+query I
+TSQL 'QUACK SELECT id FROM o WHERE id=@id AND id>=@id AND id<@max' (id := 3, max := 10)
+----
+3
+
+# keywords and other letters
+query II
+TSQL 'QUACK SELECT @date::DATE, @имя' (date := '2025-12-25', имя := 'x')
+----
+2025-12-25	x
+
+query I
+TSQL 'QUACK SELECT $a' (a := 1)
+----
+1
+
+# strings, names, comments and dollars keep their @
+query IIII
+TSQL $x$QUACK SELECT '@a' || E'\'@a', $$@a$$, 1 AS "@a" /* @a */, @a -- @a$x$ (a := 7)
+----
+@a'@a	@a	1	7
+
+# the absolute value of what is no variable
+query IIII
+TSQL $x$QUACK SELECT @ quack, @(quack), @ -5, @"quack" FROM o WHERE id = 1$x$
+----
+2	2	5	2
+
+query I
+TSQL $x$QUACK SELECT [1, 2] @> [1]$x$
+----
+true
+
+statement error
+TSQL 'QUACK SELECT @a' (b := 1)
+----
+Must declare the scalar variable "@a"
+
+statement error
+TSQL 'QUACK SELECT @@SPID'
+----
+Scalar Function with name @@ does not exist
+
+# the values through the API
+statement ok
+PREPARE q AS TSQL 'QUACK SELECT @a::INTEGER + 1 AS x'
+
+query I
+EXECUTE q(a := 41)
+----
+42
+
+# several statements
+query I
+SELECT replace(tsql_transpile('QUACK CREATE TABLE q AS FROM o; INSERT INTO q FROM q; FROM q'), chr(10), ' ')
+----
+CREATE TABLE q AS SELECT * FROM o; INSERT INTO q SELECT * FROM q; SELECT * FROM q
+
+statement ok
+TSQL 'QUACK CREATE TABLE q AS FROM o; INSERT INTO q FROM q'
+
+query I
+SELECT count(*) FROM q
+----
+6
+
+query I
+SELECT tsql_transpile('QUACK ')
+----
+(empty)
+
+# transactions are T-SQL's
+foreach text BEGIN BEGIN_TRANSACTION COMMIT ROLLBACK ABORT SELECT_1;_COMMIT START_TRANSACTION PREPARE_p_AS_ROLLBACK
+
+statement error
+SELECT tsql_transpile(replace('QUACK {text}', '_', ' '))
+----
+Parser Error
+
+endloop
+
+statement error
+TSQL 'QUACK COMMIT'
+----
+transactions are begun and ended in T-SQL
+
+# the connection's settings hold
+statement ok
+SET integer_division = true
+
+query I
+TSQL 'QUACK SELECT 7 / 2'
+----
+3
+
+statement ok
+RESET integer_division
+
+# the place of an error counts the word
+statement error
+TSQL $x$QUACK SELECT 1 SELEC$x$ FROM
+----
+syntax error
+
+# variables below COPY and EXPLAIN
+statement ok
+TSQL 'QUACK COPY (SELECT id, @a AS a FROM o WHERE id = @id) TO ''{TEST_DIR}/quack.csv''' (a := 'x', id := 3)
+
+query II
+FROM '{TEST_DIR}/quack.csv'
+----
+3	x
+
+statement ok
+TSQL 'QUACK EXPLAIN SELECT @a' (a := 1)
+
+query II
+TSQL 'QUACK PIVOT (SELECT id, 1 AS one FROM o WHERE id > @a) ON id IN (1, 3) USING sum(one)' (a := 0)
+----
+1	1
+
+# DuckDB's own refusal
+statement error
+TSQL 'QUACK PIVOT (SELECT id, 1 AS one FROM o WHERE id > @a) ON id USING sum(one)' (a := 0)
+----
+cannot have parameters in their source
+
+# and T-SQL below them is rewritten once, as anywhere
+query I
+SELECT tsql_transpile('EXPLAIN SELECT TOP 1 LEN(@a) FROM o ORDER BY id')
+----
+EXPLAIN SELECT length(rtrim($a)) FROM o ORDER BY id ASC NULLS FIRST LIMIT 1
+
+query I
+SELECT tsql_transpile('COPY (SELECT TOP 1 LEN(@a) FROM o ORDER BY id) TO ''x.csv''') LIKE 'COPY (SELECT length(rtrim($a)) FROM o ORDER BY id ASC NULLS FIRST LIMIT 1) TO %'
+----
+true

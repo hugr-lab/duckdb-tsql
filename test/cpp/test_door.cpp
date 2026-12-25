@@ -24,6 +24,7 @@
 #include "duckdb/parser/peg/transformer/peg_transformer.hpp"
 #include "duckdb/parser/statement/multi_statement.hpp"
 #include "duckdb/parser/statement/set_statement.hpp"
+#include "tds_connection.hpp"
 #include "tds_login.hpp"
 #include "tds_platform.hpp"
 #include "tds_session.hpp"
@@ -967,7 +968,51 @@ static void TestLogin() {
 	      "the log has no passwords");
 }
 
+//! Who comes back for another turn does not pass one who waits: with that the first clients of many ran out of time
+static void TestPasswordTurns() {
+	Server server;
+	auto socket = Dial(server.port);
+	TdsPasswordChecks checks;
+	for (idx_t i = 0; i < TdsPasswordChecks::MAX_AT_ONCE; i++) {
+		checks.Begin(*socket);
+	}
+	for (idx_t i = 0; i < 5; i++) {
+		atomic<bool> had_turn {false};
+		std::thread waiting([&] {
+			checks.Begin(*socket);
+			had_turn = true;
+			checks.End();
+		});
+		std::this_thread::sleep_for(std::chrono::milliseconds(100));
+		checks.End();
+		checks.Begin(*socket);
+		const bool in_order = had_turn;
+		checks.End();
+		waiting.join();
+		checks.Begin(*socket);
+		Check(in_order, "the one who waited has the first turn");
+		if (!in_order) {
+			break;
+		}
+	}
+	// one who gives up leaves the queue
+	auto gone = Dial(server.port);
+	std::thread leaving([&] {
+		try {
+			checks.Begin(*gone);
+			Check(false, "a turn for a killed socket");
+		} catch (std::exception &) {
+		}
+	});
+	std::this_thread::sleep_for(std::chrono::milliseconds(100));
+	gone->Kill();
+	leaving.join();
+	checks.End();
+	checks.Begin(*socket);
+}
+
 static void TestPasswords() {
+	TestPasswordTurns();
 	const idx_t at_once = 4;
 	// the quickest of a few: a busy machine must not make the limit look broken
 	double check = 1000;
@@ -2202,6 +2247,59 @@ static void TestCalls() {
 	}
 }
 
+//! QUACK <text>: DuckDB's own SQL in every place of a T-SQL text
+static void TestQuack() {
+	using numbers = vector<uint32_t>;
+	using texts = vector<string>;
+	Server server;
+	Client client(server.port);
+	client.SignIn();
+	auto batch = client.Batch("QUACK FROM range(3) SELECT sum(range)::INTEGER AS x; SELECT [1, 2][2] AS y");
+	Check(batch.values == texts {"3", "2"} && batch.errors.empty(), "a batch: " + batch.error_text);
+	Check(client.Batch("SELECT 1::INTEGER AS quack").values == texts {"1"}, "T-SQL after it");
+
+	// a linked server makes @P1 of ?
+	auto call = client.Call(Rpc("sp_executesql")
+	                            .Add("QUACK SELECT (@P1 + 1)::VARCHAR AS x, '@P1' AS y, @P2 AS z")
+	                            .Add("@P1 int,@P2 nvarchar(6)")
+	                            .Add(-5)
+	                            .Add("ж"));
+	Check(call.values == texts {"-4", "@P1", "ж"}, "a call: " + call.error_text);
+	Check(client.Call(Rpc("sp_executesql").Add("QUACK SELECT @b AS x").Add("@a int").Add(1)).errors == numbers {137},
+	      "an undeclared variable");
+	auto prepared = client.Call(Rpc("sp_prepare").AddNull("", 1).Add("@a int").Add("QUACK SELECT @a + 1 AS x"));
+	Check(prepared.columns == texts {"x"} && prepared.handle, "sp_prepare: " + prepared.error_text);
+	auto handle = static_cast<int32_t>(prepared.handle.value_or(0));
+	for (auto value : {5, 41}) {
+		Check(client.Call(Rpc("sp_execute").Add(handle).Add(value)).values == texts {to_string(value + 1)},
+		      "sp_execute");
+	}
+	auto described = client.Call(Rpc("sp_describe_first_result_set").Add("QUACK FROM sales.o"));
+	Check(described.rows == 1 && described.errors.empty(), "a description: " + described.error_text);
+
+	// the session is the client's, and its transactions are begun in T-SQL
+	Check(client.Call(Rpc("sp_executesql").Add("QUACK USE sales; SELECT x FROM o")).values == texts {"7"}, "USE");
+	Check(client.Batch("SELECT DB_NAME()").values == texts {"memory"}, "of a call ends with it");
+	for (string text : {"QUACK BEGIN", "QUACK SELECT 1; COMMIT", "/* */ quack ROLLBACK"}) {
+		auto refused = client.Batch(text);
+		Check(refused.errors.size() == 1 && refused.rows == 0, text);
+	}
+	client.Batch("BEGIN TRANSACTION");
+	client.Batch("QUACK INSERT INTO sales.o VALUES (8)");
+	Check(client.Batch("QUACK SELECT count(*)::INTEGER AS x FROM sales.o").values == texts {"2"}, "in a transaction");
+	Check(client.Batch("SELECT @@TRANCOUNT AS x").values == texts {"1"}, "that stays open");
+	client.Batch("ROLLBACK");
+	Check(client.Batch("QUACK SELECT count(*)::INTEGER AS x FROM sales.o").values == texts {"1"}, "and is rolled back");
+	auto wrong = client.Batch("QUACK\nSELEC 1");
+	Check(wrong.errors == numbers {102} && StringUtil::Contains(wrong.error_text, "LINE 2: SELEC 1"),
+	      "the place of an error: " + wrong.error_text);
+
+	MarsClient mars(server.port);
+	mars.SendBatch(0, MANY_ROWS);
+	Check(mars.Batch(1, "QUACK SELECT 5::INTEGER AS x").values == texts {"5"}, "beside a reader");
+	Check(mars.ReadAnswer(0).rows == 100000, "which goes on");
+}
+
 static void TestMalformed() {
 	Server server;
 	auto drops = [&](const string &what, const TdsBytes &bytes) {
@@ -2716,6 +2814,10 @@ static void TestPlatform() {
 			Check(toy->Has(toy->written, "TSQL $tsql$SELECT x FROM o$tsql$"), "is the client's");
 			Check(client.Batch("SELECT 1::INTEGER AS x SELECT 2::INTEGER AS x").values == texts {"1", "2"},
 			      "several statements");
+			Check(client.Batch("QUACK FROM o").values == texts {"7"} &&
+			          toy->Has(toy->written, "TSQL $tsql$QUACK FROM o$tsql$"),
+			      "DuckDB's own SQL");
+			Check(client.Batch("QUACK SELECT 1 AS forbidden").errors == numbers {50000}, "is decided too");
 			Check(client.Batch("USE memory").errors.empty() && client.Batch("SET NOCOUNT ON").errors.empty(),
 			      "USE and SET");
 			auto refused = client.Batch("SELECT 1 AS forbidden");
@@ -2979,6 +3081,7 @@ int main(int argc, char **argv) {
 	                                                           {"limits", TestLimits},
 	                                                           {"declarations", TestDeclarations},
 	                                                           {"calls", TestCalls},
+	                                                           {"quack", TestQuack},
 	                                                           {"malformed", TestMalformed},
 	                                                           {"stop", TestStop},
 	                                                           {"close", TestClose}};

@@ -49,4 +49,4 @@ A fix or a small change needs no spec of its own: it updates the spec whose beha
 | [002](002-tds-door/spec.md) | the TDS door: logins, sessions, batches and parameters | accepted |
 | [003](003-varchar-length/spec.md) | varchar(n): the length of text | implemented |
 | [004](004-tsql-statement/spec.md) | the TSQL statement: T-SQL is read by the PEG grammars only | accepted |
-| [005](005-quack/spec.md) | QUACK: DuckDB's own SQL through the door | accepted |
+| [005](005-quack/spec.md) | QUACK: DuckDB's own SQL through the door | implemented |
