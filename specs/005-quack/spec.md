@@ -1,6 +1,6 @@
 # Spec 005: QUACK - DuckDB's own SQL through the door
 
-- **Status**: draft
+- **Status**: accepted
 - **Date**: 2026-12-25
 - **Author**: hugr-lab
 
