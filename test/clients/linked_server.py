@@ -159,13 +159,18 @@ try:
     run("SET SHOWPLAN_ALL ON")
     plan = [row[0] for row in run(PUSHED) if "Remote Query" in row[0]]
     run("SET SHOWPLAN_ALL OFF")
-    check("one text for the join and the aggregate", (len(plan), "GROUP BY" in plan[0] and "tsql_test_other" in plan[0]),
-          (1, True))
+    check(
+        "one text for the join and the aggregate",
+        (len(plan), "GROUP BY" in plan[0] and "tsql_test_other" in plan[0]),
+        (1, True),
+    )
     fails(f"SELECT * FROM {SERVER}.tsql_test.dbo.nosuch", 7314)
 
     for number, (kind, value, expected) in enumerate(TYPES):
         try:
-            at_door(f"CREATE TABLE tsql_test.k{number} AS SELECT 1 AS n, ({value})::{kind} AS x UNION ALL SELECT 2, NULL")
+            at_door(
+                f"CREATE TABLE tsql_test.k{number} AS SELECT 1 AS n, ({value})::{kind} AS x UNION ALL SELECT 2, NULL"
+            )
             rows = run(f"SELECT x FROM {SERVER}.tsql_test.dbo.k{number} ORDER BY n")
             got = rows[0][0]
             check(kind, str(got) if isinstance(expected, str) else got, expected)
