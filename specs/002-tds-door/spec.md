@@ -222,7 +222,7 @@ rest are 50000 with DuckDB's message.
 | wire: PRELOGIN, LOGIN7, SMP, call parsing, malformed input | a C++ test with its own small client, on every platform |
 | real clients: ODBC and FreeTDS from Python, go-mssqldb | the Linux CI job, compared with output recorded from SQL Server 2025 |
 | SqlClient, JDBC, `sqlcmd`, a linked server | the bench, needs Docker |
-| ASan with UBSan, and TSan, with the mutation fuzzers | a separate Linux job on every pull request: our code and the door's test, against the release's prebuilt libduckdb |
+| ASan with UBSan, and TSan, with the mutation fuzzers | a separate Linux job on every pull request: our code and the door's test, against the release's prebuilt libduckdb (`scripts/ci/sanitize.sh`) |
 | the platform | a C++ test with a toy one: refusals, each connection bound, a session ended during a query, `Close` exactly once, another version |
 
 The clients run **the same program against SQL Server 2025 and against the door** and the outputs are compared line by line. The
@@ -246,7 +246,7 @@ Each is a pull request that leaves the tree working:
 4. calls with parameters, prepared handles, the describe procedures; the dialect takes declared types - **done**;
 5. the rest, each its own pull request:
    1. the door sends `TSQL <literal>` (spec 004, steps 1 and 2);
-   2. the sanitizer job;
+   2. the sanitizer job - **done**;
    3. at most 4 password checks at once;
    4. `tsql_connections`;
    5. the platform contract, with the toy platform;

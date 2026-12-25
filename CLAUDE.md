@@ -58,12 +58,13 @@ src/
   mssql_codec_stubs.cpp  # names the codec files mention and never call (spec 002)
   include/
 test/cpp/                # what SQL cannot reach (make test-cpp)
+test/sanitizers/         # a CMake project that builds it with a sanitizer (scripts/ci/sanitize.sh)
 test/sql/                # sqllogictests: parsing (tsql_transpile) and execution through TSQL
 bench/                   # a logging TDS proxy in front of SQL Server 2025, scenarios, Entra and Azure recipes,
                          #   captures of what clients send (bench/README.md)
 docs/design.md           # the design
 specs/                   # one lightweight spec per feature, NNN-slug/spec.md (specs/README.md)
-scripts/ci/              # smoke_load.sh, assert_ran.sh, prune_vcpkg_cache.sh
+scripts/ci/              # smoke_load.sh, assert_ran.sh, sanitize.sh, prune_vcpkg_cache.sh
 design/                  # LOCAL, gitignored, Russian: research NNN-topic/, SESSION-KICKOFF.md, tools/
 ```
 
@@ -79,6 +80,7 @@ build/release/test/unittest 'test/sql/*'    # the sqllogictest suite (what CI ru
 make test-cpp                               # the C++ tests
 scripts/ci/smoke_load.sh                    # the loadable, out of tree: tsql_transpile and a TSQL batch
 find src \( -name '*.cpp' -o -name '*.hpp' \) | xargs clang-format -i   # pin: clang_format==11.0.1 (pip)
+scripts/ci/sanitize.sh address|thread       # Linux: the C++ tests under ASan+UBSan or TSan, against the release's DuckDB
 make format-check                           # duckdb's format.py over src + test
 make tidy-check                             # clang-tidy over src; what the distribution's code-quality job runs
 ```

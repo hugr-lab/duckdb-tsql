@@ -1,5 +1,5 @@
-# CI, layout after hugr-lab/duckdb-acl and mssql-ducklake: lint and a Linux build-and-test on every PR, a
-# representative macOS build on merges to main and manual runs. Full platform coverage is distribution.yml's.
+# CI, layout after hugr-lab/duckdb-acl and mssql-ducklake: lint, a Linux build-and-test and the
+# sanitizers on every PR, a representative macOS build on merges to main and manual runs. Full platform coverage is distribution.yml's.
 #
 # The stack is pinned (CLAUDE.md): duckdb v2.0.1 and extension-ci-tools v2.0-cyanoptera, at the SHAs their
 # submodules name. A red build means our code or a pin bump, never a floating upstream.
@@ -127,6 +127,43 @@ jobs:
         with:
           name: tsql-linux_amd64
           path: build/release/extension/tsql/tsql.duckdb_extension
+
+  # our code instrumented, DuckDB from its release: the C++ tests, with their damaged messages (spec 002)
+  sanitizers:
+    name: Sanitizers (${{ matrix.sanitizer }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        # address comes with undefined behaviour
+        sanitizer: [address, thread]
+    env:
+      VCPKG_BINARY_SOURCES: 'clear;files,${{ github.workspace }}/vcpkg_bincache,readwrite'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build
+
+      - name: Setup vcpkg
+        run: make vcpkg-setup
+
+      # build-test-linux saves them
+      - name: Restore vcpkg binary packages
+        uses: actions/cache/restore@v6
+        with:
+          path: vcpkg_bincache
+          key: vcpkg-bincache-linux_amd64-${{ hashFiles('vcpkg.json') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            vcpkg-bincache-linux_amd64-${{ hashFiles('vcpkg.json') }}-
+            vcpkg-bincache-linux_amd64-
+
+      - name: Build and test
+        run: scripts/ci/sanitize.sh ${{ matrix.sanitizer }}
 
   build-test-osx:
     name: Build + test (osx_arm64)
