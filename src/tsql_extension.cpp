@@ -1,6 +1,7 @@
 #include "tsql_extension.hpp"
 #include "tds_door.hpp"
 #include "tds_session.hpp"
+#include "tsql_aggregate.hpp"
 #include "tsql_convert.hpp"
 #include "tsql_dialect.hpp"
 #include "tsql_metadata.hpp"
@@ -126,6 +127,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 	RegisterTsqlBinary(loader);
 	RegisterTsqlTextOf(loader);
 	RegisterTsqlConvert(loader);
+	RegisterTsqlAggregates(loader);
 	RegisterTsqlMetadata(loader);
 	door::RegisterTsqlDoor(loader);
 

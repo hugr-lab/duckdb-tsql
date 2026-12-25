@@ -54,13 +54,13 @@ SELECT "order", "it's", "a--b", "x]y" FROM "my table"
 query I
 SELECT tsql_transpile($tsql$SELECT @@SPID, @x, 0x1F2A FROM #tmp$tsql$)
 ----
-SELECT CAST(tsql_global('spid') AS SMALLINT), $x, CAST(from_hex('1F2A') AS TSQL_VARBINARY(2)) FROM "#tmp"
+SELECT CAST(tsql_global('spid') AS SMALLINT) AS "CAST(tsql_global('spid') AS SMALLINT)", $x AS "$x", CAST(from_hex('1F2A') AS TSQL_VARBINARY(2)) AS "CAST(from_hex('1F2A') AS TSQL_VARBINARY(2))" FROM (SELECT 1 AS tsql_1 FROM "#tmp") AS tsql_q
 
 # types
 query I
 SELECT tsql_transpile($tsql$SELECT CAST(a AS varchar(max)), CAST(b AS nvarchar(20)), CAST(c AS bit), CAST(d AS varbinary(max)) FROM t$tsql$)
 ----
-SELECT CAST(a AS TSQL_VARCHAR('max')), CAST(b AS TSQL_NVARCHAR(20)), CAST(c AS BOOLEAN), CAST(d AS TSQL_VARBINARY('max')) FROM t
+SELECT CAST(tsql_1 AS TSQL_VARCHAR('max')) AS "CAST(a AS TSQL_VARCHAR('max'))", CAST(tsql_2 AS TSQL_NVARCHAR(20)) AS "CAST(b AS TSQL_NVARCHAR(20))", tsql_3 AS "CAST(c AS BOOLEAN)", CAST(tsql_4 AS TSQL_VARBINARY('max')) AS "CAST(d AS TSQL_VARBINARY('max'))" FROM (SELECT a AS tsql_1, b AS tsql_2, CAST(c AS BOOLEAN) AS tsql_3, d AS tsql_4 FROM t) AS tsql_q
 
 # batch without semicolons
 query I
@@ -96,13 +96,13 @@ CALL dbo.p(1, 'two', c := 3);
 query I
 SELECT tsql_transpile($tsql$SELECT ISNULL(a, 0), IIF(b > 1, 'x', 'y'), LEN(c), CHARINDEX('a', c), CHARINDEX('a', c, 3), DATEADD(day, -30, GETDATE()), DATEDIFF(dd, d1, d2), DATEPART(weekday, d1), EOMONTH(d1), LOG(x), REPLICATE('-', 3) FROM t$tsql$)
 ----
-SELECT COALESCE(a, 0), tsql_text(CASE  WHEN ((b > 1)) THEN ('x') ELSE 'y' END), length(rtrim(c)), instr(c, 'a'), CASE  WHEN ((instr(substr(c, 3), 'a') = 0)) THEN (0) ELSE ((instr(substr(c, 3), 'a') + 3) - 1) END, (current_localtimestamp() + to_days(-30)), date_diff('day', d1, d2), (dayofweek(d1) + 1), last_day(d1), ln(x), repeat('-', 3) FROM t
+SELECT tsql_1 AS "COALESCE(a, 0)", tsql_text(CASE  WHEN ((tsql_2 > 1)) THEN ('x') ELSE 'y' END) AS "tsql_text(CASE  WHEN ((b > 1)) THEN ('x') ELSE 'y' END)", tsql_3 AS "length(rtrim(c))", tsql_4 AS "instr(c, 'a')", tsql_5 AS "CASE  WHEN ((instr(substr(c, 3), 'a') = 0)) THEN (0) ELSE ((instr(substr(c, 3), 'a') + 3) - 1) END", tsql_6 AS "(current_localtimestamp() + to_days(-30))", tsql_7 AS "date_diff('day', d1, d2)", tsql_8 AS "(dayofweek(d1) + 1)", tsql_9 AS "last_day(d1)", tsql_10 AS "ln(x)", tsql_11 AS "repeat('-', 3)" FROM (SELECT COALESCE(a, 0) AS tsql_1, b AS tsql_2, length(rtrim(c)) AS tsql_3, instr(c, 'a') AS tsql_4, CASE  WHEN ((instr(substr(c, 3), 'a') = 0)) THEN (0) ELSE ((instr(substr(c, 3), 'a') + 3) - 1) END AS tsql_5, (current_localtimestamp() + to_days(-30)) AS tsql_6, date_diff('day', d1, d2) AS tsql_7, (dayofweek(d1) + 1) AS tsql_8, last_day(d1) AS tsql_9, ln(x) AS tsql_10, repeat('-', 3) AS tsql_11 FROM t) AS tsql_q
 
 # nested CTE
 query I
 SELECT tsql_transpile($tsql$WITH outer_cte AS (WITH inner_cte AS (SELECT 1 AS n) SELECT n + 1 AS m FROM inner_cte) SELECT m FROM outer_cte$tsql$)
 ----
-WITH outer_cte AS (WITH inner_cte AS (SELECT 1 AS n) SELECT tsql_add(n, 1) AS m FROM inner_cte) SELECT m FROM outer_cte
+WITH outer_cte AS (WITH inner_cte AS (SELECT 1 AS n) SELECT tsql_add(tsql_1, 1) AS m FROM (SELECT n AS tsql_1 FROM inner_cte) AS tsql_q) SELECT m FROM outer_cte
 
 # the number and the default schema of a procedure
 query I

@@ -8,17 +8,17 @@ require tsql
 query T
 SELECT tsql_transpile($t$SELECT 'ab' AS a, N'ab', '', 0x01 FROM t WHERE x = 'ab' AND y IN (N'a', 'b') AND f('c') = N'z'$t$)
 ----
-SELECT CAST('ab' AS TSQL_VARCHAR(2)) AS a, CAST('ab' AS TSQL_NVARCHAR(2)), CAST('' AS TSQL_VARCHAR(1)), CAST(from_hex('01') AS TSQL_VARBINARY(1)) FROM t WHERE ((x = 'ab') AND (y IN (CAST('a' AS VARCHAR), 'b')) AND (f('c') = CAST('z' AS VARCHAR)))
+SELECT CAST('ab' AS TSQL_VARCHAR(2)) AS a, CAST('ab' AS TSQL_NVARCHAR(2)) AS "CAST('ab' AS TSQL_NVARCHAR(2))", CAST('' AS TSQL_VARCHAR(1)) AS "CAST('' AS TSQL_VARCHAR(1))", CAST(from_hex('01') AS TSQL_VARBINARY(1)) AS "CAST(from_hex('01') AS TSQL_VARBINARY(1))" FROM (SELECT 1 AS tsql_1 FROM t WHERE ((x = 'ab') AND (y IN (CAST('a' AS VARCHAR), 'b')) AND (f('c') = CAST('z' AS VARCHAR)))) AS tsql_q
 
 query T
 SELECT tsql_transpile($t$SELECT CASE WHEN x > 1 THEN 'many' END, CASE WHEN x > 1 THEN 1 ELSE 0 END, COALESCE(a, N'b'), UPPER(a), ISNULL(a, 'c') FROM t$t$)
 ----
-SELECT tsql_text(CASE  WHEN ((x > 1)) THEN ('many') ELSE NULL END), CASE  WHEN ((x > 1)) THEN (1) ELSE 0 END, tsql_text(COALESCE(a, CAST('b' AS VARCHAR))), tsql_text(upper(a)), tsql_text(COALESCE(a, 'c')) FROM t
+SELECT tsql_text(CASE  WHEN ((tsql_1 > 1)) THEN ('many') ELSE NULL END) AS "tsql_text(CASE  WHEN ((x > 1)) THEN ('many') ELSE NULL END)", tsql_2 AS "CASE  WHEN ((x > 1)) THEN (1) ELSE 0 END", tsql_text(COALESCE(tsql_3, CAST('b' AS VARCHAR))) AS "tsql_text(COALESCE(a, CAST('b' AS VARCHAR)))", tsql_text(upper(tsql_3)) AS "tsql_text(upper(a))", tsql_text(COALESCE(tsql_3, 'c')) AS "tsql_text(COALESCE(a, 'c'))" FROM (SELECT x AS tsql_1, CASE  WHEN ((x > 1)) THEN (1) ELSE 0 END AS tsql_2, a AS tsql_3 FROM t) AS tsql_q
 
 query T
 SELECT tsql_transpile($t$SELECT CAST(a AS nvarchar(max)), CAST(a AS ntext), CAST(a AS varchar(max)), CAST(a AS text), CAST(a AS national character varying(5)), CAST(a AS character(5)), CAST(a AS varbinary(8)), CAST(a AS varbinary), CAST(a AS [binary](3)), CAST(a AS varbinary(max)) FROM t$t$)
 ----
-SELECT CAST(a AS TSQL_NVARCHAR('max')), CAST(a AS TSQL_NVARCHAR('max')), CAST(a AS TSQL_VARCHAR('max')), CAST(a AS TSQL_VARCHAR('max')), CAST(a AS TSQL_NVARCHAR(5)), CAST(a AS TSQL_CHAR(5)), CAST(a AS TSQL_VARBINARY(8)), CAST(a AS TSQL_VARBINARY(30)), CAST(a AS TSQL_BINARY(3)), CAST(a AS TSQL_VARBINARY('max')) FROM t
+SELECT CAST(tsql_1 AS TSQL_NVARCHAR('max')) AS "CAST(a AS TSQL_NVARCHAR('max'))", CAST(tsql_1 AS TSQL_NVARCHAR('max')) AS "CAST(a AS TSQL_NVARCHAR('max'))", CAST(tsql_1 AS TSQL_VARCHAR('max')) AS "CAST(a AS TSQL_VARCHAR('max'))", CAST(tsql_1 AS TSQL_VARCHAR('max')) AS "CAST(a AS TSQL_VARCHAR('max'))", CAST(tsql_1 AS TSQL_NVARCHAR(5)) AS "CAST(a AS TSQL_NVARCHAR(5))", CAST(tsql_1 AS TSQL_CHAR(5)) AS "CAST(a AS TSQL_CHAR(5))", CAST(tsql_1 AS TSQL_VARBINARY(8)) AS "CAST(a AS TSQL_VARBINARY(8))", CAST(tsql_1 AS TSQL_VARBINARY(30)) AS "CAST(a AS TSQL_VARBINARY(30))", CAST(tsql_1 AS TSQL_BINARY(3)) AS "CAST(a AS TSQL_BINARY(3))", CAST(tsql_1 AS TSQL_VARBINARY('max')) AS "CAST(a AS TSQL_VARBINARY('max'))" FROM (SELECT a AS tsql_1 FROM t) AS tsql_q
 
 statement ok
 CREATE TABLE t AS SELECT 'row' AS s, 'code'::MSSQL_VARCHAR(10) AS m, 'big'::MSSQL_VARCHAR(8000) AS b, 7 AS i, DATE '2026-12-25' AS d, '\x01\x02'::BLOB AS x, 'e1b2c3d4-0001-0203-0405-060708090a0b'::UUID AS u

@@ -1136,6 +1136,7 @@ static void TestBatches() {
 	Check(number("SELECT nosuch FROM o") == 207, "207");
 	Check(number("SELECT CAST('x' AS int)") == 245, "245");
 	Check(number("SELECT 1/0") == 8134, "8134");
+	Check(number("SELECT SUM(x) FROM (SELECT 2147483647 AS x UNION ALL SELECT 1) q") == 8115, "8115");
 	Check(number("EXEC nosuch") == 2812, "2812");
 	Check(number("SELECT nosuch(1)") == 195, "195");
 	Check(number("USE nosuch") == 911, "911");

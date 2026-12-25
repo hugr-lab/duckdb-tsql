@@ -53,6 +53,8 @@ SqlServerError MapError(const ErrorData &error, StatementType statement) {
 		return {102, 15};
 	case ExceptionType::CONVERSION:
 		return {245, 16};
+	case ExceptionType::OUT_OF_RANGE:
+		return {8115, 16};
 	case ExceptionType::BINDER:
 		if (extra("error_subtype") == "COLUMN_NOT_FOUND") {
 			return {207, 16};

@@ -7,23 +7,23 @@ require tsql
 query T
 SELECT tsql_transpile($t$SELECT CAST(a AS varchar(5)), CONVERT(nvarchar(6), a), TRY_CAST(a AS [varchar](7)), TRY_CONVERT(sys.nvarchar(8), a) FROM t$t$)
 ----
-SELECT CAST(a AS TSQL_VARCHAR(5)), CAST(a AS TSQL_NVARCHAR(6)), TRY_CAST(a AS TSQL_VARCHAR(7)), TRY_CAST(a AS TSQL_NVARCHAR(8)) FROM t
+SELECT CAST(tsql_1 AS TSQL_VARCHAR(5)) AS "CAST(a AS TSQL_VARCHAR(5))", CAST(tsql_1 AS TSQL_NVARCHAR(6)) AS "CAST(a AS TSQL_NVARCHAR(6))", TRY_CAST(tsql_1 AS TSQL_VARCHAR(7)) AS "TRY_CAST(a AS TSQL_VARCHAR(7))", TRY_CAST(tsql_1 AS TSQL_NVARCHAR(8)) AS "TRY_CAST(a AS TSQL_NVARCHAR(8))" FROM (SELECT a AS tsql_1 FROM t) AS tsql_q
 
 # without a length 30; char is not padded
 query T
 SELECT tsql_transpile($t$SELECT CAST(a AS varchar), CAST(a AS nvarchar), CAST(a AS char(3)), CAST(a AS nchar(3)), CAST(a AS sysname) FROM t$t$)
 ----
-SELECT CAST(a AS TSQL_VARCHAR(30)), CAST(a AS TSQL_NVARCHAR(30)), CAST(a AS TSQL_CHAR(3)), CAST(a AS TSQL_NCHAR(3)), CAST(a AS TSQL_NVARCHAR(128)) FROM t
+SELECT CAST(tsql_1 AS TSQL_VARCHAR(30)) AS "CAST(a AS TSQL_VARCHAR(30))", CAST(tsql_1 AS TSQL_NVARCHAR(30)) AS "CAST(a AS TSQL_NVARCHAR(30))", CAST(tsql_1 AS TSQL_CHAR(3)) AS "CAST(a AS TSQL_CHAR(3))", CAST(tsql_1 AS TSQL_NCHAR(3)) AS "CAST(a AS TSQL_NCHAR(3))", CAST(tsql_1 AS TSQL_NVARCHAR(128)) AS "CAST(a AS TSQL_NVARCHAR(128))" FROM (SELECT a AS tsql_1 FROM t) AS tsql_q
 
 query T
 SELECT tsql_transpile($t$SELECT CAST(a AS character varying(3)), CAST(a AS national character varying(3)), CAST(a AS [nchar](3)), CAST(a AS national char(3)) FROM t$t$)
 ----
-SELECT CAST(a AS TSQL_VARCHAR(3)), CAST(a AS TSQL_NVARCHAR(3)), CAST(a AS TSQL_NCHAR(3)), CAST(a AS TSQL_NCHAR(3)) FROM t
+SELECT CAST(tsql_1 AS TSQL_VARCHAR(3)) AS "CAST(a AS TSQL_VARCHAR(3))", CAST(tsql_1 AS TSQL_NVARCHAR(3)) AS "CAST(a AS TSQL_NVARCHAR(3))", CAST(tsql_1 AS TSQL_NCHAR(3)) AS "CAST(a AS TSQL_NCHAR(3))", CAST(tsql_1 AS TSQL_NCHAR(3)) AS "CAST(a AS TSQL_NCHAR(3))" FROM (SELECT a AS tsql_1 FROM t) AS tsql_q
 
 query T
 SELECT tsql_transpile($t$SELECT CAST(a AS varchar(max)), CAST(a AS nvarchar(max)), CAST(a AS text), CAST(a AS ntext) FROM t$t$)
 ----
-SELECT CAST(a AS TSQL_VARCHAR('max')), CAST(a AS TSQL_NVARCHAR('max')), CAST(a AS TSQL_VARCHAR('max')), CAST(a AS TSQL_NVARCHAR('max')) FROM t
+SELECT CAST(tsql_1 AS TSQL_VARCHAR('max')) AS "CAST(a AS TSQL_VARCHAR('max'))", CAST(tsql_1 AS TSQL_NVARCHAR('max')) AS "CAST(a AS TSQL_NVARCHAR('max'))", CAST(tsql_1 AS TSQL_VARCHAR('max')) AS "CAST(a AS TSQL_VARCHAR('max'))", CAST(tsql_1 AS TSQL_NVARCHAR('max')) AS "CAST(a AS TSQL_NVARCHAR('max'))" FROM (SELECT a AS tsql_1 FROM t) AS tsql_q
 
 query TTTT
 TSQL $$SELECT CAST('abcdef' AS varchar(3)), CONVERT(nvarchar(3), N'Привет'), CAST('Привет' AS varchar(5)), LEN(CAST(REPLICATE('x', 50) AS varchar))$$
