@@ -48,3 +48,4 @@ A fix or a small change needs no spec of its own: it updates the spec whose beha
 | [001](001-tsql-extension/spec.md) | the tsql extension: a T-SQL dialect and a TDS door, on its own or under acl | accepted |
 | [002](002-tds-door/spec.md) | the TDS door: logins, sessions, batches and parameters | accepted |
 | [003](003-varchar-length/spec.md) | varchar(n): the length of text | implemented |
+| [004](004-tsql-statement/spec.md) | the TSQL statement: T-SQL is read by the PEG grammars only | accepted |

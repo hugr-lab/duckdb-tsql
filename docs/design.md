@@ -24,8 +24,8 @@ server (the door) that lets Microsoft clients talk to DuckDB as to a SQL Server.
 - One extension, dialect and door together, on stock DuckDB. The door does nothing until `tsql_serve(...)`.
 - **On its own** (a single node, no acl), as quack: logins from `tsql_login` secrets, T-SQL runs with the instance's
   rights.
-- **With acl**: acl's functions are set as the door's hooks (connect, statement, disconnect); the acl rewriter sees the
-  T-SQL as a DuckDB AST, as for quack and Flight SQL.
+- **With acl**: acl registers a platform with the door (C++, spec 002) and binds each of its connections; it decides the
+  tree DuckDB parsed, never a text.
 - **hugr cluster**: the same extension on the nodes, a TDS listener on the platform's front. Not in the hugr-node
   image: a cluster profile installs it where Microsoft clients exist
   (`ACL CLUSTER INSTALL EXTENSION tsql VERSION '...' [IN GROUP g]`); AWS, GKE and sovereign deployments never have it.
@@ -59,8 +59,8 @@ server (the door) that lets Microsoft clients talk to DuckDB as to a SQL Server.
 ## 3. The dialect
 
 - **A grammar delta, not a separate parser.** A `DialectExtension` (DuckDB 2.0) changes DuckDB's PEG grammar where
-  T-SQL differs; everything else stays DuckDB's. A batch starts with the marker `TSQL`; there is no session-level
-  `SET dialect`.
+  T-SQL differs; everything else stays DuckDB's. A batch is the statement `TSQL <literal>`, a rule
+  of a grammar extension (spec 004).
 - **Tokenizer**: lexical rewrites only - `[name]` to `"name"`, `@v` / `@@g` / `#t` / `##t` to quoted identifiers, `0x..`
   to `from_hex('..')` - with offsets mapped back to the source.
 - **Grammar**: batches (`stmt; stmt` and `stmt stmt`), `TOP n [PERCENT]`, `CONVERT` / `TRY_CONVERT` (style parsed,
@@ -89,37 +89,22 @@ server (the door) that lets Microsoft clients talk to DuckDB as to a SQL Server.
 `Encrypt=Mandatory` with a trusted certificate, Elastic Query validates the chain, and a SQL login's password in LOGIN7
 is only obfuscated. TDS 7.4 with TLS 1.2 inside PRELOGIN first; TDS 8 (`Encrypt=Strict`, TLS first) later.
 
-### 4.2 Authentication: the door checks logins, acl joins through hooks
+### 4.2 Authentication: the door checks logins, acl joins through a contract
 
 The extension serves on its own, as quack does: no acl and no hugr are needed. A login is checked by the door. acl
-joins through settings that name scalar functions, the pattern of quack's `rpc_authentication_function` and
-`rpc_authorization_function`.
+registers a platform, a C++ object behind a versioned header (spec 002, "The platform").
 
-| method | version | the door checks | then, if a connect hook is set |
+| method | version | the door checks | then, with a platform |
 | --- | --- | --- | --- |
-| SQL login | 1 | LOGIN7 user and password against a `tsql_login` secret (4.4) | the hook gets the login and the secret's claims, never the password |
-| FEDAUTH | 2 | the token from LOGIN7, or from FEDAUTH_TOKEN after FEDAUTHINFO (MSAL); against a `tsql_issuer` secret if one exists | the hook gets the token and verifies it itself (acl: `acl_session_open`) |
-| Kerberos / SSPI | later | a GSSAPI acceptor (keytab), SPNEGO; libgssapi by dlopen | the hook gets the verified principal |
+| SQL login | 1 | LOGIN7 user and password against a `tsql_login` secret (4.4) | it gets the login and the secret's claims, never the password |
+| FEDAUTH | 2 | the token from LOGIN7, or from FEDAUTH_TOKEN after FEDAUTHINFO (MSAL); against a `tsql_issuer` secret if one exists | it gets the token and verifies it itself (acl: `acl_session_open`) |
+| Kerberos / SSPI | later | a GSSAPI acceptor (keytab), SPNEGO; libgssapi by dlopen | it gets the verified principal |
 
-**The hooks** (GLOBAL settings; an empty setting means no hook):
-
-```sql
-SET tsql_connect_function    = 'acl_tsql_connect';    -- (connection_id, method, login, claims, token) -> BOOLEAN
-SET tsql_statement_function  = 'acl_tsql_statement';  -- (connection_id, sql) -> VARCHAR; NULL refuses
-SET tsql_disconnect_function = 'acl_tsql_disconnect'; -- (connection_id)
-```
-
-- **connect**: once per TDS connection, after the door's own check. FALSE or an error refuses the login. acl opens its
-  session there and binds the handle to `connection_id`, as `acl_quack_authenticate` does.
-- **statement**: every client batch and RPC as `TSQL <batch>`, and the door's own queries (metadata rowsets) as DuckDB
-  SQL. The returned text is what runs; acl returns `ACL SESSION '<h>' TSQL <batch>`.
-- **disconnect**: TDS knows when a connection ends (quack does not), so acl closes the session at once instead of
-  sweeping it.
-- Arguments are bound parameters, never SQL text, so no query log, profiler or audit sees a token.
-- **Without hooks every login gets the instance's own rights**, as with quack without acl: a single trusted node.
-- The connect hook mints sessions from claims the door vouches for. A principal must never call it: acl puts it in its
-  never set (spec 072, as `act_for_sessions`), and acl's own serve function installs the hooks and refuses an instance
-  a client could step out of, as `acl_quack_serve` does.
+- acl opens one session per TDS connection and binds it to every DuckDB connection the door opens for the client. TDS
+  knows when a connection ends (quack does not), so the session closes at once instead of being swept.
+- No SQL text and no session handle pass between them. acl decides the statements DuckDB parsed on a bound connection.
+- **Without a platform every login gets the instance's own rights**, as with quack without acl: a single trusted node.
+- Loaded acl without the contract, or with another version of it: the door does not start.
 
 **FEDAUTH** (version 2):
 - MSAL: PRELOGIN answers FEDAUTHREQUIRED; after LOGIN7 the door sends FEDAUTHINFO with the STS and the SPN of one
@@ -129,11 +114,11 @@ SET tsql_disconnect_function = 'acl_tsql_disconnect'; -- (connection_id)
   replayed to us, and Entra's On-Behalf-Of does not exchange it, so tresor's delegation could not work.
 - The PRELOGIN nonce must come back in FEDAUTH_TOKEN.
 - `exp` is judged at the login only (acl's `connect` binding, spec 059): TDS cannot bring a new token mid-connection.
-- Without hooks, the door verifies the token against the `tsql_issuer` secret (issuer, audience, STS, SPN) with
+- Without a platform, the door verifies the token against the `tsql_issuer` secret (issuer, audience, STS, SPN) with
   ext-common's OIDC core, the one acl uses.
 
 **Refusal**: error 18456 "Login failed for user '<login>'" with no reason; the reason goes to the log and, with acl,
-to the audit. Failed logins are throttled per login and address.
+to the audit. At most 4 passwords are checked at once; no login and no address is blocked.
 
 **The criteria**, on the bench and without acl:
 - version 1: a SQL Server linked server with a SQL login mapping reads through the door (OPENQUERY, four-part names);
@@ -143,21 +128,14 @@ to the audit. Failed logins are throttled per login and address.
 - version 2: the same with Entra - the linked server with a service principal
   (`Authentication=ActiveDirectoryServicePrincipal`), SSMS with Entra MFA, `sqlcmd -G`.
 
-### 4.3 Statements and prefixes
+### 4.3 Statements
 
-The door adds the dialect marker; the statement hook, if set, adds the session prefix.
+The door sends a client's batch or RPC as one statement, `TSQL <literal>`, and never reads the text itself (spec 004). The
+rule comes from a grammar extension, so acl's grammar works beside it and acl decides the parsed tree.
 
-| text from | the door builds | without hooks | with acl (`acl_tsql_statement`) |
-| --- | --- | --- | --- |
-| a client batch or RPC (T-SQL) | `TSQL <batch>` | `TSQL <batch>`, parsed by the dialect | `ACL SESSION '<h>' TSQL <batch>` |
-| the door's own queries (metadata rowsets) | DuckDB SQL, no marker | as is | `ACL SESSION '<h>' <sql>` |
-
-- acl strips its prefix, sees a registered dialect's name in the tail and parses the tail with that grammar; the
-  prefix covers the whole batch.
-- RPC parameters (`@P1`) become named parameters of a prepared statement over the same text.
-- A NULL from the hook refuses the statement; with acl, `acl_session_reason` says why, and an ended session closes
-  the connection.
-- The handle is a bearer secret: the composed text is never logged.
+- RPC parameters (`@P1`) are named parameters of the statement; their values are bound, with the declared types.
+- The door's own statements run in the platform's internal scope, as the node.
+- Several statements in one batch come as a list. acl refuses it until its spec 235.
 
 ### 4.4 SQL logins: `tsql_login` secrets
 
@@ -174,7 +152,7 @@ CREATE SECRET eq_reader (TYPE tsql_login, USER 'eq_reader', PASSWORD '...', CLAI
   (`ALTER DATABASE SCOPED CREDENTIAL`, `sp_addlinkedsrvlogin` through mssql-extension), then the old verifier removed.
 - DuckDB matches scopes by prefix (`login:eq` would match `login:eq_reader`): `USER` is compared exactly after the
   lookup.
-- **Claims are for the connect hook**: without hooks they are unused. acl maps them as claims of a pseudo-issuer
+- **Claims are for the platform**: without one they are unused. acl maps them as claims of a pseudo-issuer
   `local` (subject `local|<login>`) through an ordinary acl client of that issuer (`ROLES FROM ('roles')`,
   `UNMAPPED IGNORE`), so a tresor administrator cannot grant what the policy does not allow.
 - **A local login has no IdP token**, so tresor's delegation (ext-common spec 005, built on exchanging the session's
@@ -198,11 +176,9 @@ CREATE SECRET eq_reader (TYPE tsql_login, USER 'eq_reader', PASSWORD '...', CLAI
 
 ## 5. What acl needs (addenda to duckdb-acl)
 
-1. The hooks: `acl_tsql_connect`, `acl_tsql_statement`, `acl_tsql_disconnect`, in the never set, and a serve function
-   that installs them with quack's guards (4.2).
+1. The platform contract of spec 002: `Open`, `Bind`, `Use`, `Ended`, `Internal`, `Close`; `tsql_serve` in the never set.
 2. The pseudo-issuer `local` for the claims of `tsql_login` secrets (4.4).
-3. The dialect in the prefix tail: `ACL SESSION '<h>' TSQL <batch>`, any registered `DialectExtension` by name. Today
-   acl refuses a prefix under a dialect (specs 132, 150).
+3. A list of queries as one statement (acl spec 235): batches of several statements.
 4. The placement refusal through the contract, machine-readable (reason and groups, as `x-acl-resource-groups`).
 5. The door's name in session events and the audit (`door = 'tds'`).
 6. `acl_session_state(handle)` and opening with a state (spec 135), for SESSIONRECOVERY.
@@ -335,3 +311,6 @@ FEDAUTH ack in FEATUREEXTACK is accepted.
 | 2026-12-02 | Business Source License 1.1, as hugr-node and tresor-server: production use free, a hosted or managed service for others needs a commercial licence; Apache-2.0 after four years |
 | 2026-12-24 | The values go through mssql-extension's whole codec layer, 49 files of the submodule, not 16 and an encoder of our own; text is always UTF-8 (spec 002) |
 | 2026-12-24 | The door's first spec ends with OPENQUERY, `EXEC ... AT` and `sqlcmd`; the system catalog for four-part names and SSMS is the next one (spec 002) |
+| 2026-12-25 | All T-SQL is read by the PEG grammars; the door never divides or reads a client's text. A batch is `TSQL <literal> [(name := value, ...)]`; `tsql_execute` for a SELECT in a query (spec 004) |
+| 2026-12-25 | acl joins through a C++ contract, not hooks named in settings (spec 002) |
+| 2026-12-25 | The variables of a batch and OUTPUT parameters get a spec of their own, after the door's step 5 |

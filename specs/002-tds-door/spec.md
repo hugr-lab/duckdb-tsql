@@ -1,6 +1,6 @@
 # Spec 002: the TDS door - logins, sessions, batches and parameters
 
-- **Status**: accepted
+- **Status**: accepted; step 5 revised on 2026-12-25
 - **Date**: 2026-12-24
 - **Author**: hugr-lab
 
@@ -21,9 +21,9 @@ nothing else, so today none of them can reach DuckDB or DuckLake through this ex
 | In this spec | Later, each with its own spec |
 | --- | --- |
 | TDS 7.4 and TDS 8 (strict), TLS always; MARS; cancel; connection reset | FEDAUTH (Entra, OIDC), Kerberos |
-| SQL logins from `tsql_login` secrets; the acl hooks | the system catalog: four-part names' rowset procedures, `sys.*`, SSMS |
+| SQL logins from `tsql_login` secrets; the platform contract for acl | the system catalog: four-part names' rowset procedures, `sys.*`, SSMS |
 | SQL batches, `sp_executesql`, `sp_prepare` and its family, the two describe procedures | server cursors (INSERT through a linked server), BULK, table-valued parameters |
-| transactions, typed results, SQL Server's error numbers | OUTPUT parameters and variables (they need T-SQL batches) |
+| transactions, typed results, SQL Server's error numbers | OUTPUT parameters and the variables of a batch |
 
 **This narrows version 1 of spec 001.** There, version 1 is done when a linked server reads by OPENQUERY *and four-part names*, and
 when SSMS connects. Both need a system catalog, which is separate work of its own size. This spec is done with OPENQUERY,
@@ -36,12 +36,12 @@ when SSMS connects. Both need a system catalog, which is separate work of its ow
 ```sql
 CREATE SECRET reader (TYPE tsql_login, USER 'reader', PASSWORD '...');
 CALL tsql_serve('tds://127.0.0.1:1433', cert := '/tls/cert.pem', key := '/tls/key.pem');
-FROM tsql_connections();   -- id, login, database, client, address, state, started; never a statement's text
+FROM tsql_connections();
 CALL tsql_stop('tds://127.0.0.1:1433');
 ```
 
-- `tsql_serve` fails when the certificate, the key or a named hook is missing. It listens where the URI says; there is no default
-  address.
+- `tsql_serve` fails when the certificate or the key is missing, or when acl is loaded without a usable platform (below). It listens
+  where the URI says; there is no default address.
 - `tsql_stop` cancels running requests, rolls back and joins the threads. Closing the database does the same. A client's DuckDB
   connection keeps the database open, so the door looks several times a second whether only its own connections do.
 - Requests run on threads with a stack of 16 MB: `max_expression_depth` lets through what overflows a default one.
@@ -49,8 +49,10 @@ CALL tsql_stop('tds://127.0.0.1:1433');
   restores the login's environment.
 - Neither function can be called through a door, and `tsql_serve` obeys `enable_external_access`. The certificate and the key are
   read through DuckDB's file system.
-- Settings, all GLOBAL: `tsql_max_connections` (default 1000), `tsql_login_timeout` (15 s), and the three hooks of
-  docs/design.md 4.2. **A door reads the hooks once, when it starts**: a later `SET` cannot take acl off a running door.
+- Settings, all GLOBAL: `tsql_max_connections` (default 1000) and `tsql_login_timeout` (15 s).
+- `tsql_connections()` lists the signed-in connections of every door of the database: `id` (a counter, never reused), `spid`,
+  `login`, `database`, `client` (the program's name), `address`, `state` (`idle` or `running`), `started`. Never a statement's text.
+  It cannot be called through a door.
 
 ### Layers
 
@@ -58,10 +60,10 @@ CALL tsql_stop('tds://127.0.0.1:1433');
 | --- | --- | --- |
 | Listener | accept, limits before the login | new |
 | Channel | socket, TLS inside PRELOGIN or first | new |
-| Login | PRELOGIN, LOGIN7, the verifier, the connect hook | new |
+| Login | PRELOGIN, LOGIN7, the verifier, the platform's `Open` | new |
 | Mux (`TdsConnection`, `TdsLane`) | TDS packets, SMP frames per MARS session, windows | new |
 | Session (`TdsSession`) | database, transaction, temporary objects, prepared handles | new |
-| Request (`TdsWorker`) | batch, RPC, transaction manager; the statement hook; tokens of the answer | new |
+| Request (`TdsWorker`) | batch, RPC, transaction manager; tokens of the answer | new |
 | Values | type descriptions, rows out, parameters in | mssql-extension |
 
 Mux does not know DuckDB and Request does not know SMP, so a front (docs/design.md 6) can reuse the first four alone.
@@ -74,8 +76,40 @@ Mux does not know DuckDB and Request does not know SMP, so a front (docs/design.
 - The only feature acknowledged is UTF8_SUPPORT. The packet size is the client's, between 512 and 16383 (32767 in TDS 8).
 - `tsql_login` stores a scrypt verifier (docs/design.md 4.4): `$scrypt$ln=14,r=8,p=5$<salt>$<hash>`. Only these parameters are
   accepted: others would make a known login take another time than an unknown one. An unknown login costs the same work as a known one.
-- At most 100 connections may be before their login; failed logins are throttled per login and per address.
+- At most 100 connections may be before their login, and at most 4 passwords are checked at once: a check takes about 120 ms of
+  one core (measured on an M4 Max) and 16 MB.
 - Every refusal is error 18456 with no reason; an unknown database is 4060. The reason goes to DuckDB's log.
+
+**Guessing passwords** is limited by the price of a check and nothing else: 4 at once are at most some 35 guesses a second for the
+whole door. The door remembers no failures and blocks no login and no address, so nobody can lock a user out. A failure closes the
+connection and is logged with its login and address, for whoever wants to block further out. The passwords have to be strong.
+
+### The platform: how acl joins
+
+acl does not join through functions named in settings. It registers a C++ object, as acl-otel does with acl: a header-only
+contract with a magic and a version, found by name in DuckDB's `ObjectCache`.
+
+| Call | When | What for |
+| --- | --- | --- |
+| `Open(login)` | after the door's own password check | acl opens a session, or refuses with a reason for the log |
+| `Bind(context)` | for each DuckDB connection the door opens for the client, before anything runs on it | acl decides every statement on it |
+| `Use(context)` | around each request | the session counts as active |
+| `Ended()` | several times a second, for each connection | whether acl has ended the session: killed, idle, expired |
+| `Internal(context)` | around the door's own statements | they run as the node |
+| `Close(reason)` | when the client's connection ends, whatever ended it | exactly once for each `Open` that let in |
+
+- `Open` gets the login, the claims of its secret, the address, the program and the database. **Never the password.**
+- The door's own statements are those no client wrote: the login's database, the environment copied between MARS sessions, dropping a
+  call's temporary tables, a transaction the client's library asks for. **A `USE`, `SET` or `BEGIN` in a client's text is the
+  client's**, and acl decides it.
+- The contract passes no SQL text. acl reads statements where DuckDB parses them: spec 004.
+- Nothing throws across the two binaries: a call answers with a status and a text.
+- **A session's end is its connection's** (acl's rule, its spec 238): what runs is interrupted, the transaction rolls back, the client is
+  disconnected. A prepared handle runs as acl decided it when it was prepared, and ends with the session.
+- **A door takes the platform once, when it starts.** Loaded acl without the contract, or with another version of it: `tsql_serve`
+  fails. acl loaded after the start of a door without a platform: that door admits nobody any more, and says so in the log.
+- The door's DuckDB connections change during a session (a reset, a MARS session): each new one is bound before it is used.
+- The header is drafted here and tested with a toy platform. Its home is duckdb-ext-common, with a spec there; acl implements it.
 
 ### MARS and where a request runs
 
@@ -103,9 +137,9 @@ thread that exists while they run. The work itself is on DuckDB's threads. At mo
 
 ### Statements
 
-- A batch's or a call's text runs as `TSQL <text>`, passed through the statement hook when one is set; NULL refuses it.
-- What the door answers itself, without DuckDB: `SET` options it only records, transaction statements, `USE`, `@@SPID`,
-  `@@TRANCOUNT`, `@@VERSION`. The rest is the dialect's. **What a client can run is exactly what the dialect can parse**:
+- A batch's or a call's text runs as `TSQL <literal>` (spec 004). The door never reads the text itself.
+- What the door answers itself, by the kind of the parsed statement: `SET` options it only records, transaction statements, `USE`,
+  `@@SPID`, `@@TRANCOUNT`, `@@VERSION`. The rest is the dialect's. **What a client can run is exactly what the dialect can parse**:
   `DECLARE`, `IF` and other batch logic are not part of this spec.
 - A text with several statements gives one result per statement.
 - **An error inside a transaction ends its use**, as DuckDB does and as SQL Server does with `XACT_ABORT ON`: the following
@@ -121,8 +155,8 @@ thread that exists while they run. The work itself is on DuckDB's threads. At mo
 - `sp_executesql`, `sp_prepare`, `sp_prepexec`, `sp_execute`, `sp_unprepare`, `sp_describe_first_result_set` and
   `sp_describe_undeclared_parameters` (ODBC and JDBC use the last two); by name or number; several calls in one message. Any
   other name is a procedure of the dialect's `EXEC`.
-- **The declared type wins.** The dialect gets the declarations with the text and turns `@a` into a cast of the parameter to its
-  declared type, so the result's columns are known before any value: `sp_prepare` has to describe them.
+- **The declared type wins.** A value is cast to it before it is bound. `sp_prepare` has to describe the columns before any value:
+  the door binds the text once with NULLs of the declared types (spec 004).
 - A `varchar(n)` parameter becomes VARCHAR without a length: the client counts n in its own code page, and cutting by UTF-8
   bytes would damage the text.
 - A handle belongs to the TDS connection and all its MARS sessions see it. DuckDB's plan belongs to a DuckDB connection, so
@@ -172,10 +206,11 @@ rest are 50000 with DuckDB's message.
 ## Enforcement & security
 
 - No plaintext and no way to turn that on. A password is wiped from memory after the check and never reaches a hook, a log or
-  an error; the text a hook returns can hold a session handle and is never logged.
-- **Without hooks every login has the rights of the DuckDB instance**, including its files and secrets: a trusted single node only.
-  Under acl, acl's own function starts the door and sets the hooks; `tsql_serve` is on acl's never list.
-- No `tsql_login` secret: nobody gets in. A hook that fails refuses.
+  an error.
+- **Without a platform every login has the rights of the DuckDB instance**, including its files and secrets: a trusted single node
+  only. Under acl a principal cannot call `tsql_serve`: it is on acl's never list.
+- No `tsql_login` secret: nobody gets in. A platform that fails refuses.
+- Queries are not limited: one client may use all threads and memory of the instance. Under acl its resource groups are for that.
 - Everything before the login comes from anyone: each length and offset is checked, a login message is at most 128 KB and a request
   64 MB. At most 2100 parameters per call and 100,000 handles per connection.
 
@@ -187,7 +222,8 @@ rest are 50000 with DuckDB's message.
 | wire: PRELOGIN, LOGIN7, SMP, call parsing, malformed input | a C++ test with its own small client, on every platform |
 | real clients: ODBC and FreeTDS from Python, go-mssqldb | the Linux CI job, compared with output recorded from SQL Server 2025 |
 | SqlClient, JDBC, `sqlcmd`, a linked server | the bench, needs Docker |
-| ASan with UBSan, and TSan, with the mutation fuzzers | a separate Linux job |
+| ASan with UBSan, and TSan, with the mutation fuzzers | a separate Linux job on every pull request: our code and the door's test, against the release's prebuilt libduckdb |
+| the platform | a C++ test with a toy one: refusals, each connection bound, a session ended during a query, `Close` exactly once, another version |
 
 The clients run **the same program against SQL Server 2025 and against the door** and the outputs are compared line by line. The
 prototype's results: SqlClient 53 of 54 lines equal, go-mssqldb 15 of 15, ODBC 21 of 21; the one difference is `count(*)`, BIGINT in
@@ -196,8 +232,8 @@ DuckDB. 24,000 calls, most of them damaged, gave no ASan or UBSan report.
 **Done when**, without acl: OPENQUERY and `EXEC (..., ?) AT` read through the door from a linked server with a SQL login mapping;
 `sqlcmd` connects and queries; the comparisons above hold on the extension; the suites pass on Linux, macOS and Windows.
 
-**Not proven yet**: Windows (the prototype uses POSIX sockets), `sqlcmd`, load with many connections, the door under acl, and
-client texts through the dialect (the prototype sent DuckDB SQL).
+**Not proven yet**: `sqlcmd`, load with many connections, and the door under acl: one session on several bound connections, their shared
+temporary tables, and `BEGIN` or `USE` from a client's text.
 
 ## Steps
 
@@ -208,10 +244,24 @@ Each is a pull request that leaves the tree working:
    reading thread - **done**;
 3. MARS, transactions - **done**;
 4. calls with parameters, prepared handles, the describe procedures; the dialect takes declared types - **done**;
-5. the hooks, throttling, `tsql_connections`, the sanitizer job.
+5. the rest, each its own pull request:
+   1. the door sends `TSQL <literal>` (spec 004, steps 1 and 2);
+   2. the sanitizer job;
+   3. at most 4 password checks at once;
+   4. `tsql_connections`;
+   5. the platform contract, with the toy platform;
+   6. real clients in CI against recorded answers, `sqlcmd`, load with many connections; the spec becomes `implemented`.
+
+The door under acl itself is tested in acl's repository, after acl implements the contract. A batch of several statements there also
+waits for acl's list of queries (spec 004).
 
 ## Alternatives considered
 
+- **Hooks as SQL functions named in settings** (the first design, as quack's): the statement hook would compose text with a session
+  handle in it, while acl now binds a connection from C++ and reads the client's text as written. A setting can also be changed.
+- **acl compiled into tsql, or tsql into acl**: no contract to keep, but one release for both, and the door must serve without acl.
+- **Counting failed logins** per login and address, with growing pauses: state to keep and to bound, and it refuses the right password
+  too. The owner chose the least that protects the CPU (2026-12-25).
 - **A separate codec library** for both extensions: a third repository to release in step, before the shared part has settled. The
   submodule can become one later without changing the door.
 - **An own table of types and encoders**: tried in the prototype and dropped; it repeats what mssql-extension already tests.
