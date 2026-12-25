@@ -98,6 +98,40 @@ void TdsConnection::Refuse(uint32_t number, const string &text, const string &re
 	throw TdsDisconnect(reason);
 }
 
+void TdsPasswordChecks::Begin(const TdsSocket &socket) {
+	std::unique_lock<mutex> guard(lock);
+	while (running >= MAX_AT_ONCE) {
+		ended.wait_for(guard, std::chrono::milliseconds(socket.NextWait()));
+	}
+	running++;
+}
+
+void TdsPasswordChecks::End() {
+	{
+		lock_guard<mutex> guard(lock);
+		running--;
+	}
+	ended.notify_one();
+}
+
+bool TdsConnection::CheckPassword(TdsLogin &login) {
+	struct Wipe {
+		string &password;
+		~Wipe() {
+			OPENSSL_cleanse(&password[0], password.size());
+		}
+	} wipe {login.password};
+	struct Turn {
+		TdsPasswordChecks &checks;
+		~Turn() {
+			checks.End();
+		}
+	};
+	services.password_checks.Begin(channel.Socket());
+	Turn turn {services.password_checks};
+	return session.SignIn(login.user, login.password);
+}
+
 void TdsConnection::SignIn() {
 	channel.Socket().SetDeadline(services.login_timeout);
 	bool strict = channel.StartsWithTls();
@@ -127,9 +161,7 @@ void TdsConnection::SignIn() {
 	if (login.integrated || login.federated) {
 		Refuse(18456, refusal, who + "only SQL logins are supported");
 	}
-	bool known = session.SignIn(login.user, login.password);
-	OPENSSL_cleanse(&login.password[0], login.password.size());
-	if (!known) {
+	if (!CheckPassword(login)) {
 		Refuse(18456, refusal, who + "no such tsql_login secret, or another password");
 	}
 	if (!session.OpenDatabase(login.database)) {

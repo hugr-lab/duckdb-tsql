@@ -53,7 +53,7 @@ cmake --build "$build" --target tsql_cpp_test tsql_door_test
 groups=("$@")
 if [ ${#groups[@]} -eq 0 ]; then
 	mapfile -t groups < <("$build/tsql/tsql_door_test" --list)
-	[ ${#groups[@]} -ge 16 ] || { echo "sanitize: only ${#groups[@]} groups" >&2; exit 1; }
+	[ ${#groups[@]} -ge 17 ] || { echo "sanitize: only ${#groups[@]} groups" >&2; exit 1; }
 	groups=(row_stream "${groups[@]}")
 fi
 logs="$(mktemp -d)"

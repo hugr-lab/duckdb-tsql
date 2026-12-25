@@ -954,6 +954,75 @@ static void TestLogin() {
 	      "the log has no passwords");
 }
 
+static void TestPasswords() {
+	const idx_t at_once = 4;
+	// the quickest of a few: a busy machine must not make the limit look broken
+	double check = 1000;
+	for (idx_t i = 0; i < 5; i++) {
+		check = MinValue(check, Seconds([] { MakeTsqlVerifier("x"); }));
+	}
+	atomic<idx_t> answered {0};
+	atomic<idx_t> hung_up {0};
+	auto guess = [&](uint16_t port, idx_t count) {
+		vector<std::thread> guests;
+		for (idx_t i = 0; i < count; i++) {
+			guests.emplace_back([&, port] {
+				try {
+					Client client(port);
+					LoginOptions options;
+					options.password = "a guess";
+					answered += client.SignIn(options).errors == vector<uint32_t> {18456};
+				} catch (std::exception &) {
+					hung_up++;
+				}
+			});
+		}
+		return guests;
+	};
+	{
+		Server server;
+		auto time = Seconds([&] {
+			auto guests = guess(server.port, 24);
+			Client client(server.port);
+			Check(client.SignIn().login_ack, "the right password among guesses");
+			for (auto &guest : guests) {
+				guest.join();
+			}
+		});
+		Check(answered == 24 && hung_up == 0, "every guess has its answer");
+		Check(time > check * 24 / at_once * 0.8, "no more than four at once: " + to_string(time / check));
+
+		// those who wait for their turn do not hold the door up
+		auto guests = guess(server.port, 60);
+		std::this_thread::sleep_for(std::chrono::milliseconds(200));
+		Check(Seconds([&] { server.Stop(); }) < 3, "stopping with a queue");
+		for (auto &guest : guests) {
+			guest.join();
+		}
+		Check(hung_up > 0, "the queue is gone");
+	}
+	{
+		Server server("SET GLOBAL tsql_login_timeout = 1");
+		hung_up = 0;
+		auto guests = guess(server.port, 90);
+		for (auto &guest : guests) {
+			guest.join();
+		}
+		Check(hung_up > 0 || check * 90 / at_once < 1.2, "the login's time runs in the queue too");
+		// each turn came back
+		bool signed_in = false;
+		for (idx_t i = 0; i < 10 && !signed_in; i++) {
+			try {
+				Client client(server.port);
+				signed_in = client.SignIn().login_ack;
+			} catch (std::exception &) {
+				// a slow machine, too late again
+			}
+		}
+		Check(signed_in, "a login after the queue");
+	}
+}
+
 static void TestBatches() {
 	Server server;
 	Client client(server.port);
@@ -2239,6 +2308,7 @@ int main(int argc, char **argv) {
 	const vector<string> chosen(argv + 1, argv + argc);
 	const vector<std::pair<const char *, void (*)()>> tests = {{"verifier", TestVerifier},
 	                                                           {"login", TestLogin},
+	                                                           {"passwords", TestPasswords},
 	                                                           {"batches", TestBatches},
 	                                                           {"cancel", TestCancel},
 	                                                           {"transactions", TestTransactions},

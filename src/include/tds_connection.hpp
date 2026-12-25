@@ -2,8 +2,25 @@
 
 #include "tds_lane.hpp"
 
+#include <condition_variable>
+
 namespace duckdb {
 namespace door {
+
+//! The passwords a door checks at once: a check takes a core for 0.1 s, and anyone may ask for one
+class TdsPasswordChecks {
+public:
+	static constexpr idx_t MAX_AT_ONCE = 4;
+
+	//! Waits for a turn. TdsDisconnect when the socket is killed or its deadline passes meanwhile
+	void Begin(const TdsSocket &socket);
+	void End();
+
+private:
+	mutex lock;
+	std::condition_variable ended;
+	idx_t running = 0;
+};
 
 //! What a client's connection needs of its door
 struct TdsDoorServices {
@@ -14,6 +31,7 @@ struct TdsDoorServices {
 	idx_t login_timeout = 0;
 	//! Connections that have not signed in yet
 	atomic<idx_t> before_login {0};
+	TdsPasswordChecks password_checks;
 
 	void Log(const string &text) const;
 };
@@ -35,6 +53,8 @@ private:
 	//! A whole message before the login: anyone may send it
 	TdsBytes ReadLoginMessage(TdsPacketType expected, idx_t limit);
 	void SignIn();
+	//! Whether the login may come in. The password is wiped
+	bool CheckPassword(TdsLogin &login);
 	[[noreturn]] void Refuse(uint32_t number, const string &text, const string &reason);
 	void SendMessage(const TdsBytes &body);
 	void ReadRequests();
