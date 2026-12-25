@@ -11,6 +11,7 @@ as follows:
   - `duckdb_version` in both jobs of `distribution.yml` and in `release.yml` should be set to the tag
   - the reusable workflows (`_extension_distribution.yml`, `_extension_code_quality.yml`) and `ci_tools_version` in
     both files should be set to the extension-ci-tools branch above
+- In `scripts/ci/sanitize.sh` set the version and the two checksums of the release's shared libraries
 - Update the pin table in `CLAUDE.md` in the same commit: everything moves together.
 
 # API changes

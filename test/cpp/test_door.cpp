@@ -2234,10 +2234,9 @@ static void TestClose() {
 	Check(time < 4 && HangsUp(one) && HangsUp(other), "two doors do not keep a closed database open");
 }
 
-//! Runs the groups named as arguments, or all
+//! Runs the groups named as arguments, or all. --list names them
 int main(int argc, char **argv) {
 	const vector<string> chosen(argv + 1, argv + argc);
-	MakeCertificate();
 	const vector<std::pair<const char *, void (*)()>> tests = {{"verifier", TestVerifier},
 	                                                           {"login", TestLogin},
 	                                                           {"batches", TestBatches},
@@ -2254,6 +2253,13 @@ int main(int argc, char **argv) {
 	                                                           {"malformed", TestMalformed},
 	                                                           {"stop", TestStop},
 	                                                           {"close", TestClose}};
+	if (chosen == vector<string> {"--list"}) {
+		for (auto &test : tests) {
+			std::cout << test.first << std::endl;
+		}
+		return 0;
+	}
+	MakeCertificate();
 	for (auto &test : tests) {
 		if (!chosen.empty() && std::find(chosen.begin(), chosen.end(), test.first) == chosen.end()) {
 			continue;
