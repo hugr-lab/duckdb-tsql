@@ -108,6 +108,8 @@ void TsqlVersionFunction(DataChunk &args, ExpressionState &state, Vector &result
 void LoadInternal(ExtensionLoader &loader) {
 	auto &config = DBConfig::GetConfig(loader.GetDatabaseInstance());
 	DialectExtension::Register(config, make_shared_ptr<TsqlDialect>());
+	DialectExtension::Register(config, make_shared_ptr<TsqlDialect>(TsqlDialect::NAME_QUOTED_IDENTIFIER_OFF, false));
+	DialectExtension::Register(config, make_shared_ptr<TsqlDeclarationsDialect>());
 
 	RegisterTsqlStatement(loader);
 

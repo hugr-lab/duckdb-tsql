@@ -326,19 +326,38 @@ arena_ptr<TransformResultValue> FinalizeNamedMaxType(PEGTransformer &transformer
 	return transformer.MakeResult<unique_ptr<ParsedExpression>>(TypeNamed(binary ? "BLOB" : "VARCHAR"));
 }
 
+//! The words of a parse result, in upper case unless they are wanted as written
+void CollectWords(ParseResult &parse_result, vector<string> &out, bool upper = true);
+
 //===--------------------------------------------------------------------===//
 // EXEC[UTE] procedure [args] -> CALL procedure(args)
 //===--------------------------------------------------------------------===//
 
-// TsqlExecStatement <- TsqlExecKeyword QualifiedName TsqlExecArgs?
+// TsqlProcedureOfDatabase <- ColId '.' '.' ColId: master..sp_help, in the default schema
+arena_ptr<TransformResultValue> FinalizeProcedureOfDatabase(PEGTransformer &transformer, ParseResult &parse_result) {
+	auto &list = parse_result.Cast<ListParseResult>();
+	auto database = transformer.Transform<Identifier>(list.GetChild(0));
+	auto name = transformer.Transform<Identifier>(list.GetChild(3));
+	return transformer.MakeResult<QualifiedName>(QualifiedName(database, Identifier(DEFAULT_SCHEMA), name));
+}
+
+// TsqlExecStatement <- TsqlExecKeyword TsqlProcedure TsqlProcedureNumber? TsqlExecArgs?
+// TsqlProcedureNumber <- ';' NumberLiteral
 // TsqlExecArgs <- List(TsqlExecArg)
 // TsqlExecArg <- TsqlExecNamedArg / Expression
 // TsqlExecNamedArg <- ColId '=' Expression
 arena_ptr<TransformResultValue> FinalizeExec(PEGTransformer &transformer, ParseResult &parse_result) {
 	auto &list = parse_result.Cast<ListParseResult>();
 	auto name = transformer.Transform<QualifiedName>(list.GetChild(1));
+	if (auto number_pr = OptionalChild(list, 2)) {
+		vector<string> words;
+		CollectWords(*number_pr, words);
+		if (words.back() != "1") {
+			throw NotImplementedException("Numbered procedures are not supported");
+		}
+	}
 	vector<FunctionArgument> arguments;
-	if (auto args_pr = OptionalChild(list, 2)) {
+	if (auto args_pr = OptionalChild(list, 3)) {
 		vector<reference<ParseResult>> args;
 		CollectNamed(*args_pr, "TsqlExecArg", args);
 		for (auto &arg : args) {
@@ -367,40 +386,42 @@ arena_ptr<TransformResultValue> FinalizeExec(PEGTransformer &transformer, ParseR
 // SET option: recorded, never applied, so an option that would change what a batch means is refused
 //===--------------------------------------------------------------------===//
 
-//! The words of a parse result, in upper case
-void CollectWords(ParseResult &parse_result, vector<string> &out) {
+void CollectWords(ParseResult &parse_result, vector<string> &out, bool upper) {
+	auto add = [&](const string &word) {
+		out.push_back(upper ? StringUtil::Upper(word) : word);
+	};
 	switch (parse_result.type) {
 	case ParseResultType::LIST:
 		for (auto &child : parse_result.Cast<ListParseResult>().GetChildren()) {
-			CollectWords(child.get(), out);
+			CollectWords(child.get(), out, upper);
 		}
 		break;
 	case ParseResultType::REPEAT:
 		for (auto &child : parse_result.Cast<RepeatParseResult>().GetChildren()) {
-			CollectWords(child.get(), out);
+			CollectWords(child.get(), out, upper);
 		}
 		break;
 	case ParseResultType::OPTIONAL: {
 		auto &optional = parse_result.Cast<OptionalParseResult>();
 		if (optional.HasResult()) {
-			CollectWords(optional.GetResult(), out);
+			CollectWords(optional.GetResult(), out, upper);
 		}
 		break;
 	}
 	case ParseResultType::CHOICE:
-		CollectWords(parse_result.Cast<ChoiceParseResult>().GetResult(), out);
+		CollectWords(parse_result.Cast<ChoiceParseResult>().GetResult(), out, upper);
 		break;
 	case ParseResultType::KEYWORD:
-		out.push_back(StringUtil::Upper(parse_result.Cast<KeywordParseResult>().keyword));
+		add(parse_result.Cast<KeywordParseResult>().keyword);
 		break;
 	case ParseResultType::IDENTIFIER:
-		out.push_back(StringUtil::Upper(parse_result.Cast<IdentifierParseResult>().identifier.GetIdentifierName()));
+		add(parse_result.Cast<IdentifierParseResult>().identifier.GetIdentifierName());
 		break;
 	case ParseResultType::NUMBER:
 		out.push_back(parse_result.Cast<NumberParseResult>().number);
 		break;
 	case ParseResultType::STRING:
-		out.push_back(StringUtil::Upper(parse_result.Cast<StringLiteralParseResult>().result));
+		add(parse_result.Cast<StringLiteralParseResult>().result);
 		break;
 	default:
 		break;
@@ -543,7 +564,66 @@ arena_ptr<TransformResultValue> FinalizeTransaction(PEGTransformer &transformer,
 	return transformer.MakeResult<unique_ptr<SQLStatement>>(std::move(result));
 }
 
+//===--------------------------------------------------------------------===//
+// Declarations beside a text
+//===--------------------------------------------------------------------===//
+
+// TsqlDeclarations <- TsqlDeclaration TsqlMoreDeclarations*
+// TsqlMoreDeclarations <- ',' TsqlDeclaration
+// TsqlDeclaration <- ColId 'AS'? TsqlDeclaredType TsqlDeclaredDefault? TsqlDeclaredOutput?
+// TsqlDeclaredType <- TsqlDeclaredSchema? TsqlDeclaredName TsqlDeclaredSize?
+arena_ptr<TransformResultValue> FinalizeDeclarations(PEGTransformer &transformer, ParseResult &parse_result) {
+	auto words = [](ParseResult &part) {
+		vector<string> result;
+		CollectWords(part, result, false);
+		return result;
+	};
+	auto result = make_uniq<TsqlDeclarationsStatement>();
+	vector<reference<ParseResult>> items;
+	CollectNamed(parse_result, "TsqlDeclaration", items);
+	for (auto &item : items) {
+		auto &list = item.get().Cast<ListParseResult>();
+		auto &type = list.GetChild(2).Cast<ListParseResult>();
+		TsqlDeclaration declaration;
+		declaration.name = transformer.Transform<Identifier>(list.GetChild(0)).GetIdentifierName();
+		declaration.type = StringUtil::Join(words(type.GetChild(1)), " ");
+		if (auto size = OptionalChild(type, 2)) {
+			vector<reference<ParseResult>> numbers;
+			CollectNamed(*size, "TsqlDeclaredNumber", numbers);
+			for (auto &number : numbers) {
+				declaration.modifiers.push_back(words(number).front());
+			}
+		}
+		if (auto value = OptionalChild(list, 3)) {
+			vector<reference<ParseResult>> nulls;
+			CollectNamed(*value, "TsqlDeclaredNull", nulls);
+			auto text = words(value->Cast<ListParseResult>().GetChild(1));
+			declaration.default_value = nulls.empty() ? Value(StringUtil::Join(text, "")) : Value();
+		}
+		result->declarations.push_back(std::move(declaration));
+	}
+	return transformer.MakeResult<unique_ptr<SQLStatement>>(unique_ptr<SQLStatement>(std::move(result)));
+}
+
+// Statement <- TsqlDeclarations
+arena_ptr<TransformResultValue> FinalizeOnlyDeclarations(PEGTransformer &transformer, ParseResult &parse_result) {
+	return transformer.MakeResult<unique_ptr<SQLStatement>>(
+	    transformer.Transform<unique_ptr<SQLStatement>>(parse_result.Cast<ListParseResult>().GetChild(0)));
+}
+
 } // namespace
+
+string TsqlDeclarationsStatement::ToString() const {
+	vector<string> result;
+	for (auto &declaration : declarations) {
+		result.push_back(declaration.name + " " + declaration.type);
+	}
+	return StringUtil::Join(result, ", ");
+}
+
+unique_ptr<SQLStatement> TsqlDeclarationsStatement::Copy() const {
+	return make_uniq<TsqlDeclarationsStatement>(*this);
+}
 
 TsqlTransactionStatement::TsqlTransactionStatement(TransactionType type)
     : TransactionStatement(make_uniq<TransactionInfo>(type)) {
@@ -615,7 +695,12 @@ void TsqlDialect::ApplyGrammarChanges(GrammarChangesInput &input) {
 	grammar.PrependChoice("TypeVariations", "TsqlMaxType");
 
 	// EXEC[UTE] procedure
-	grammar.AddRule("TsqlExecStatement <- TsqlExecKeyword QualifiedName TsqlExecArgs?", Start<FinalizeExec>);
+	grammar.AddRule("TsqlExecStatement <- TsqlExecKeyword TsqlProcedure TsqlProcedureNumber? TsqlExecArgs?",
+	                Start<FinalizeExec>);
+	grammar.AddRule("TsqlProcedure <- TsqlProcedureOfDatabase / QualifiedName",
+	                Start<FinalizePassthroughChoice<QualifiedName>>);
+	grammar.AddRule("TsqlProcedureOfDatabase <- ColId '.' '.' ColId", Start<FinalizeProcedureOfDatabase>);
+	grammar.AddRule("TsqlProcedureNumber <- ';' NumberLiteral");
 	grammar.AddRule("TsqlExecKeyword <- 'EXEC' / 'EXECUTE'");
 	grammar.AddRule("TsqlExecArgs <- List(TsqlExecArg)");
 	grammar.AddRule("TsqlExecArg <- TsqlExecNamedArg / Expression");
@@ -664,8 +749,32 @@ void TsqlDialect::ApplyGrammarChanges(GrammarChangesInput &input) {
 	                    original("MergeIntoStatement"));
 }
 
+void TsqlDeclarationsDialect::ApplyGrammarChanges(GrammarChangesInput &input) {
+	TsqlDialect::ApplyGrammarChanges(input);
+	auto &grammar = input.parsed_grammar;
+	grammar.ReplaceRule("Statement <- TsqlDeclarations", Start<FinalizeOnlyDeclarations>);
+	// DuckDB's List takes a comma at the end
+	grammar.AddRule("TsqlDeclarations <- TsqlDeclaration TsqlMoreDeclarations*", Start<FinalizeDeclarations>);
+	grammar.AddRule("TsqlMoreDeclarations <- ',' TsqlDeclaration");
+	grammar.AddRule("TsqlDeclaration <- ColId 'AS'? TsqlDeclaredType TsqlDeclaredDefault? TsqlDeclaredOutput?");
+	// the type as it is written: its checks and their numbers are the door's
+	grammar.AddRule("TsqlDeclaredType <- TsqlDeclaredSchema? TsqlDeclaredName TsqlDeclaredSize?");
+	grammar.AddRule("TsqlDeclaredSchema <- ColLabel '.'");
+	grammar.AddRule("TsqlDeclaredName <- TsqlDoublePrecision / ColLabel");
+	grammar.AddRule("TsqlDoublePrecision <- 'DOUBLE' 'PRECISION'");
+	grammar.AddRule("TsqlDeclaredSize <- '(' TsqlDeclaredNumber TsqlDeclaredScale? ')'");
+	grammar.AddRule("TsqlDeclaredScale <- ',' TsqlDeclaredNumber");
+	grammar.AddRule("TsqlDeclaredNumber <- NumberLiteral / 'MAX'");
+	grammar.AddRule("TsqlDeclaredDefault <- '=' TsqlDeclaredValue");
+	grammar.AddRule("TsqlDeclaredValue <- StringLiteral / TsqlDeclaredNull / TsqlSignedNumber / ColLabel");
+	grammar.AddRule("TsqlDeclaredNull <- 'NULL'");
+	grammar.AddRule("TsqlSignedNumber <- TsqlSign? NumberLiteral");
+	grammar.AddRule("TsqlSign <- '-' / '+'");
+	grammar.AddRule("TsqlDeclaredOutput <- 'OUTPUT' / 'OUT'");
+}
+
 unique_ptr<Tokenizer> TsqlDialect::CreateTokenizer(CreateTokenizerInput &input) {
-	return make_uniq<TsqlTokenizer>(input.keyword_helper);
+	return make_uniq<TsqlTokenizer>(input.keyword_helper, quoted_identifier);
 }
 
 //===--------------------------------------------------------------------===//
@@ -683,30 +792,55 @@ static void Flatten(unique_ptr<SQLStatement> statement, vector<unique_ptr<SQLSta
 	}
 }
 
-vector<unique_ptr<SQLStatement>> TsqlParse(ClientContext &context, const string &batch) {
-	auto options = ParserOptions::Builtin();
-	options.extensions = DBConfig::GetConfig(context).GetCallbackManager();
-	options.context = context;
-	return TsqlParse(context, options, batch);
+static shared_ptr<CompiledGrammar> Compiled(ClientContext &context, const char *name) {
+	auto dialect = ExtensionCallbackManager::Get(context).GetDialectExtension(name);
+	if (!dialect) {
+		throw InvalidInputException("tsql: the dialect %s is not registered", name);
+	}
+	return dialect->GetCompiledGrammar(context);
 }
 
-vector<unique_ptr<SQLStatement>> TsqlParse(ClientContext &context, ParserOptions options, const string &batch) {
-	auto dialect = ExtensionCallbackManager::Get(context).GetDialectExtension("tsql");
-	if (!dialect) {
-		throw InvalidInputException("tsql: the T-SQL dialect is not registered");
-	}
-	options.compiled_grammar = dialect->GetCompiledGrammar(context);
+TsqlGrammars::TsqlGrammars(ClientContext &context)
+    : batch(Compiled(context, TsqlDialect::NAME)), declarations(Compiled(context, TsqlDeclarationsDialect::NAME)) {
+}
+
+static vector<unique_ptr<SQLStatement>> Read(ParserOptions options, const shared_ptr<CompiledGrammar> &grammar,
+                                             const string &text) {
+	options.compiled_grammar = grammar;
 	options.integer_division = true;
-	options.parser_override_setting = AllowParserOverride::DEFAULT_OVERRIDE;
-	auto &variables = ClientConfig::GetConfig(context).user_variables;
-	auto option = variables.find(Identifier("tsql_set_quoted_identifier"));
-	bool quoted_identifier = option == variables.end() || option->second.ToString() != "OFF";
 	Parser parser(options);
-	parser.ParseQuery(TsqlRewriteQuotes(batch, quoted_identifier));
+	parser.ParseQuery(text);
 	vector<unique_ptr<SQLStatement>> result;
 	for (auto &statement : parser.statements) {
 		Flatten(std::move(statement), result);
 	}
+	return result;
+}
+
+vector<unique_ptr<SQLStatement>> TsqlRead(const shared_ptr<CompiledGrammar> &grammar, const string &text) {
+	return Read(ParserOptions::Builtin(), grammar, text);
+}
+
+QualifiedName TsqlProcedureName(const shared_ptr<CompiledGrammar> &grammar, const string &written) {
+	auto statements = TsqlRead(grammar, "EXEC " + written);
+	if (statements.size() == 1 && statements[0]->type == StatementType::CALL_STATEMENT) {
+		auto &function = statements[0]->Cast<CallStatement>().function->Cast<FunctionExpression>();
+		if (function.GetArguments().empty()) {
+			return function.GetQualifiedName();
+		}
+	}
+	throw ParserException("not the name of a procedure: %s", written);
+}
+
+vector<unique_ptr<SQLStatement>> TsqlParse(ClientContext &context, const string &batch) {
+	auto options = ParserOptions::Builtin();
+	options.extensions = DBConfig::GetConfig(context).GetCallbackManager();
+	options.context = context;
+	auto &variables = ClientConfig::GetConfig(context).user_variables;
+	auto option = variables.find(Identifier("tsql_set_quoted_identifier"));
+	bool quotes_are_text = option != variables.end() && option->second.ToString() == "OFF";
+	auto grammar = Compiled(context, quotes_are_text ? TsqlDialect::NAME_QUOTED_IDENTIFIER_OFF : TsqlDialect::NAME);
+	auto result = Read(options, grammar, batch);
 	if (!door::TdsConnectionState::Get(context)) {
 		for (auto &statement : result) {
 			if (statement->type == StatementType::TRANSACTION_STATEMENT &&

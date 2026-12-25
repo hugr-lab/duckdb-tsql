@@ -2,8 +2,6 @@
 
 #include "duckdb/common/string_util.hpp"
 
-#include <algorithm>
-
 namespace duckdb {
 
 namespace {
@@ -89,52 +87,42 @@ private:
 	bool after_dot = false;
 };
 
-//! The end of the string, quoted name or comment that begins at `i`, or `i` itself when none does
-idx_t SkipOpaque(const string &sql, idx_t i) {
-	const idx_t n = sql.size();
-	char c = sql[i];
-	char next = i + 1 < n ? sql[i + 1] : '\0';
-	if (c == '\'' || c == '"' || c == '[') {
-		char end = c == '[' ? ']' : c;
-		for (i++; i < n; i++) {
-			if (sql[i] == end) {
-				if (i + 1 < n && sql[i + 1] == end) {
-					i++;
-					continue;
-				}
-				return i + 1;
-			}
+//! SET [option,] QUOTED_IDENTIFIER [, option] ON | OFF: the option holds from there on, within a batch too
+class QuotedIdentifierOption {
+public:
+	explicit QuotedIdentifierOption(bool on_p) : on(on_p) {
+	}
+
+	bool on;
+
+public:
+	void Word(const string &written) {
+		auto word = StringUtil::Upper(written);
+		if (word == "SET") {
+			in_set = true;
+			named = false;
+		} else if (in_set && (word == "QUOTED_IDENTIFIER" || word == "ANSI_DEFAULTS")) {
+			named = true;
+		} else if (in_set && (word == "ON" || word == "OFF")) {
+			on = named ? word == "ON" : on;
+			in_set = false;
 		}
-		return n;
 	}
-	if (c == '-' && next == '-') {
-		auto end = sql.find('\n', i);
-		return end == string::npos ? n : end;
+	//! Something else than a word, a space, a comment or a comma
+	void Other() {
+		in_set = false;
 	}
-	if (c == '/' && next == '*') {
-		idx_t depth = 0;
-		while (i < n) {
-			if (sql.compare(i, 2, "/*") == 0) {
-				depth++;
-				i += 2;
-			} else if (sql.compare(i, 2, "*/") == 0) {
-				i += 2;
-				if (--depth == 0) {
-					return i;
-				}
-			} else {
-				i++;
-			}
-		}
-		return n;
-	}
-	return i;
-}
+
+private:
+	bool in_set = false;
+	bool named = false;
+};
 
 } // namespace
 
-TsqlRewrittenText TsqlRewriteSource(const string &sql) {
+TsqlRewrittenText TsqlRewriteSource(const string &sql, bool quoted_identifier) {
 	RewriteBuilder b(sql);
+	QuotedIdentifierOption option(quoted_identifier);
 	idx_t i = 0;
 	idx_t n = sql.size();
 	while (i < n) {
@@ -142,6 +130,7 @@ TsqlRewrittenText TsqlRewriteSource(const string &sql) {
 		bool word_start = i == 0 || !IsWordChar(sql[i - 1]);
 		// string literal, copied verbatim ('' is the escape)
 		if (c == '\'') {
+			option.Other();
 			b.EndName();
 			b.Copy(i++);
 			while (i < n) {
@@ -158,8 +147,31 @@ TsqlRewrittenText TsqlRewriteSource(const string &sql) {
 			}
 			continue;
 		}
+		// "text" while QUOTED_IDENTIFIER is off -> 'text'
+		if (c == '"' && !option.on) {
+			option.Other();
+			b.EndName();
+			b.Emit('\'', i++);
+			while (i < n) {
+				if (sql[i] == '"') {
+					if (i + 1 < n && sql[i + 1] == '"') {
+						b.Copy(i);
+						i += 2;
+						continue;
+					}
+					b.Emit('\'', i++);
+					break;
+				}
+				if (sql[i] == '\'') {
+					b.Copy(i);
+				}
+				b.Copy(i++);
+			}
+			continue;
+		}
 		// "quoted identifier", copied verbatim
 		if (c == '"') {
+			option.Other();
 			b.BeginName();
 			b.Copy(i++);
 			while (i < n) {
@@ -208,9 +220,11 @@ TsqlRewrittenText TsqlRewriteSource(const string &sql) {
 		// [bracket identifier] -> "identifier"
 		if (c == '[') {
 			idx_t start = i;
+			option.Other();
 			b.BeginName();
 			b.Emit('"', start);
 			i++;
+			bool closed = false;
 			while (i < n) {
 				if (sql[i] == ']') {
 					if (i + 1 < n && sql[i + 1] == ']') {
@@ -219,6 +233,7 @@ TsqlRewrittenText TsqlRewriteSource(const string &sql) {
 						continue;
 					}
 					i++;
+					closed = true;
 					break;
 				}
 				if (sql[i] == '"') {
@@ -228,7 +243,9 @@ TsqlRewrittenText TsqlRewriteSource(const string &sql) {
 				}
 				b.Copy(i++);
 			}
-			b.Emit('"', i - 1);
+			if (closed) {
+				b.Emit('"', i - 1);
+			}
 			continue;
 		}
 		if (word_start && (c == '@' || c == '#') && i + 1 < n && IsWordChar(sql[i + 1])) {
@@ -266,67 +283,25 @@ TsqlRewrittenText TsqlRewriteSource(const string &sql) {
 		if (IsWordChar(c)) {
 			// copy a whole word so that '@' or '#' inside it is left alone
 			b.BeginName();
+			auto start = i;
 			while (i < n && IsWordChar(sql[i])) {
 				b.Copy(i++);
 			}
+			option.Word(sql.substr(start, i - start));
 			continue;
 		}
 		if (c == '.') {
+			option.Other();
 			b.Dot();
 		} else if (!StringUtil::CharacterIsSpace(c)) {
 			b.EndName();
+			if (c != ',') {
+				option.Other();
+			}
 		}
 		b.Copy(i++);
 	}
 	return b.Finish();
-}
-
-string TsqlRewriteQuotes(const string &sql, bool quoted_identifier) {
-	string out;
-	out.reserve(sql.size());
-	// SET [option,] QUOTED_IDENTIFIER [, option] ON | OFF
-	bool in_set = false;
-	bool names_option = false;
-	for (idx_t i = 0; i < sql.size();) {
-		auto end = SkipOpaque(sql, i);
-		if (end > i) {
-			bool comment = sql[i] == '-' || sql[i] == '/';
-			in_set = in_set && comment;
-			if (sql[i] == '"' && !quoted_identifier) {
-				bool closed = std::count(sql.begin() + int64_t(i), sql.begin() + int64_t(end), '"') % 2 == 0;
-				auto text = sql.substr(i + 1, end - i - (closed ? 2 : 1));
-				text = StringUtil::Replace(StringUtil::Replace(text, "\"\"", "\""), "'", "''");
-				out += "'" + text + (closed ? "'" : "");
-			} else {
-				out.append(sql, i, end - i);
-			}
-			i = end;
-			continue;
-		}
-		if (!IsWordChar(sql[i])) {
-			in_set = in_set && (sql[i] == ',' || StringUtil::CharacterIsSpace(sql[i]));
-			out += sql[i++];
-			continue;
-		}
-		while (end < sql.size() && IsWordChar(sql[end])) {
-			end++;
-		}
-		auto word = StringUtil::Upper(sql.substr(i, end - i));
-		out.append(sql, i, end - i);
-		i = end;
-		if (word == "SET") {
-			in_set = true;
-			names_option = false;
-		} else if (in_set && (word == "QUOTED_IDENTIFIER" || word == "ANSI_DEFAULTS")) {
-			names_option = true;
-		} else if (in_set && (word == "ON" || word == "OFF")) {
-			if (names_option) {
-				quoted_identifier = word == "ON";
-			}
-			in_set = false;
-		}
-	}
-	return out;
 }
 
 namespace {
@@ -371,7 +346,7 @@ private:
 } // namespace
 
 bool TsqlTokenizer::TokenizeInput(TokenizerBehavior &behavior) const {
-	auto rewritten = TsqlRewriteSource(behavior.sql);
+	auto rewritten = TsqlRewriteSource(behavior.sql, quoted_identifier);
 	RewrittenTextBehavior inner(rewritten, behavior);
 	auto result = Tokenizer::TokenizeInput(inner);
 	inner.Flush();

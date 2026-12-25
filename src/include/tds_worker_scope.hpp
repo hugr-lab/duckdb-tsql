@@ -20,6 +20,14 @@ bool BeginsImplicitly(const SQLStatement &statement);
 bool IsSystemCall(const CallStatement &statement);
 //! An option the dialect recorded
 bool OptionIsOn(ClientContext &context, const char *name);
+//! Runs what may fail on a place in the text, and shows the place
+void WithText(const string &text, const std::function<void()> &run);
+//! Error 137 for a variable nobody declared
+void CheckDeclared(const SQLStatement &statement, const vector<TsqlVariable> &variables);
+//! NULLs of the declared types in the place of the variables: what DuckDB says of the columns must not depend on the
+//! types it would guess for the parameters. An unknown variable stays and is added to `undeclared` each time
+void DescribeVariables(SQLStatement &statement, const vector<TsqlVariable> &variables,
+                       optional_ptr<vector<string>> undeclared = nullptr);
 //! DuckDB refuses values that its statement does not use
 TdsValues UsedValues(const identifier_map_t<idx_t> &parameters, const TdsValues &values);
 
@@ -28,7 +36,9 @@ TdsValues UsedValues(const identifier_map_t<idx_t> &parameters, const TdsValues 
 class TdsWorker::Place {
 public:
 	//! Without a connection when the request is over: cancelled, or its transaction is lost
-	Place(TdsWorker &worker, TdsAnswer &answer, bool interrupts = false) : session(worker.session) {
+	Place(
+	    TdsWorker &worker, TdsAnswer &answer, const std::function<bool()> &interrupts = [] { return false; })
+	    : session(worker.session) {
 		if (!worker.mars) {
 			duck = session.shared.get();
 			return;

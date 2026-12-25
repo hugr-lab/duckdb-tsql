@@ -67,12 +67,13 @@ It never divides, searches or rewrites a client's text.
 | --- | --- |
 | a batch | `TSQL <literal>`; runs its parts in order |
 | `sp_executesql` | the same; the values are bound with their declared types |
-| `sp_prepare`, `sp_prepexec` | prepares `TSQL <literal>`; describes the columns with `(a := NULL::<type>, ...)` |
+| `sp_prepare`, `sp_prepexec` | prepares `TSQL <literal>`; describes the columns with a typed NULL in the tree for each variable |
 | `sp_execute` | runs the plan with new values; no parsing |
-| a procedure by name | `TSQL <literal>` of `EXEC <name> @a = @a`; the types are those on the wire |
+| a procedure by name | `EXEC` reads the name alone; then `TSQL <literal>` of `EXEC [name] [@a] = @tsql_argument_0`; the types are those on the wire |
 | `sp_describe_undeclared_parameters` | binds without values; DuckDB deduces the types |
 
-- The literal's tag is one the text does not contain. A name from the wire is written inside the literal, never outside.
+- The literal's tag is one the text does not contain. A name from the wire is written inside the literal, never outside, and
+  in brackets, so nothing in it is read as SQL. What `EXEC` does not read as one name is error 2812.
 - **The declared type wins**: the door casts a value to it before binding. DuckDB then binds with the value's type, not with
   one it deduced, so `id = @p` with 1.5 finds nothing.
 - The columns are described with typed NULLs because a plan made without values may promise others: `coalesce(@p, 1)` is
@@ -83,10 +84,12 @@ What is read by hand today and what replaces it:
 
 | Today | Instead |
 | --- | --- |
-| the declarations `@a int, @b nvarchar(50) = N'x' OUTPUT` | a rule of the dialect, with DuckDB's rule for types |
+| the declarations `@a int, @b nvarchar(50) = N'x' OUTPUT` | a dialect of its own, `tsql_declarations`: the list is its only statement, a type's name and size come as written |
 | the first words of a batch, so that a ROLLBACK does not wait | when another request has the turn, the dialect reads the text without the connection and the first statement's kind decides |
-| `EXEC <name>` cut at `;`, a name stripped of its quotes | the dialect's `EXEC` rule, which learns `;1` |
-| a pass over the text for `SET QUOTED_IDENTIFIER` | the dialect's tokenizer; whether a batch starts with it on or off picks one of two dialects |
+| `EXEC <name>` cut at `;`, a name stripped of its quotes | the dialect's `EXEC` rule, which learns `;1` and `master..name` |
+| a pass over the text for `SET QUOTED_IDENTIFIER` | the dialect's tokenizer; whether a batch starts with it on or off picks `tsql` or `tsql_quoted_identifier_off` |
+
+A binary default (`@a varbinary(2) = 0x01`) is a syntax error; before, its digits were taken for text.
 
 The checks behind the declarations stay as they are: the errors 131, 134, 1001, 1002, 2715, 2716 and 2717. A probe of the
 rule agreed with today's reader on 43 of 49 types. `double precision` only the rule can read. The other five are the
@@ -134,13 +137,16 @@ statement of the batch then names the variables its result goes to, and the door
 The literal costs nothing measurable. A plan is made again at each run only when a column's type is unknown without the
 value.
 
-**Not checked yet**: `tsql_execute`, the two dialects for `QUOTED_IDENTIFIER`, and the rule for `;1`.
+A login compiles the dialect's grammars once per database (4 ms). Two declarations take 5 us to read, 2000 take 3.8 ms, a
+name in brackets 21 us; a name of the door's own without them is only compared.
+
+**Not checked yet**: `tsql_execute`, and the door on a connection bound by acl.
 The probe with acl gave the same answers on its builds of 2026-12-09, 2026-12-24 and 2026-12-25.
 
 ## Steps
 
 1. The statement, the closed gaps in types; the marker goes, the tests move to the literal. **Done.**
-2. The door on the statement; the declarations and names by rules; the hand-written readers go.
+2. The door on the statement; the declarations and names by rules; the hand-written readers go. **Done.**
 3. `tsql_execute`.
 
 ## Alternatives considered

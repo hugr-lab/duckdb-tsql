@@ -3,6 +3,8 @@
 #include "tds_wire.hpp"
 #include "tsql_variables.hpp"
 
+#include "duckdb/parser/qualified_name.hpp"
+
 namespace duckdb {
 namespace door {
 
@@ -23,10 +25,14 @@ struct TdsCall {
 	//! As the client wrote it
 	string procedure;
 	vector<TdsArgument> arguments;
+	//! What ReadName finds: sp_executesql for [sys].[SP_ExecuteSql];1, empty when it is none of the door's own
+	string system_procedure;
+	//! The other procedures, empty when what is written is no name
+	QualifiedName name;
 
-	//! sp_executesql for [sys].[SP_ExecuteSql];1, empty when it is none of the door's own
-	string SystemProcedure() const;
-	static string SystemProcedure(const string &procedure);
+	void ReadName(const TsqlGrammars &grammars);
+	//! The name as the door writes it, when it is one of its own procedures
+	static string SystemProcedure(const string &name);
 	//! The calls of an RPC message. TdsError when they are damaged or use what is not supported
 	static vector<TdsCall> Parse(TdsReader &reader);
 };

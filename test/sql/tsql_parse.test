@@ -99,3 +99,14 @@ query I
 SELECT tsql_transpile($tsql$WITH outer_cte AS (WITH inner_cte AS (SELECT 1 AS n) SELECT n + 1 AS m FROM inner_cte) SELECT m FROM outer_cte$tsql$)
 ----
 WITH outer_cte AS (WITH inner_cte AS (SELECT 1 AS n) SELECT (n + 1) AS m FROM inner_cte) SELECT m FROM outer_cte
+
+# the number and the default schema of a procedure
+query I
+SELECT replace(tsql_transpile('EXEC p;1 5; EXEC master..p; EXEC p; SELECT 1'), chr(10), ' ')
+----
+CALL p(5); CALL master.main.p(); CALL p(); SELECT 1
+
+statement error
+SELECT tsql_transpile('EXEC p;2')
+----
+Numbered procedures are not supported

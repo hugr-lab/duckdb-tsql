@@ -40,7 +40,7 @@ src/
   tsql_dialect.cpp       # the grammar delta on DuckDB's PEG grammar
   tsql_rewriter.cpp      # the AST rewrites: TOP, variables, collations, function mappings
   tsql_types.cpp         # MSSQL_VARCHAR(n): its casts and common type; tsql_length
-  tsql_variables.cpp     # the declarations beside a text: "@a int, @b nvarchar(50)"
+  tsql_variables.cpp     # the types and checks of the declarations beside a text
   tsql_row_stream.cpp    # the door's values: DuckDB chunks to TDS rows, over mssql-extension's codecs
   tds_door.cpp           # tsql_serve, tsql_stop, the settings; the listener, and how a door ends with its database
   tds_connection.cpp     # one client: login, then its frames and packets go to the lanes
@@ -102,7 +102,7 @@ statically linked for the tests). CI's `scripts/ci/assert_ran.sh` floor keeps a 
 - Prefer sqllogictest; every feature lands with tests. A grammar change lands with `tsql_transpile` cases showing
   what the T-SQL becomes.
 - **The door never reads a client's text**: no dividing, searching or rewriting of SQL outside the PEG grammars (the owner,
-  2026-12-25). What still does is listed in spec 004 and goes with it.
+  2026-12-25; spec 004).
 - The door's threads never hold the database: they take a `weak_ptr`, and every DuckDB connection they open is counted
   (`TdsReferences`), so a door notices that only its own connections keep a closed database open. A thread of the door
   never waits for the door to stop. Passwords never reach a log or an error.

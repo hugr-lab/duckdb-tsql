@@ -1,4 +1,5 @@
 #include "tsql_variables.hpp"
+#include "tsql_dialect.hpp"
 #include "tsql_types.hpp"
 
 #include "tds_wire.hpp"
@@ -16,105 +17,6 @@ using door::TdsError;
 
 constexpr int32_t MAX_DECIMAL_PRECISION = 38;
 constexpr int32_t MAX_TIME_SCALE = 7;
-
-//! The words of a list of declarations
-class DeclarationReader {
-public:
-	explicit DeclarationReader(const string &text_p) : text(text_p) {
-		SkipSpace();
-	}
-
-public:
-	bool AtEnd() const {
-		return position == text.size();
-	}
-	bool Accept(char c) {
-		if (AtEnd() || text[position] != c) {
-			return false;
-		}
-		position++;
-		SkipSpace();
-		return true;
-	}
-	void Expect(char c) {
-		if (!Accept(c)) {
-			Fail();
-		}
-	}
-	//! A name, plain or in brackets, or a number. Empty when there is none
-	string Word() {
-		auto start = position;
-		string result;
-		if (!AtEnd() && text[position] == '[') {
-			auto end = text.find(']', position);
-			if (end == string::npos) {
-				Fail();
-			}
-			result = text.substr(start + 1, end - start - 1);
-			position = end + 1;
-		} else {
-			while (!AtEnd() && IsNameChar(text[position])) {
-				position++;
-			}
-			result = text.substr(start, position - start);
-		}
-		SkipSpace();
-		return result;
-	}
-	//! 'text' with or without N, a number, or NULL
-	Value Literal() {
-		if (!AtEnd() && (text[position] == 'N' || text[position] == 'n') && position + 1 < text.size() &&
-		    text[position + 1] == '\'') {
-			position++;
-		}
-		if (!AtEnd() && text[position] == '\'') {
-			string result;
-			for (position++;; position++) {
-				if (AtEnd()) {
-					Fail();
-				}
-				if (text[position] == '\'') {
-					position++;
-					if (AtEnd() || text[position] != '\'') {
-						break;
-					}
-				}
-				result += text[position];
-			}
-			SkipSpace();
-			return Value(result);
-		}
-		auto start = position;
-		while (!AtEnd() && (IsNameChar(text[position]) || StringUtil::Contains("+-.", string(1, text[position])))) {
-			position++;
-		}
-		auto word = text.substr(start, position - start);
-		SkipSpace();
-		if (word.empty()) {
-			Fail();
-		}
-		return StringUtil::CIEquals(word, "NULL") ? Value() : Value(word);
-	}
-	[[noreturn]] void Fail() const {
-		auto rest = text.substr(position);
-		throw TdsError(102, "Incorrect syntax near '" + (rest.empty() ? ")" : rest) + "'.");
-	}
-
-private:
-	static bool IsNameChar(char c) {
-		return StringUtil::CharacterIsAlphaNumeric(c) || c == '_' || c == '@' || c == '#' || c == '$' ||
-		       static_cast<uint8_t>(c) >= 0x80;
-	}
-	void SkipSpace() {
-		while (!AtEnd() && StringUtil::CharacterIsSpace(text[position])) {
-			position++;
-		}
-	}
-
-private:
-	const string &text;
-	idx_t position = 0;
-};
 
 int32_t Modifier(const vector<string> &modifiers, idx_t index, int32_t otherwise) {
 	if (index >= modifiers.size()) {
@@ -168,6 +70,8 @@ LogicalType DeclaredType(const string &written, const vector<string> &modifiers)
 	}
 	if (name == "integer") {
 		name = "int";
+	} else if (name == "double precision") {
+		name = "float";
 	} else if (name == "sysname") {
 		name = "nvarchar";
 	} else if (name == "float" && Modifier(modifiers, 0, 53) < 25) {
@@ -194,55 +98,33 @@ LogicalType DeclaredType(const string &written, const vector<string> &modifiers)
 
 } // namespace
 
-vector<TsqlVariable> ParseTsqlVariables(const string &declarations) {
+vector<TsqlVariable> ParseTsqlVariables(const TsqlGrammars &grammars, const string &declarations) {
 	vector<TsqlVariable> result;
-	DeclarationReader reader(declarations);
-	if (reader.AtEnd()) {
+	vector<unique_ptr<SQLStatement>> statements;
+	try {
+		statements = TsqlRead(grammars.declarations, declarations);
+	} catch (ParserException &ex) {
+		throw TdsError(102, ErrorData(ex).Message());
+	}
+	if (statements.empty()) {
 		return result;
 	}
+	if (statements.size() > 1) {
+		throw TdsError(102, "Incorrect syntax: the declarations are not one list.");
+	}
 	identifier_set_t names;
-	do {
+	for (auto &declaration : statements[0]->Cast<TsqlDeclarationsStatement>().declarations) {
+		if (!StringUtil::StartsWith(declaration.name, "@")) {
+			throw TdsError(102, "Incorrect syntax near '" + declaration.name + "'.");
+		}
 		TsqlVariable variable;
-		if (!reader.Accept('@')) {
-			reader.Fail();
-		}
-		variable.name = reader.Word();
-		if (variable.name.empty()) {
-			reader.Fail();
-		}
+		variable.name = declaration.name.substr(1);
 		if (!names.insert(Identifier(variable.name)).second) {
 			throw TdsError(134, "The variable name '@" + variable.name + "' has already been declared.");
 		}
-		auto type = reader.Word();
-		if (StringUtil::CIEquals(type, "as")) {
-			type = reader.Word();
-		}
-		if (reader.Accept('.')) {
-			type = reader.Word(); // sys.int
-		}
-		if (type.empty()) {
-			reader.Fail();
-		}
-		vector<string> modifiers;
-		if (reader.Accept('(')) {
-			do {
-				modifiers.push_back(reader.Word());
-			} while (reader.Accept(','));
-			reader.Expect(')');
-		}
-		variable.type = DeclaredType(type, modifiers);
-		if (reader.Accept('=')) {
-			variable.default_value = reader.Literal();
-		}
-		auto direction = reader.Word();
-		if (!direction.empty() && !StringUtil::CIEquals(direction, "output") &&
-		    !StringUtil::CIEquals(direction, "out")) {
-			throw TdsError(102, "Incorrect syntax near '" + direction + "'.");
-		}
+		variable.type = DeclaredType(declaration.type, declaration.modifiers);
+		variable.default_value = std::move(declaration.default_value);
 		result.push_back(std::move(variable));
-	} while (reader.Accept(','));
-	if (!reader.AtEnd()) {
-		reader.Fail();
 	}
 	return result;
 }

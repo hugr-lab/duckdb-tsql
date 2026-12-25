@@ -1,4 +1,5 @@
 #include "tds_call.hpp"
+#include "tsql_dialect.hpp"
 
 #include "duckdb/common/vector/flat_vector.hpp"
 
@@ -213,17 +214,21 @@ vector<TdsCall> TdsCall::Parse(TdsReader &reader) {
 	return result;
 }
 
-string TdsCall::SystemProcedure() const {
-	return SystemProcedure(procedure);
+void TdsCall::ReadName(const TsqlGrammars &grammars) {
+	system_procedure = SystemProcedure(procedure);
+	if (!system_procedure.empty()) {
+		return;
+	}
+	try {
+		name = TsqlProcedureName(grammars.batch, procedure);
+		system_procedure = SystemProcedure(name.Name().GetIdentifierName());
+	} catch (std::exception &) {
+		// the call itself says so
+	}
 }
 
 string TdsCall::SystemProcedure(const string &procedure) {
-	auto name = StringUtil::Lower(procedure.substr(0, procedure.find(';')));
-	for (auto quote : {"[", "]", "\""}) {
-		name = StringUtil::Replace(name, quote, "");
-	}
-	auto dot = name.rfind('.');
-	name = name.substr(dot == string::npos ? 0 : dot + 1);
+	auto name = StringUtil::Lower(procedure);
 	for (auto known : PROCEDURES) {
 		if (!name.empty() && name == known) {
 			return name;
@@ -273,7 +278,8 @@ TdsValues BindTdsArguments(const vector<TsqlVariable> &variables, const vector<T
 			throw TdsError(8114, "Error converting data type " + value.type().ToString() + " to " +
 			                         variable.type.ToString() + ".");
 		}
-		result.emplace(Identifier(variable.name), BoundParameterData(std::move(*converted)));
+		// the type is said, or DuckDB takes a text for a literal and turns it into what it is compared with
+		result.emplace(Identifier(variable.name), BoundParameterData(std::move(*converted), variable.type));
 	}
 	if (too_many) {
 		throw TdsError(8144, "Procedure or function has too many arguments specified.");
