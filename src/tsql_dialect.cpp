@@ -1,5 +1,6 @@
 #include "tsql_dialect.hpp"
 #include "tds_session.hpp"
+#include "tsql_quack.hpp"
 #include "tsql_tokenizer.hpp"
 
 #include "duckdb/common/exception/parser_exception.hpp"
@@ -834,7 +835,24 @@ QualifiedName TsqlProcedureName(const shared_ptr<CompiledGrammar> &grammar, cons
 	throw ParserException("not the name of a procedure: %s", written);
 }
 
+//! The door counts transactions and tells the client of them by the dialect's own statements
+static vector<unique_ptr<SQLStatement>> ReadQuack(ClientContext &context, const string &text) {
+	vector<unique_ptr<SQLStatement>> result;
+	for (auto &statement : TsqlParseQuack(context, text)) {
+		Flatten(std::move(statement), result);
+	}
+	for (auto &statement : result) {
+		if (statement->type == StatementType::TRANSACTION_STATEMENT) {
+			throw ParserException("transactions are begun and ended in T-SQL, not after QUACK");
+		}
+	}
+	return result;
+}
+
 vector<unique_ptr<SQLStatement>> TsqlParse(ClientContext &context, const string &batch) {
+	if (TsqlIsQuack(batch)) {
+		return ReadQuack(context, batch);
+	}
 	auto options = ParserOptions::Builtin();
 	options.extensions = DBConfig::GetConfig(context).GetCallbackManager();
 	options.context = context;

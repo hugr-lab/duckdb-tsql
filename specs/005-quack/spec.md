@@ -1,6 +1,6 @@
 # Spec 005: QUACK - DuckDB's own SQL through the door
 
-- **Status**: accepted
+- **Status**: implemented
 - **Date**: 2026-12-25
 - **Author**: hugr-lab
 
@@ -44,7 +44,7 @@ SELECT * FROM OPENQUERY(srv, 'QUACK SELECT ti, count(*) AS c FROM push.dbo.t1 GR
   rewrites of the tree do not run either.
 - **DuckDB's built-in grammar, without those of extensions.** So `TSQL` and what other extensions add is a syntax error in it, as
   it is in a T-SQL text. The connection's settings that a parser takes (`integer_division`, `preserve_identifier_case`,
-  `max_expression_depth`) hold.
+  `max_expression_depth`, `regex_match_operator_semantics`) hold.
 - An error's position is that in the whole text, the word included.
 
 ### Parameters
@@ -54,13 +54,15 @@ A linked server turns `?` into `@P1` and declares `@P1 int`. In DuckDB `@` is th
 T-SQL, and is read as `$P1`. The text keeps its length. The absolute value of a column is `abs(x)` or `@ x`; `a <@ b` needs
 its spaces. `$name` works too. `@@SPID` and the like are T-SQL and are not known here.
 
-The values are bound as today: the declared type wins (spec 004).
+The values are bound as today: the declared type wins (spec 004). They reach queries, DML, `CALL`, `CREATE TABLE ... AS`,
+views, `COPY` and `EXPLAIN`; in other statements (`SET VARIABLE`, `CREATE TYPE ... AS ENUM (SELECT ...)`) a variable is an
+error, and `PIVOT` takes one only with its values listed (`ON k IN (...)`), as in DuckDB.
 
 ### Transactions
 
-`BEGIN`, `COMMIT` and `ROLLBACK` after `QUACK` are refused: "transactions are begun and ended in T-SQL". The door keeps
-count of them and tells the client, and a text that ends a transaction must be recognised while another request has the turn.
-Both read the dialect's statements. A `QUACK` text runs inside a transaction that T-SQL or the client's library began.
+`BEGIN`, `COMMIT` and `ROLLBACK` after `QUACK` are refused: "transactions are begun and ended in T-SQL, not after QUACK". The
+door keeps count of them and tells the client, and a text that ends a transaction must be recognised while another request
+has the turn. Both read the dialect's statements. A `QUACK` text runs inside a transaction that T-SQL or the client's library began.
 
 `USE` and `SET` work and end where they end today: with the call, or at a reset.
 
@@ -86,11 +88,10 @@ Both read the dialect's statements. A `QUACK` text runs inside a transaction tha
   beside a running request, and the test's platform, which must see each statement.
 - SQL Server's linked server by hand: `EXEC ... AT` with parameters, OPENQUERY alone and joined with a local table.
 
-**Checked with a throwaway prototype** from SQL Server 2025 through a linked server: `EXEC ... AT` with and without
-parameters, OPENQUERY alone and in a join, three statements in one text, `INSERT ... FROM mssql_scan`, the place of an error.
-The prototype read with the connection's grammar and replaced `@P` everywhere.
+**Checked by hand** from SQL Server 2025 through a linked server: `EXEC ... AT` with and without parameters, OPENQUERY alone
+and in a join, three statements in one text, `INSERT ... FROM mssql_scan`, `COPY` with a parameter, the place of an error.
 
-**Not checked yet**: the built-in grammar in its place, and acl.
+**Not checked yet**: acl. The test's own platform sees and refuses `QUACK` texts.
 
 ## Alternatives considered
 
