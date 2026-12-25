@@ -26,6 +26,8 @@ public:
 	void Send(const_data_ptr_t buffer, idx_t size);
 	//! Ends every read and write, now and later
 	void Kill();
+	//! How many milliseconds to wait for something before asking again. TdsDisconnect after Kill or the deadline
+	int NextWait() const;
 	string PeerAddress() const;
 
 private:

@@ -149,20 +149,24 @@ void TdsSocket::SetDeadline(idx_t seconds) {
 	deadline = seconds == 0 ? 0 : NowMilliseconds() + UnsafeNumericCast<int64_t>(seconds) * 1000;
 }
 
+int TdsSocket::NextWait() const {
+	if (killed) {
+		throw TdsDisconnect("closed by the server");
+	}
+	int64_t until = deadline;
+	if (until == 0) {
+		return POLL_MILLISECONDS;
+	}
+	auto left = until - NowMilliseconds();
+	if (left <= 0) {
+		throw TdsDisconnect("no login in time");
+	}
+	return UnsafeNumericCast<int>(MinValue<int64_t>(left, POLL_MILLISECONDS));
+}
+
 void TdsSocket::Wait(bool for_write) {
 	while (true) {
-		if (killed) {
-			throw TdsDisconnect("closed by the server");
-		}
-		int milliseconds = POLL_MILLISECONDS;
-		int64_t until = deadline;
-		if (until != 0) {
-			auto left = until - NowMilliseconds();
-			if (left <= 0) {
-				throw TdsDisconnect("no login in time");
-			}
-			milliseconds = UnsafeNumericCast<int>(MinValue<int64_t>(left, milliseconds));
-		}
+		auto milliseconds = NextWait();
 		pollfd descriptor {};
 		descriptor.fd = Native(handle);
 		descriptor.events = for_write ? POLLOUT : POLLIN;
