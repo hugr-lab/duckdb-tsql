@@ -4,6 +4,10 @@
 
 require tsql
 
+# otherwise dbo is the default schema: tsql_dbo.test
+statement ok
+CREATE SCHEMA dbo
+
 # TOP after ORDER BY
 query I
 SELECT tsql_transpile($tsql$SELECT TOP 3 id, amount FROM dbo.t1 ORDER BY amount DESC$tsql$)

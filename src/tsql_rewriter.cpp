@@ -1,4 +1,5 @@
 #include "tds_wire.hpp"
+#include "tsql_dbo.hpp"
 #include "tsql_dialect.hpp"
 #include "tsql_variables.hpp"
 
@@ -26,15 +27,19 @@
 #include "duckdb/parser/result_modifier.hpp"
 #include "duckdb/parser/parsed_data/create_table_info.hpp"
 #include "duckdb/parser/parsed_data/create_view_info.hpp"
+#include "duckdb/parser/constraints/foreign_key_constraint.hpp"
+#include "duckdb/parser/statement/alter_statement.hpp"
 #include "duckdb/parser/statement/call_statement.hpp"
 #include "duckdb/parser/statement/copy_statement.hpp"
 #include "duckdb/parser/statement/create_statement.hpp"
 #include "duckdb/parser/statement/delete_statement.hpp"
+#include "duckdb/parser/statement/drop_statement.hpp"
 #include "duckdb/parser/statement/explain_statement.hpp"
 #include "duckdb/parser/statement/insert_statement.hpp"
 #include "duckdb/parser/statement/merge_into_statement.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
 #include "duckdb/parser/statement/update_statement.hpp"
+#include "duckdb/parser/tableref/basetableref.hpp"
 #include "duckdb/parser/tableref/joinref.hpp"
 #include "duckdb/parser/tableref/pivotref.hpp"
 #include "duckdb/parser/tableref/subqueryref.hpp"
@@ -489,6 +494,7 @@ public:
 			break;
 		case StatementType::COPY_STATEMENT: {
 			auto &copy = *statement.Cast<CopyStatement>().info;
+			Name(copy.GetQualifiedNameMutable());
 			if (copy.select_statement) {
 				Node(*copy.select_statement);
 			}
@@ -497,6 +503,16 @@ public:
 		case StatementType::EXPLAIN_STATEMENT:
 			Statement(*statement.Cast<ExplainStatement>().stmt);
 			break;
+		case StatementType::ALTER_STATEMENT:
+			Name(statement.Cast<AlterStatement>().info->GetQualifiedNameMutable());
+			break;
+		case StatementType::DROP_STATEMENT: {
+			auto &drop = *statement.Cast<DropStatement>().info;
+			if (drop.type != CatalogType::SCHEMA_ENTRY) {
+				Name(drop.GetQualifiedNameMutable());
+			}
+			break;
+		}
 		default:
 			break;
 		}
@@ -510,14 +526,27 @@ protected:
 	}
 	virtual void Enter(CreateTableInfo &table) {
 	}
+	//! Of a table, a view and the like, wherever one stands but for functions
+	virtual void Name(QualifiedName &name) {
+	}
 
 private:
 	void Create(CreateInfo &info) {
+		if (info.type != CatalogType::SCHEMA_ENTRY) {
+			Name(info.GetQualifiedNameMutable());
+		}
 		if (info.type == CatalogType::VIEW_ENTRY) {
 			Node(*info.Cast<CreateViewInfo>().query->node);
 		} else if (info.type == CatalogType::TABLE_ENTRY) {
 			auto &table = info.Cast<CreateTableInfo>();
 			Enter(table);
+			for (auto &constraint : table.constraints) {
+				if (constraint->type == ConstraintType::FOREIGN_KEY) {
+					auto &key = constraint->Cast<ForeignKeyConstraint>();
+					Name(key.referenced_table);
+					key.info.schema = key.referenced_table.Schema();
+				}
+			}
 			if (table.query) {
 				Node(*table.query->node);
 			}
@@ -558,6 +587,7 @@ private:
 		}
 		case QueryNodeType::INSERT_QUERY_NODE: {
 			auto &insert = node.Cast<InsertQueryNode>();
+			Name(insert.qualified_name);
 			if (insert.select_statement) {
 				NodeTree(*insert.select_statement->node);
 			}
@@ -565,18 +595,21 @@ private:
 		}
 		case QueryNodeType::UPDATE_QUERY_NODE: {
 			auto &update = node.Cast<UpdateQueryNode>();
+			RefTree(*update.table);
 			if (update.from_table) {
 				RefTree(*update.from_table);
 			}
 			break;
 		}
 		case QueryNodeType::DELETE_QUERY_NODE:
+			RefTree(*node.Cast<DeleteQueryNode>().table);
 			for (auto &using_clause : node.Cast<DeleteQueryNode>().using_clauses) {
 				RefTree(*using_clause);
 			}
 			break;
 		case QueryNodeType::MERGE_QUERY_NODE: {
 			auto &merge = node.Cast<MergeQueryNode>();
+			RefTree(*merge.target);
 			if (merge.source) {
 				RefTree(*merge.source);
 			}
@@ -589,6 +622,9 @@ private:
 
 	void RefTree(TableRef &ref) {
 		switch (ref.type) {
+		case TableReferenceType::BASE_TABLE:
+			Name(ref.Cast<BaseTableRef>().GetQualifiedNameMutable());
+			break;
 		case TableReferenceType::JOIN: {
 			auto &join = ref.Cast<JoinRef>();
 			RefTree(*join.left);
@@ -770,7 +806,43 @@ protected:
 	}
 };
 
+//! dbo.t -> main.t, or whatever schema dbo is
+class SchemaNamer : public StatementWalk {
+public:
+	explicit SchemaNamer(TsqlDbo &dbo_p) : dbo(dbo_p) {
+	}
+
+protected:
+	void Name(QualifiedName &name) override {
+		if (name.Schema() == "dbo" && name.Path().size() <= 3) {
+			name = QualifiedName(name.Catalog(), dbo.Schema(name.Catalog()), name.Name());
+		}
+	}
+
+	void Visit(expr_ptr &expr) override {
+		if (expr->GetExpressionClass() == ExpressionClass::FUNCTION) {
+			Name(expr->Cast<FunctionExpression>().GetQualifiedNameMutable());
+		} else if (expr->GetExpressionClass() == ExpressionClass::COLUMN_REF) {
+			// dbo.t.x and db.dbo.t.x
+			auto &names = expr->Cast<ColumnRefExpression>().ColumnNamesMutable();
+			if (names.size() >= 3 && names[0] == "dbo") {
+				names[0] = dbo.Schema(Identifier());
+			} else if (names.size() >= 4 && names[1] == "dbo") {
+				names[1] = dbo.Schema(names[0]);
+			}
+		}
+	}
+
+private:
+	TsqlDbo &dbo;
+};
+
 } // namespace
+
+void TsqlNameSchemas(SQLStatement &statement, TsqlDbo &dbo) {
+	SchemaNamer namer(dbo);
+	namer.Statement(statement);
+}
 
 void TsqlReplaceVariables(SQLStatement &statement, const vector<TsqlArgument> &arguments,
                           optional_ptr<vector<string>> undeclared) {

@@ -1,0 +1,193 @@
+# name: test/sql/tsql_dbo.test
+# description: dbo is the database's own schema dbo, else its default schema (spec 006)
+# group: [sql]
+
+require tsql
+
+statement ok
+CREATE TABLE t AS SELECT 1 AS id, 'main' AS place
+
+statement ok
+ATTACH ':memory:' AS own; CREATE SCHEMA own.dbo; CREATE TABLE own.dbo.t AS SELECT 2 AS id, 'own dbo' AS place; CREATE TABLE own.t AS SELECT 3 AS id, 'own main' AS place
+
+statement ok
+ATTACH ':memory:' AS other; CREATE TABLE other.t AS SELECT 4 AS id, 'other' AS place
+
+# every way to write it
+foreach name dbo.t [DBO].[t] "dbo"."t" memory.dbo.t [memory].[dbo].[t]
+
+query I
+TSQL $x$SELECT place FROM {name}$x$
+----
+main
+
+endloop
+
+query II
+TSQL 'SELECT o.place, w.place FROM other.dbo.t o CROSS JOIN own.dbo.t w'
+----
+other	own dbo
+
+# the database is never added
+query I
+SELECT tsql_transpile('SELECT * FROM dbo.t JOIN other.dbo.t o ON 1 = 1 JOIN own.dbo.t w ON 1 = 1 JOIN s.t x ON 1 = 1 JOIN t y ON 1 = 1')
+----
+SELECT * FROM ((((main.t INNER JOIN other.main.t AS o ON ((1 = 1))) INNER JOIN own.dbo.t AS w ON ((1 = 1))) INNER JOIN s.t AS x ON ((1 = 1))) INNER JOIN t AS y ON ((1 = 1)))
+
+# a database nobody knows
+query I
+SELECT tsql_transpile('SELECT * FROM nosuch.dbo.t')
+----
+SELECT * FROM nosuch.dbo.t
+
+# columns by the table's whole name
+query II
+TSQL 'SELECT dbo.t.id, memory.dbo.t.place FROM dbo.t WHERE dbo.t.id = 1 ORDER BY dbo.t.id'
+----
+1	main
+
+statement error
+TSQL 'SELECT dbo.t.* FROM dbo.t'
+----
+in front of a star expression
+
+# a CTE and an alias of the same name are other things
+query I
+TSQL 'WITH t AS (SELECT 9 AS id) SELECT x.id + t.id FROM dbo.t x CROSS JOIN t'
+----
+10
+
+query I
+TSQL 'SELECT dbo.id FROM t dbo'
+----
+1
+
+# wherever a query stands
+query IIII
+TSQL $x$WITH c AS (SELECT id FROM dbo.t) SELECT (SELECT max(id) FROM dbo.t), (SELECT count(*) FROM c),
+(SELECT count(*) FROM (SELECT id FROM dbo.t UNION ALL SELECT id FROM dbo.t) u),
+(SELECT 5 WHERE EXISTS (SELECT 1 FROM dbo.t) AND 1 IN (SELECT id FROM dbo.t))$x$
+----
+1	1	2	5
+
+# DDL and DML
+statement ok
+TSQL 'CREATE TABLE dbo.n (id int PRIMARY KEY, v int)'
+
+statement ok
+TSQL 'CREATE TABLE other.dbo.n (id int)'
+
+statement ok
+TSQL 'CREATE TABLE own.dbo.n (id int)'
+
+query II
+SELECT database_name, schema_name FROM duckdb_tables() WHERE table_name = 'n' ORDER BY ALL
+----
+memory	main
+other	main
+own	dbo
+
+statement ok
+TSQL 'CREATE TABLE dbo.child (n_id int REFERENCES dbo.n (id)); CREATE INDEX i ON dbo.n (v); CREATE VIEW dbo.nv AS SELECT * FROM dbo.n; ALTER TABLE dbo.child ADD x int'
+
+statement ok
+TSQL 'INSERT dbo.n VALUES (1, 1), (2, 2), (3, 3) UPDATE dbo.n SET v = 20 WHERE id = 2 DELETE dbo.n WHERE id = 3'
+
+statement ok
+TSQL 'MERGE dbo.n AS n USING dbo.t AS t ON n.id = t.id WHEN MATCHED THEN UPDATE SET v = 10;'
+
+query II
+TSQL 'SELECT id, v FROM dbo.nv ORDER BY id'
+----
+1	10
+2	20
+
+query I
+SELECT replace(tsql_transpile('TRUNCATE TABLE dbo.n; DROP TABLE dbo.n; DROP VIEW other.dbo.v; EXEC dbo.p 1; COPY dbo.t TO ''x.csv''; EXPLAIN SELECT * FROM dbo.t'), chr(10), ' ')
+----
+DELETE FROM main.n; DROP TABLE n; DROP VIEW other.main.v; CALL main.p(1); COPY t TO  'x.csv'; EXPLAIN SELECT * FROM main.t
+
+# functions
+statement ok
+CREATE MACRO f(a) AS a + 1; CREATE MACRO tf(a) AS TABLE SELECT a AS x
+
+query II
+TSQL 'SELECT dbo.f(1), x FROM dbo.tf(5)'
+----
+2	5
+
+# a text is read before it runs: USE and CREATE SCHEMA in it count
+query I
+SELECT replace(tsql_transpile('SELECT * FROM dbo.t USE own SELECT * FROM dbo.t SELECT * FROM memory.dbo.t USE other SELECT * FROM dbo.t'), chr(10), ' ')
+----
+SELECT * FROM main.t; SET  "schema" TO 'own'; SELECT * FROM dbo.t; SELECT * FROM memory.main.t; SET  "schema" TO 'other'; SELECT * FROM main.t
+
+query I
+SELECT replace(tsql_transpile('SELECT * FROM dbo.t; CREATE SCHEMA dbo; SELECT * FROM dbo.t; SELECT * FROM memory.dbo.t; SELECT * FROM other.dbo.t'), chr(10), ' ')
+----
+SELECT * FROM main.t; CREATE SCHEMA dbo; SELECT * FROM dbo.t; SELECT * FROM memory.dbo.t; SELECT * FROM other.main.t
+
+# after USE
+statement ok
+TSQL 'USE own'
+
+query I
+TSQL 'SELECT place FROM dbo.t'
+----
+own dbo
+
+statement ok
+TSQL 'USE memory'
+
+query I
+TSQL 'SELECT place FROM dbo.t'
+----
+main
+
+# a schema of a transaction that is still open
+statement ok
+BEGIN
+
+statement ok
+TSQL 'CREATE SCHEMA other.dbo'
+
+query I
+SELECT tsql_transpile('SELECT * FROM other.dbo.t')
+----
+SELECT * FROM other.dbo.t
+
+statement ok
+ROLLBACK
+
+query I
+TSQL 'SELECT place FROM other.dbo.t'
+----
+other
+
+# the schema itself is meant as it is written
+statement ok
+TSQL 'CREATE SCHEMA dbo'
+
+statement error
+TSQL 'SELECT place FROM dbo.t'
+----
+does not exist
+
+query I
+TSQL 'SELECT place FROM main.t'
+----
+main
+
+statement ok
+TSQL 'DROP SCHEMA dbo'
+
+query I
+TSQL 'SELECT place FROM dbo.t'
+----
+main
+
+# DuckDB's own SQL is left alone
+statement error
+TSQL 'QUACK SELECT place FROM dbo.t'
+----
+does not exist

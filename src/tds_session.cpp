@@ -217,6 +217,7 @@ unique_ptr<TdsDuckConnection> TdsSession::Connect(uint16_t spid) const {
 	if (platform) {
 		platform->Bind(result->Context());
 		result->platform = platform;
+		result->state->platform = platform;
 	}
 	return result;
 }
