@@ -32,6 +32,11 @@ SQL Server cannot load anything into its own process, so DuckDB and DuckLake rea
   variables to parameters, collations, function mappings).
 - The functional target is the T-SQL surface of the Fabric Data Warehouse, UTF-8 `varchar` with
   `Latin1_General_100_BIN2_UTF8`, so nothing is converted on the wire.
+- SQL Server's behaviour is repeated only where a query would silently answer something else. NULL sorts as the lowest value
+  (`ORDER BY` and windows). `float` is DOUBLE and `tinyint` UTINYINT. Text is UTF-8 compared by its bytes, without padding, and
+  `nvarchar` is the same VARCHAR.
+- `sql_variant` is DuckDB's VARIANT under that name: a value keeps its type. What VARIANT does not know (money, datetime,
+  varchar or nvarchar) becomes the nearest type, and values of different types sort as DuckDB sorts them.
 - `tsql_transpile(text)` shows the DuckDB SQL a T-SQL text becomes.
 
 **The door** (planned):

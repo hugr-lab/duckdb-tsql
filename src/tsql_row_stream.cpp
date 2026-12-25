@@ -1,4 +1,5 @@
 #include "tsql_row_stream.hpp"
+#include "tsql_types.hpp"
 
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 
@@ -48,6 +49,8 @@ LogicalType SentType(const LogicalType &type) {
 	case LogicalTypeId::BLOB:
 	case LogicalTypeId::VARCHAR:
 		return type;
+	case LogicalTypeId::VARIANT:
+		return IsTsqlSqlVariant(type) ? type : LogicalType::VARCHAR;
 	default:
 		return LogicalType::VARCHAR;
 	}

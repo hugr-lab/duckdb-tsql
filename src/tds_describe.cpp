@@ -83,6 +83,8 @@ SystemType SystemTypeOf(const TdsWireType &type) {
 		return Timed(42, "datetime2", type.scale, 3, 19);
 	case 0x2B:
 		return Timed(43, "datetimeoffset", type.scale, 5, 26);
+	case 0x62:
+		return {98, "sql_variant", 8016, 0, 0, 98, 8009, false};
 	case 0x24:
 		return {36, "uniqueidentifier", 16, 0, 0, 36, 16, false};
 	default:

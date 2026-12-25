@@ -15,6 +15,10 @@
 
 #include <system_error>
 
+#if defined(__MINGW32__) && defined(__GLIBCXX__)
+#include <cxxabi.h>
+#endif
+
 #ifdef _WIN32
 #include "duckdb/common/windows_undefs.hpp"
 #endif
@@ -28,6 +32,17 @@ using Work = std::function<void()>;
 
 //! Reserved, not used: pages are taken as the stack grows
 constexpr idx_t STACK_SIZE = 16ULL << 20;
+
+#if defined(__MINGW32__) && defined(__GLIBCXX__)
+void DestroyNothing(void *) {
+}
+
+//! MinGW cleans up a leaving thread in the order of registration: the destructors of thread_local objects have to be
+//! registered before anything uses a thread_local, or they run on memory that is already freed
+__attribute__((constructor(101))) void RegisterThreadDestructorsFirst() {
+	abi::__cxa_thread_atexit(DestroyNothing, nullptr, nullptr);
+}
+#endif
 
 void RunWork(void *argument) {
 	unique_ptr<Work> work(static_cast<Work *>(argument));

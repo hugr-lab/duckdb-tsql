@@ -23,6 +23,7 @@
 #include "duckdb/parser/statement/call_statement.hpp"
 #include "duckdb/parser/statement/multi_statement.hpp"
 #include "duckdb/parser/statement/set_statement.hpp"
+#include "duckdb/common/operator/cast_operators.hpp"
 
 namespace duckdb {
 
@@ -212,7 +213,7 @@ arena_ptr<TransformResultValue> FinalizeConvert(PEGTransformer &transformer, Par
 }
 
 //===--------------------------------------------------------------------===//
-// Types: bit is boolean, (MAX) is a length
+// Types: bit is boolean, float and tinyint are not DuckDB's, (MAX) is a length
 //===--------------------------------------------------------------------===//
 
 unique_ptr<ParsedExpression> TypeNamed(const char *name) {
@@ -222,6 +223,37 @@ unique_ptr<ParsedExpression> TypeNamed(const char *name) {
 // BitType <- 'BIT': T-SQL bit is a boolean
 arena_ptr<TransformResultValue> FinalizeBitType(PEGTransformer &transformer, ParseResult &parse_result) {
 	return transformer.MakeResult<unique_ptr<ParsedExpression>>(TypeNamed("BOOLEAN"));
+}
+
+int32_t TypeNumber(PEGTransformer &transformer, ParseResult &number, const char *type, int32_t from, int32_t to) {
+	auto text = transformer.Transform<unique_ptr<ParsedExpression>>(number)->ToString();
+	int32_t result;
+	if (!TryCast::Operation<string_t, int32_t>(string_t(text), result, true) || result < from || result > to) {
+		throw ParserException("%s(%s): the number has to be from %d to %d", type, text, from, to);
+	}
+	return result;
+}
+
+// FloatType <- 'FLOAT' Parens(NumberLiteral)?: 8 bytes unless the precision fits in 4
+arena_ptr<TransformResultValue> FinalizeFloatType(PEGTransformer &transformer, ParseResult &parse_result) {
+	vector<reference<ParseResult>> numbers;
+	CollectNamed(parse_result, "NumberLiteral", numbers);
+	int32_t precision = 53;
+	if (!numbers.empty()) {
+		precision = TypeNumber(transformer, numbers[0], "float", 1, 53);
+	}
+	return transformer.MakeResult<unique_ptr<ParsedExpression>>(TypeNamed(precision < 25 ? "REAL" : "DOUBLE"));
+}
+
+// TsqlTimeType <- 'TIME' '(' NumberLiteral ')': DuckDB keeps microseconds, as for datetime2(n)
+arena_ptr<TransformResultValue> FinalizeTimeType(PEGTransformer &transformer, ParseResult &parse_result) {
+	TypeNumber(transformer, parse_result.Cast<ListParseResult>().GetChild(2), "time", 0, 7);
+	return transformer.MakeResult<unique_ptr<ParsedExpression>>(TypeNamed("TIME"));
+}
+
+// TsqlTinyintType <- 'TINYINT': from 0 to 255
+arena_ptr<TransformResultValue> FinalizeTinyintType(PEGTransformer &transformer, ParseResult &parse_result) {
+	return transformer.MakeResult<unique_ptr<ParsedExpression>>(TypeNamed("UTINYINT"));
 }
 
 // TsqlMaxType <- TsqlMaxTypeName '(' 'MAX' ')'
@@ -507,6 +539,11 @@ void TsqlDialect::ApplyGrammarChanges(GrammarChangesInput &input) {
 
 	// types
 	grammar.ReplaceRule("BitType <- 'BIT'", Start<FinalizeBitType>);
+	grammar.ReplaceRule("FloatType <- 'FLOAT' Parens(NumberLiteral)?", Start<FinalizeFloatType>);
+	grammar.AddRule("TsqlTimeType <- 'TIME' '(' NumberLiteral ')'", Start<FinalizeTimeType>);
+	grammar.PrependChoice("TypeVariations", "TsqlTimeType");
+	grammar.AddRule("TsqlTinyintType <- 'TINYINT'", Start<FinalizeTinyintType>);
+	grammar.PrependChoice("TypeVariations", "TsqlTinyintType");
 	grammar.AddRule("TsqlMaxType <- TsqlMaxTypeName '(' 'MAX' ')'", Start<FinalizeMaxType>);
 	grammar.AddRule("TsqlMaxTypeName <- 'VARCHAR' / 'NVARCHAR' / 'VARBINARY'");
 	grammar.PrependChoice("TypeVariations", "TsqlMaxType");

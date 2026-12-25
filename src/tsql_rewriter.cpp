@@ -7,6 +7,7 @@
 #include "duckdb/parser/expression/case_expression.hpp"
 #include "duckdb/parser/expression/cast_expression.hpp"
 #include "duckdb/parser/expression/collate_expression.hpp"
+#include "duckdb/parser/expression/window_expression.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/comparison_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
@@ -441,6 +442,19 @@ void PlaceTopAfterOrder(QueryNode &node) {
 	}
 }
 
+//! NULL is the lowest value in T-SQL and the last one in DuckDB
+void OrderNulls(vector<OrderByNode> &orders) {
+	for (auto &order : orders) {
+		if (order.type == OrderType::ORDER_DEFAULT) {
+			order.type = OrderType::ASCENDING;
+		}
+		if (order.null_order == OrderByNullType::ORDER_DEFAULT) {
+			order.null_order =
+			    order.type == OrderType::DESCENDING ? OrderByNullType::NULLS_LAST : OrderByNullType::NULLS_FIRST;
+		}
+	}
+}
+
 //! Visits every expression of a statement, the inner ones first
 class StatementWalk {
 public:
@@ -612,6 +626,11 @@ protected:
 
 	void Enter(QueryNode &node) override {
 		PlaceTopAfterOrder(node);
+		for (auto &modifier : node.modifiers) {
+			if (modifier->type == ResultModifierType::ORDER_MODIFIER) {
+				OrderNulls(modifier->Cast<OrderModifier>().orders);
+			}
+		}
 		if (node.type != QueryNodeType::SELECT_NODE) {
 			return;
 		}
@@ -637,6 +656,9 @@ protected:
 			}
 			break;
 		}
+		case ExpressionClass::WINDOW:
+			OrderNulls(expr->Cast<WindowExpression>().OrderByMutable());
+			break;
 		case ExpressionClass::COLLATE: {
 			auto &collate = expr->Cast<CollateExpression>();
 			bool binary;

@@ -130,7 +130,7 @@ void RegisterTypes(ExtensionLoader &loader) {
 	loader.RegisterType("rowversion", LogicalType::BLOB, BindIgnoringModifiers);
 	loader.RegisterType("sysname", LogicalType::VARCHAR, BindIgnoringModifiers);
 	loader.RegisterType("xml", LogicalType::VARCHAR, BindIgnoringModifiers);
-	loader.RegisterType("sql_variant", LogicalType::VARCHAR, BindIgnoringModifiers);
+	RegisterTsqlSqlVariant(loader);
 }
 
 void TsqlVersionFunction(DataChunk &args, ExpressionState &state, Vector &result) {

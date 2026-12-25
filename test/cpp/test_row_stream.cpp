@@ -183,6 +183,11 @@ static void TestValues(Connection &con) {
 	CheckValue(con, "'b'::ENUM ('a', 'b')", "b", "varchar(max)");
 	CheckValue(con, "[1.5, 2.5]::FLOAT[2]", "[1.5, 2.5]", "varchar(max)");
 	CheckValue(con, "42::VARIANT", "42", "varchar(max)");
+	for (auto value : {"5::INTEGER", "255::UTINYINT", "1.50::DECIMAL(5,2)", "0.1::DOUBLE", "true", "DATE '2026-01-02'",
+	                   "TIMESTAMP '2026-01-02 03:04:05.123456'", "'Привет 🦆'", "repeat('x', 8000)"}) {
+		auto expected = con.Query(string("SELECT ") + value)->Fetch()->GetValue(0, 0).ToString();
+		CheckValue(con, string(value) + "::sql_variant", expected, "sql_variant");
+	}
 }
 
 static void TestStream(Connection &con) {
@@ -212,9 +217,20 @@ static void TestStream(Connection &con) {
 	CheckRefused(con, "DATE '10000-01-01'");
 	CheckRefused(con, "'infinity'::TIMESTAMP");
 	CheckRefused(con, "170141183460469231731687303715884105727::HUGEINT");
+	CheckRefused(con, "[1, 2]::VARIANT::sql_variant");
+	CheckRefused(con, "repeat('x', 8001)::sql_variant");
 }
 
 static void TestBytes(Connection &con) {
+	// SSVARIANT: the longest value in 4 bytes; ROW: the length, the value's type, no properties, the value
+	CheckBytes(con, "SELECT 5::INTEGER::sql_variant AS a",
+	           "810100000000000900"
+	           "62491F0000"
+	           "016100",
+	           "D1"
+	           "06000000"
+	           "3800"
+	           "05000000");
 	// COLMETADATA: count, UserType, Flags (nullable, updatable unknown), INTN 4, "a"; ROW: length 4, the value
 	CheckBytes(con, "SELECT 1 AS a",
 	           "810100000000000900"
