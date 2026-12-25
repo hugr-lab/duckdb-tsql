@@ -5,6 +5,7 @@
 #include "tsql_convert.hpp"
 #include "tsql_dialect.hpp"
 #include "tsql_metadata.hpp"
+#include "tsql_operators.hpp"
 #include "tsql_statement.hpp"
 #include "tsql_text.hpp"
 #include "tsql_types.hpp"
@@ -128,6 +129,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 	RegisterTsqlTextOf(loader);
 	RegisterTsqlConvert(loader);
 	RegisterTsqlAggregates(loader);
+	RegisterTsqlOperators(loader);
 	RegisterTsqlMetadata(loader);
 	door::RegisterTsqlDoor(loader);
 

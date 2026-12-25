@@ -116,22 +116,27 @@ own. So a SELECT is divided (the owner, 2026-12-25):
 - In a condition `tsql_text`, `tsql_sum` and `tsql_count` are left out: only their type differs, and it is not seen.
 - Not divided: a select list with `*`, `DISTINCT`, a subquery of an expression, the parts of a recursive CTE, a TOP ordered by an alias
   with `NEWID()` inside. Their answers are the same, but the query is not offered as a whole where a type of ours is in it. Neither is
-  one that has ours inside: `GROUP BY UPPER(t)`, a cast to `varchar(n)` in a condition.
+  one that has ours inside: `GROUP BY UPPER(t)`, a cast to `varchar(n)`, a division, `^` or a `LIKE` with a set in a condition.
 
 Who needs a certain query to run at the source writes it in DuckDB's SQL: `QUACK` (spec 005).
 
 ### Operators, functions and forms
 
-- **`a ^ b`** is `xor(a, b)`; `bit` too.
+- **`a ^ b`** is DuckDB's `xor`, of two `bit` too: `tsql_xor(a, b)` until the types are known. `^`, `&` and `|` stand beside `+` and `-`
+  and are read from left to right, `~` before everything, as T-SQL has it: `a ^ b * c` is `a ^ (b * c)`. Operators written together are
+  T-SQL's: `~-1`, `5^-1`.
 - **`a / b`** of decimals is a decimal, by SQL Server's rule: precision `p1 - s1 + s2 + max(6, s1 + p2 + 1)`, scale `max(6, s1 + p2 + 1)`,
-  brought under 38 by giving up scale down to 6; the rest is cut. By zero it is error 8134.
-- **`LIKE`** stays DuckDB's while its pattern is a literal without `[`. Otherwise it is `tsql_like(x, pattern, escape)`, with `[abc]`,
+  brought under 38 by giving up scale down to 6; the rest is cut. By zero it is error 8134. A whole number beside a decimal is a decimal
+  as wide as its type, one written in the query as wide as its digits. Only the types tell, so it is `tsql_divide(a, b)`, which DuckDB's
+  own division replaces when it is bound; `7 / 2` is DuckDB's from the start.
+- **`LIKE`** stays DuckDB's while its pattern is a literal without `[`. Otherwise it is `tsql_like(x, pattern [, escape])`, with `[abc]`,
   `[a-z]`, `[^a]`, by code points. An unclosed `[` and an empty `[]` match nothing, as in SQL Server.
 - **`SOUNDEX`**: four signs, `0000` for a text that does not begin with a Latin letter; it stops at the first sign that is not one.
-- **`{guid'...'}`, `{d'...'}`, `{t'...'}`, `{ts'...'}`** are literals of `uniqueidentifier`, `date`, `time` and `datetime`. `{fn ...}` is
+- **`{guid'...'}`, `{d'...'}`, `{t'...'}`, `{ts'...'}`** are a `uniqueidentifier` and three `datetime`, `{t'...'}` on today's date. `{fn ...}` is
   the function inside. All of it is read by the grammar.
 - **Table hints**, `WITH (...)`: those about locks (`NOLOCK`, `READUNCOMMITTED`, `HOLDLOCK` and the like) and `INDEX(...)`, `FORCESEEK`,
-  `FORCESCAN` are read and dropped. An unknown one is an error.
+  `FORCESCAN` are read and dropped, `WITH` may be left out. An unknown one is an error. They are read in FROM; those of the table an
+  UPDATE, INSERT or DELETE writes to come with DML.
 
 ### The order of `uniqueidentifier`
 
@@ -174,6 +179,8 @@ unknown hint or escape is an error, never dropped in silence.
   the step; if a `tsql_*` aggregate is slower, the spec is brought back to the owner.
   Step 2 on an M4 Max, the divided queries: grouped, over a join, in a window and sorted, the medians of 7 runs are 0.91 to 1.11 of
   DuckDB's time and the best runs 0.95 to 1.06; whole aggregates take 5-7 ms in both, within the 1 ms of the timer.
+  Step 3 over 10 million rows: a division of `decimal(9, 2)` takes 8 ms, as one of `float`; one that does not fit in 64 bits 0.24 s.
+  `LIKE '[1-3]__row'` takes 15 ms, the same as a regular expression 21 ms.
 
 ## Known differences
 
@@ -189,8 +196,10 @@ unknown hint or escape is an error, never dropped in silence.
 - `AVG(int)` gives the average where the sum is over an `int`; SQL Server fails with error 8115. `SUM(bit)` and `CHECKSUM_AGG` of a
   `bigint` in the range of `int` give a number where SQL Server refuses the type.
 - `money` is `decimal(19, 4)`: `mo / 3` has six digits after the point, not four.
+- `LIKE` compares by code points: an emoji is one sign, two for `nvarchar` in SQL Server's collations without `_SC`. `'-' LIKE N'[a-]'`
+  is true, as with a `varchar` pattern there.
 - `APPROX_COUNT_DISTINCT` is another estimate. Rows that tie in a `TOP` come in our order.
-- `AVG` and `/` of a HUGEINT or an unsigned type have no counterpart and keep DuckDB's types.
+- `AVG` and `/` of a HUGEINT or an unsigned type have no counterpart and keep DuckDB's types; beside a decimal they are as wide as their type.
 - A blank at the end of a text counts in LIKE and `=`, as everywhere in the door, the blanks of a `TSQL_CHAR(n)` too.
 
 ## Alternatives considered

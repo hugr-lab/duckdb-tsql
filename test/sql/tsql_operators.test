@@ -1,0 +1,209 @@
+# name: test/sql/tsql_operators.test
+# description: ^, &, |, ~, division of decimals, LIKE with sets, SOUNDEX, the forms of ODBC, table hints
+# group: [sql]
+
+require tsql
+
+require icu
+
+statement ok
+CREATE TABLE t AS SELECT 7::INTEGER i, 10::DECIMAL(9,2) d, 3::DECIMAL(9,2) e, 0 z, 7::DOUBLE f, 'x' s, true b
+
+statement ok
+CREATE TABLE a (k INTEGER)
+
+statement ok
+INSERT INTO a VALUES (1), (2)
+
+# &, | and ^ stand beside + and -, ~ before everything
+query T
+SELECT tsql_transpile('SELECT ~-1, a ^ b * c, a + b & c, a | b - c, 5^-1 FROM t')
+----
+SELECT tsql_1 AS "(~(-1))", tsql_xor(tsql_2, (tsql_3 * tsql_4)) AS "tsql_xor(a, (b * c))", (tsql_add(tsql_2, tsql_3) & tsql_4) AS "(tsql_add(a, b) & c)", tsql_5 AS "((a | b) - c)", tsql_xor(5, -1) AS "tsql_xor(5, -1)" FROM (SELECT (~(-1)) AS tsql_1, a AS tsql_2, b AS tsql_3, c AS tsql_4, ((a | b) - c) AS tsql_5 FROM t) AS tsql_q
+
+query TTTTTTTTTTTTT
+TSQL 'SELECT 1 ^ 2 * 3, 1 + 2 ^ 3, 8 - 2 & 3, 4 | 1 + 2, 6 & 3 ^ 1, ~1 + 5, ~2 * 3, -2 ^ 3, 2 * -3 ^ 1, 5 ^ -1, 12 / 5 ^ 1, ~-1, - ~1'
+----
+7	0	2	7	3	3	-9	-3	-5	-6	3	0	2
+
+query TTTTTT
+TSQL 'SELECT CAST(1 AS bit) ^ CAST(1 AS bit), CAST(1 AS bit) ^ CAST(0 AS bit), CAST(200 AS tinyint) ^ CAST(7 AS smallint), CAST(5 AS bigint) ^ 3, NULL ^ 1, b ^ b FROM t'
+----
+false	true	207	6	NULL	false
+
+# division: the types decide, 7 / 2 needs none
+query T
+SELECT tsql_transpile('SELECT TOP 3 d / e AS q FROM t WHERE i / 2 > 1 ORDER BY q DESC')
+----
+SELECT tsql_divide(tsql_1, tsql_2) AS q FROM (SELECT d AS tsql_1, e AS tsql_2 FROM t WHERE (tsql_divide(i, 2, 1) > 1) ORDER BY tsql_divide(d, e) DESC NULLS LAST LIMIT 3) AS tsql_q
+
+query T
+SELECT tsql_transpile('SELECT 7 / 2')
+----
+SELECT (7 // 2)
+
+query TTTTTTT
+TSQL 'SELECT i / 2, -7 / 2, 7 / -2, f / 2, 100 * i / 3, SUM(i) OVER () / 2, NULL / d FROM t'
+----
+3	-3	-3	3.5	233	3	NULL
+
+query TT
+TSQL 'SELECT i / 2 AS h, SUM(d) / COUNT(*) AS a FROM t GROUP BY i / 2 ORDER BY i / 2'
+----
+3	10.000000
+
+query T
+TSQL 'SELECT d / 3 FROM t WHERE d / 3 > 3.33'
+----
+3.333333
+
+statement ok
+CREATE TABLE o AS SELECT 10::DECIMAL(9,2) d, '4' n, 'x' s, 7::HUGEINT h, 7::UBIGINT u
+
+# a text beside a number is read as one
+query TTTTT
+TSQL 'SELECT d / ''4'', d / n, 9 / n, 9 / ''4'', 5 ^ n FROM o'
+----
+2.500000000000	2.500000000000	2	2	1
+
+statement error
+TSQL 'SELECT d / s FROM o'
+----
+Could not convert string
+
+# types T-SQL does not have
+query TTTT
+TSQL 'SELECT d / h, h / d, u / d, h / 2 FROM o'
+----
+1.4285714285714285714285714285714	0.700000	0.7000000000	3
+
+statement ok
+TSQL 'CREATE VIEW v AS SELECT 7.0/2 AS q0, 10/3.0 AS q1, d/e AS q2, -d/e AS q3, CAST(-20 AS decimal(9,2))/e AS q4, d/CAST(3 AS int) AS q5, CAST(3 AS int)/CAST(7 AS decimal(5,1)) AS q6, CAST(3 AS bigint)/CAST(7 AS decimal(5,1)) AS q7, CAST(3 AS tinyint)/CAST(7 AS decimal(5,1)) AS q8, CAST(3 AS smallint)/CAST(7 AS decimal(5,1)) AS q9, CAST(1 AS bit)/CAST(7 AS decimal(5,1)) AS q10, CAST(20 AS decimal(38,10))/CAST(3 AS decimal(38,10)) AS q11, CAST(20 AS decimal(38,0))/CAST(3 AS decimal(38,0)) AS q12, CAST(0.5 AS decimal(38,38))/CAST(3 AS decimal(5,0)) AS q13, CAST(2 AS decimal(5,0))/CAST(0.3 AS decimal(38,38)) AS q14, CAST(20 AS decimal(30,20))/CAST(3 AS decimal(20,2)) AS q15, d/100 AS q16, d/0.07 AS q17 FROM t'
+
+# precision and scale as SQL Server 2025 has them, and cut, not rounded
+query TT
+SELECT * FROM (SELECT 0 AS n, q0 || ' ' || typeof(q0) FROM v UNION ALL SELECT 1 AS n, q1 || ' ' || typeof(q1) FROM v UNION ALL SELECT 2 AS n, q2 || ' ' || typeof(q2) FROM v UNION ALL SELECT 3 AS n, q3 || ' ' || typeof(q3) FROM v UNION ALL SELECT 4 AS n, q4 || ' ' || typeof(q4) FROM v UNION ALL SELECT 5 AS n, q5 || ' ' || typeof(q5) FROM v UNION ALL SELECT 6 AS n, q6 || ' ' || typeof(q6) FROM v UNION ALL SELECT 7 AS n, q7 || ' ' || typeof(q7) FROM v UNION ALL SELECT 8 AS n, q8 || ' ' || typeof(q8) FROM v UNION ALL SELECT 9 AS n, q9 || ' ' || typeof(q9) FROM v UNION ALL SELECT 10 AS n, q10 || ' ' || typeof(q10) FROM v UNION ALL SELECT 11 AS n, q11 || ' ' || typeof(q11) FROM v UNION ALL SELECT 12 AS n, q12 || ' ' || typeof(q12) FROM v UNION ALL SELECT 13 AS n, q13 || ' ' || typeof(q13) FROM v UNION ALL SELECT 14 AS n, q14 || ' ' || typeof(q14) FROM v UNION ALL SELECT 15 AS n, q15 || ' ' || typeof(q15) FROM v UNION ALL SELECT 16 AS n, q16 || ' ' || typeof(q16) FROM v UNION ALL SELECT 17 AS n, q17 || ' ' || typeof(q17) FROM v) ORDER BY n
+----
+0	3.500000 DECIMAL(7,6)
+1	3.333333 DECIMAL(9,6)
+2	3.333333333333 DECIMAL(21,12)
+3	-3.333333333333 DECIMAL(21,12)
+4	-6.666666666666 DECIMAL(21,12)
+5	3.3333333333333 DECIMAL(20,13)
+6	0.428571 DECIMAL(17,6)
+7	0.428571 DECIMAL(26,6)
+8	0.428571 DECIMAL(10,6)
+9	0.428571 DECIMAL(12,6)
+10	0.1428571 DECIMAL(12,7)
+11	6.666666 DECIMAL(38,6)
+12	6.666666 DECIMAL(38,6)
+13	.16666666666666666666666666666666666666 DECIMAL(38,38)
+14	6.666666 DECIMAL(38,6)
+15	6.66666666666666666666666666 DECIMAL(38,26)
+16	0.100000 DECIMAL(13,6)
+17	142.857142 DECIMAL(15,6)
+
+statement error
+TSQL 'SELECT d / z FROM t'
+----
+Division by zero
+
+statement error
+TSQL 'SELECT i / z FROM t'
+----
+Division by zero
+
+statement error
+TSQL 'SELECT f / z FROM t'
+----
+Division by zero
+
+statement error
+TSQL 'SELECT CAST(''99999999999999999999999999999999999999'' AS decimal(38,0)) / CAST(0.01 AS decimal(5,2))'
+----
+Arithmetic overflow
+
+# LIKE is DuckDB's unless its pattern may hold a set
+query T
+SELECT tsql_transpile('SELECT 1 FROM t WHERE s LIKE ''a%'' AND s LIKE N''a%'' COLLATE Latin1_General_BIN2 AND s NOT LIKE ''a!%'' ESCAPE ''!'' AND s LIKE ''[ab]%'' AND s NOT LIKE z')
+----
+SELECT 1 FROM t WHERE ((s ~~ 'a%') AND (s ~~ CAST('a%' AS VARCHAR)) AND (NOT like_escape(s, 'a!%', '!')) AND tsql_like(s, '[ab]%') AND (NOT tsql_like(s, z)))
+
+statement ok
+CREATE TABLE p (n INTEGER, a VARCHAR, b VARCHAR, e VARCHAR)
+
+statement ok
+INSERT INTO p VALUES (0, 'C2x', 'C[1-3]%', NULL), (1, 'C4', 'C[1-3]%', NULL), (2, 'a', '[^a]', NULL), (3, 'b', '[^a]', NULL), (4, '', '[^a]', NULL), (5, '[', '[[]', NULL), (6, ']', '[]]', NULL), (7, ']', ']', NULL), (8, '[', '[', NULL), (9, 'a[', 'a[', NULL), (10, 'a', '[]', NULL), (11, 'a[]', 'a[]', NULL), (12, '-', '[a-]', NULL), (13, '-', '[-a]', NULL), (14, 'a', '[-a]', NULL), (15, 'b', '[a-]', NULL), (16, '^', '[a^]', NULL), (17, '^', '[^]', NULL), (18, 'a', '[^]', NULL), (19, 'b', '[c-a]', NULL), (20, 'c', '[c-a]', NULL), (21, 'ab', 'a[a-c]', NULL), (22, '%', '[%]', NULL), (23, 'x', '[%]', NULL), (24, '_', '[_]', NULL), (25, '5%', '5!%', '!'), (26, '5x', '5!%', '!'), (27, '[', '![', '!'), (28, 'a]', '[!]a]]', '!'), (29, ']', '[!]a]', '!'), (30, 'a', '[!]a]', '!'), (31, '!', '!!', '!'), (32, 'a', 'a!', '!'), (33, 'a!', 'a!', '!'), (34, 'é', '[é]', NULL), (35, 'é', '[a-z]', NULL), (36, 'Б', '[А-Я]', NULL), (37, 'б', '[А-Я]', NULL), (38, 'B', '[a-z]', NULL), (39, 'b', '[a-b-d]', NULL), (40, '-', '[a-b-d]', NULL), (41, 'd', '[a-b-d]', NULL), (42, 'c', '[a-b-d]', NULL), (43, 'abc', '%[c]', NULL), (44, 'abc', '%[b]%', NULL), (45, 'abc', '[a][b][c]', NULL), (46, 'ab', '[a', NULL), (47, '[a', '[a', NULL), (48, 'x', '%[', NULL), (49, 'a', '[[-a]', NULL), (50, 'Z', '[[-a]', NULL), (51, '^', '[[-a]', NULL), (52, '5', '[0-9]', NULL), (53, 'a1', '_[0-9]', NULL), (54, 'a', '[a]%%', NULL), (55, 'a-b', 'a[-]b', NULL), (56, '[abc]', '[[]abc]', NULL), (57, ']', '[^a]', NULL), (58, 'ab', 'a%[^c]', NULL), (59, 'a', '[!a]', NULL), (60, '!', '[!a]', '!'), (61, 'a', '[!a]', '!'), (62, '-', '[a!-z]', '!'), (63, 'c', '[a!-z]', '!'), (64, '^', '[!^a]', '!'), (65, 'b', '[!^a]', '!'), (66, 'a\', 'a\', NULL), (67, '😀', '[😀]', NULL), (68, '😀', '_', NULL), (69, 'a', '[a-]', NULL), (70, ']', '[a-]', NULL), (71, '`', '[a-]', NULL), (72, '[', '[A-]', NULL), (73, 'Z', '[A-]', NULL), (74, 'A', '[A-]', NULL), (75, ']', '[A-]', NULL), (76, '-', '[A-]', NULL), (77, '^', '[A-]', NULL), (78, 'B', '[A-]B]', NULL), (79, 'AB]', '[A-]B]', NULL), (80, '-', '[ab-]', NULL), (81, 'a', '[ab-]', NULL), (82, 'b', '[ab-]', NULL), (83, '-', '[^a-]', NULL), (84, 'b', '[^a-]', NULL), (85, 'a', '[^a-]', NULL), (86, '-', '[--]', NULL), (87, '-', '[-]', NULL), (88, '-', '[a-c-]', NULL), (89, 'b', '[a-c-]', NULL), (90, 'c', '[a-c-]', NULL), (91, '-', '[0-9-]', NULL), (92, '5', '[0-9-]', NULL), (93, 'a', '[a-', NULL), (94, '+', '[+--]', NULL), (95, '-', '[+--]', NULL), (96, ',', '[+--]', NULL)
+
+statement ok
+TSQL 'CREATE VIEW m AS SELECT n, a, b, CASE WHEN e IS NULL AND a LIKE b OR e IS NOT NULL AND a LIKE b ESCAPE e THEN 1 ELSE 0 END AS r FROM p'
+
+# as SQL Server 2025 answers for varchar in a BIN2 collation; signs outside of the BMP are one sign here, two there
+query T
+SELECT string_agg(r, '' ORDER BY n) FROM m
+----
+1001010100001110111001101101111100101001110111000101111111110110101111000010100111101011111110111
+
+# the same with patterns written in the query
+query TTTTT
+TSQL 'SELECT CASE WHEN ''C2x'' LIKE ''C[1-3]%'' THEN 1 ELSE 0 END, CASE WHEN ''a'' LIKE ''a!'' ESCAPE ''!'' THEN 1 ELSE 0 END, CASE WHEN ''5%'' LIKE ''5!%'' ESCAPE ''!'' THEN 1 ELSE 0 END, CASE WHEN ''5x'' LIKE ''5!%'' ESCAPE ''!'' THEN 1 ELSE 0 END, CASE WHEN ''['' LIKE ''!['' ESCAPE ''!'' THEN 1 ELSE 0 END'
+----
+1	0	1	0	1
+
+# a collation written in the query counts, as in a LIKE without a set
+query TTTTTT
+TSQL 'SELECT CASE WHEN s LIKE ''[a]%'' COLLATE Latin1_General_CI_AS THEN 1 ELSE 0 END, CASE WHEN s COLLATE Latin1_General_CI_AS LIKE ''[a]%'' THEN 1 ELSE 0 END, CASE WHEN s LIKE p COLLATE Latin1_General_CI_AS THEN 1 ELSE 0 END, CASE WHEN s LIKE ''![b]'' ESCAPE ''!'' COLLATE Latin1_General_CI_AS THEN 1 ELSE 0 END, CASE WHEN s LIKE ''[a]%'' COLLATE Latin1_General_BIN2 THEN 1 ELSE 0 END, CASE WHEN s LIKE ''[a]%'' THEN 1 ELSE 0 END FROM (VALUES (''Abc'', ''aB%'')) x(s, p)'
+----
+1	1	1	0	0	0
+
+statement error
+TSQL 'SELECT 1 WHERE ''ab'' LIKE ''a_'' ESCAPE ''!!'''
+----
+invalid escape character
+
+query TT
+TSQL 'SELECT SOUNDEX(''Robert'') + '' '' + SOUNDEX(''Rupert'') + '' '' + SOUNDEX(''Ashcraft'') + '' '' + SOUNDEX(''Ashcroft'') + '' '' + SOUNDEX(''Tymczak'') + '' '' + SOUNDEX(''Pfister'') + '' '' + SOUNDEX(''Honeyman'') + '' '' + SOUNDEX('''') + '' '' + SOUNDEX(''A'') + '' '' + SOUNDEX(''123'') + '' '' + SOUNDEX(''a1b'') + '' '' + SOUNDEX(''O''''Hara'') + '' '' + SOUNDEX(''Jackson'') + '' '' + SOUNDEX(''  Smith'') + '' '' + SOUNDEX(''Smith Jones'') + '' '' + SOUNDEX(''Sm-th'') + '' '' + SOUNDEX(''bbb'') + '' '' + SOUNDEX(''Wheeler'') + '' '' + SOUNDEX(''Éa'') + '' '' + SOUNDEX(''aé'') + '' '' + SOUNDEX(''xyz'') + '' '' + SOUNDEX(''BFPV'') + '' '' + SOUNDEX(''Schmidt'') + '' '' + SOUNDEX(''Lloyd'') + '' '' + SOUNDEX(''hh'') + '' '' + SOUNDEX(''aeiou'') + '' '' + SOUNDEX(''Ts'') + '' '' + SOUNDEX(''b1b'') + '' '' + SOUNDEX(''bab'') + '' '' + SOUNDEX(''bhb'') + '' '' + SOUNDEX(''bwb'') + '' '' + SOUNDEX(''byb'') + '' '' + SOUNDEX(''Müller''), SOUNDEX(NULL)'
+----
+R163 R163 A226 A226 T522 P236 H555 0000 A000 0000 A000 O000 J250 0000 S530 S500 B000 W460 0000 A000 X200 B000 S530 L300 H000 A000 T200 B000 B100 B100 B100 B100 M000	NULL
+
+# the forms of ODBC
+query T
+SELECT tsql_transpile('SELECT {d ''2020-01-02''}, {ts ''2020-01-02 10:11:12''}, {t ''10:11:12''}, {guid''6f9619ff-8b86-d011-b42d-00c04fc964ff''}, {fn ABS(-1)}')
+----
+SELECT CAST('2020-01-02' AS TIMESTAMP_MS), CAST('2020-01-02 10:11:12' AS TIMESTAMP_MS), CAST(tsql_add(current_date(), CAST('10:11:12' AS TIME)) AS TIMESTAMP_MS), CAST('6f9619ff-8b86-d011-b42d-00c04fc964ff' AS UUID), abs(-1)
+
+query TTTTTT
+TSQL 'SELECT {d ''2020-01-02''}, {ts ''2020-01-02 10:11:12.123''}, {guid ''{6f9619ff-8b86-d011-b42d-00c04fc964ff}''}, {fn UCASE(''ab'')}, {fn CONCAT(''a'', ''b'')}, {fn CEILING(1.5)}'
+----
+2020-01-02 00:00:00	2020-01-02 10:11:12.123	6f9619ff-8b86-d011-b42d-00c04fc964ff	AB	ab	2
+
+query T
+TSQL 'SELECT CASE WHEN CAST({t ''10:11:12''} AS date) = CAST(GETDATE() AS date) THEN 1 END'
+----
+1
+
+# table hints say nothing to DuckDB
+query T
+SELECT tsql_transpile('SELECT * FROM a WITH (NOLOCK) JOIN b x (NOLOCK) ON 1 = 1 LEFT JOIN dbo.c AS y WITH (INDEX(1), FORCESEEK (ix (a, b)), HOLDLOCK) ON 1 = 1')
+----
+SELECT * FROM ((a INNER JOIN b AS x ON ((1 = 1))) LEFT JOIN main.c AS y ON ((1 = 1)))
+
+query T
+TSQL 'SELECT COUNT(*) FROM a (NOLOCK) JOIN a AS b WITH (INDEX = ix ROWLOCK) ON a.k = b.k'
+----
+2
+
+query T
+TSQL 'SELECT COUNT(*) FROM generate_series(1, 3) g'
+----
+3
+
+statement error
+TSQL 'SELECT * FROM a WITH (NOSUCH)'
+----
+syntax error
+
+statement error
+TSQL 'SELECT * FROM a WITH (NOLOCK) x'
+----
+syntax error

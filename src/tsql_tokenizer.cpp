@@ -347,6 +347,21 @@ private:
 
 } // namespace
 
+void TsqlTokenizer::PushOperatorToken(TokenizerBehavior &behavior, idx_t start, idx_t end) const {
+	static const char *const LONGER[] = {"<=", ">=", "<>", "!=", "!<", "!>", "<<", ">>", "||",
+	                                     "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^="};
+	while (start < end) {
+		idx_t length = 1;
+		for (auto &longer : LONGER) {
+			if (start + 2 <= end && behavior.sql.compare(start, 2, longer) == 0) {
+				length = 2;
+			}
+		}
+		behavior.PushToken(start, start + length, TokenType::OPERATOR);
+		start += length;
+	}
+}
+
 bool TsqlTokenizer::TokenizeInput(TokenizerBehavior &behavior) const {
 	auto rewritten = TsqlRewriteSource(behavior.sql, quoted_identifier);
 	RewrittenTextBehavior inner(rewritten, behavior);

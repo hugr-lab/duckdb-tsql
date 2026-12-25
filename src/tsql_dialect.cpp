@@ -26,6 +26,7 @@
 #include "duckdb/parser/statement/call_statement.hpp"
 #include "duckdb/parser/statement/multi_statement.hpp"
 #include "duckdb/parser/statement/set_statement.hpp"
+#include "duckdb/parser/tableref/basetableref.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
 
 namespace duckdb {
@@ -756,6 +757,56 @@ arena_ptr<TransformResultValue> FinalizeOnlyDeclarations(PEGTransformer &transfo
 	    transformer.Transform<unique_ptr<SQLStatement>>(parse_result.Cast<ListParseResult>().GetChild(0)));
 }
 
+//===--------------------------------------------------------------------===//
+// {d'...'}, {fn ...}, WITH (NOLOCK)
+//===--------------------------------------------------------------------===//
+
+// TsqlTypedLiteral <- '{' TsqlLiteralKind StringLiteral '}'
+arena_ptr<TransformResultValue> FinalizeTypedLiteral(PEGTransformer &transformer, ParseResult &parse_result) {
+	auto &list = parse_result.Cast<ListParseResult>();
+	vector<string> kind;
+	CollectWords(list.GetChild(1), kind);
+	unique_ptr<ParsedExpression> result = ConstantExpression::String(transformer.Transform<string>(list.GetChild(2)));
+	if (kind[0] == "GUID") {
+		result = make_uniq<CastExpression>(LogicalType::UUID, std::move(result));
+	} else if (kind[0] == "T") {
+		// a datetime of today
+		vector<unique_ptr<ParsedExpression>> parts;
+		parts.push_back(
+		    make_uniq<FunctionExpression>(Identifier("current_date"), vector<unique_ptr<ParsedExpression>>()));
+		parts.push_back(make_uniq<CastExpression>(LogicalType::TIME, std::move(result)));
+		result = make_uniq<FunctionExpression>(Identifier("+"), std::move(parts), nullptr, nullptr, false, true);
+		result = make_uniq<CastExpression>(LogicalType::TIMESTAMP_MS, std::move(result));
+	} else {
+		result = make_uniq<CastExpression>(LogicalType::TIMESTAMP_MS, std::move(result));
+	}
+	return transformer.MakeResult<unique_ptr<ParsedExpression>>(std::move(result));
+}
+
+// TsqlFunctionEscape <- '{' 'FN' Expression '}'
+arena_ptr<TransformResultValue> FinalizeFunctionEscape(PEGTransformer &transformer, ParseResult &parse_result) {
+	auto &list = parse_result.Cast<ListParseResult>();
+	return transformer.MakeResult<unique_ptr<ParsedExpression>>(
+	    transformer.Transform<unique_ptr<ParsedExpression>>(list.GetChild(2)));
+}
+
+// TildeExpression <- AdditiveExpression
+arena_ptr<TransformResultValue> FinalizeOnlyChild(PEGTransformer &transformer, ParseResult &parse_result) {
+	return transformer.MakeResult<unique_ptr<ParsedExpression>>(
+	    transformer.Transform<unique_ptr<ParsedExpression>>(parse_result.Cast<ListParseResult>().GetChild(0)));
+}
+
+// TsqlHintedTable <- BaseTableName TsqlHintedAlias? TsqlTableHints
+arena_ptr<TransformResultValue> FinalizeHintedTable(PEGTransformer &transformer, ParseResult &parse_result) {
+	auto &list = parse_result.Cast<ListParseResult>();
+	auto table = transformer.Transform<unique_ptr<BaseTableRef>>(list.GetChild(0));
+	if (auto alias = OptionalChild(list, 1)) {
+		table->alias = transformer.Transform<Identifier>(alias->Cast<ListParseResult>().GetChild(1));
+	}
+	// DuckDB reads a snapshot and plans by itself: the hints say nothing to it
+	return transformer.MakeResult<unique_ptr<TableRef>>(std::move(table));
+}
+
 } // namespace
 
 string TsqlDeclarationsStatement::ToString() const {
@@ -817,6 +868,41 @@ void TsqlDialect::ApplyGrammarChanges(GrammarChangesInput &input) {
 	grammar.AddRule("TsqlTopWithTies <- 'WITH' 'TIES'");
 	grammar.ReplaceRule("SelectClause <- 'SELECT' DistinctClause? TsqlTopClause? TargetList?",
 	                    Start<FinalizeSelectClause>);
+
+	// ~ stands before everything, and &, | and ^ beside + and -
+	grammar.ReplaceRule("BitOperator <- '<<' / '>>'", original("BitOperator"));
+	grammar.ReplaceRule("Term <- '+' / '-' / '&' / '|' / '^'", original("Term"));
+	grammar.ReplaceRule("ExponentOperator <- '**'", original("ExponentOperator"));
+	grammar.AddChoice("PrefixOperator", "TildePrefixOperator");
+	// the level of its own ~ had; as DuckDB's, it stands for its only child and counts in the depth of an expression
+	grammar.ReplaceRule("TildeExpression <- AdditiveExpression", Start<FinalizeOnlyChild>);
+	grammar.SetTransformProcess("TildeExpression", Start<FinalizeOnlyChild>, true);
+	grammar.SetExpressionDepth("TildeExpression", ExpressionDepthKind::CHAIN);
+
+	// {guid'...'}, {d'...'}, {t'...'}, {ts'...'} and {fn ...} of ODBC
+	grammar.AddRule("TsqlTypedLiteral <- '{' TsqlLiteralKind StringLiteral '}'", Start<FinalizeTypedLiteral>);
+	grammar.AddRule("TsqlLiteralKind <- 'GUID' / 'D' / 'TS' / 'T'");
+	grammar.PrependChoice("SingleExpression", "TsqlTypedLiteral");
+	grammar.AddRule("TsqlFunctionEscape <- '{' 'FN' Expression '}'", Start<FinalizeFunctionEscape>);
+	grammar.PrependChoice("SingleExpression", "TsqlFunctionEscape");
+
+	// table hints, WITH left out as T-SQL still allows
+	grammar.AddRule("TsqlHintedTable <- BaseTableName TsqlHintedAlias? TsqlTableHints", Start<FinalizeHintedTable>);
+	grammar.AddRule("TsqlHintedAlias <- 'AS'? ColId");
+	grammar.AddRule("TsqlTableHints <- 'WITH'? '(' TsqlTableHint TsqlMoreTableHints* ')'");
+	grammar.AddRule("TsqlMoreTableHints <- ','? TsqlTableHint");
+	grammar.AddRule("TsqlTableHint <- TsqlIndexHint / TsqlSeekHint / 'NOLOCK' / 'READUNCOMMITTED' / "
+	                "'READCOMMITTEDLOCK' / 'READCOMMITTED' / 'REPEATABLEREAD' / 'SERIALIZABLE' / 'HOLDLOCK' / "
+	                "'READPAST' / 'ROWLOCK' / 'PAGLOCK' / 'TABLOCKX' / 'TABLOCK' / 'UPDLOCK' / 'XLOCK' / 'NOWAIT' / "
+	                "'SNAPSHOT' / 'FORCESCAN' / 'NOEXPAND'");
+	grammar.AddRule("TsqlIndexHint <- 'INDEX' '='? TsqlIndexes");
+	grammar.AddRule("TsqlIndexes <- TsqlIndexList / TsqlIndexName");
+	grammar.AddRule("TsqlIndexList <- '(' TsqlIndexName TsqlMoreIndexNames* ')'");
+	grammar.AddRule("TsqlMoreIndexNames <- ',' TsqlIndexName");
+	grammar.AddRule("TsqlIndexName <- NumberLiteral / ColId");
+	grammar.AddRule("TsqlSeekHint <- 'FORCESEEK' TsqlSeekIndex?");
+	grammar.AddRule("TsqlSeekIndex <- '(' TsqlIndexName TsqlIndexList ')'");
+	grammar.PrependChoice("InnerTableRef", "TsqlHintedTable");
 
 	// CONVERT / TRY_CONVERT
 	grammar.AddRule("TsqlConvertExpression <- TsqlConvertName '(' Type ',' Expression TsqlConvertStyle? ')'",
