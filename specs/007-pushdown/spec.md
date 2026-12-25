@@ -90,8 +90,10 @@ So two facts must survive an expression: whether it is `max`, and for `max` whet
 | `CHECKSUM_AGG` | the XOR of the values, NULLs left out |
 | `MIN`, `MAX` of `uniqueidentifier` | by SQL Server's order |
 
-`SUM` and `AVG` run DuckDB's own aggregates and change only how the last value is written. The other types keep DuckDB's: `SUM` of
-HUGEINT is what it was. DISTINCT, FILTER and a window work as before.
+All of them are DuckDB's own aggregates with a function around the result: `SUM(x)` is `tsql_sum(sum(x), min(x))`, `AVG(x)`
+`tsql_avg(sum(x), count(x), min(x))`, `COUNT(x)` `tsql_count(count(x))`. The `min` is there for its type only, since a sum of any whole
+number is a HUGEINT; nothing reads it once the function is bound, and the optimizer drops it. So the optimizer still sees `sum` and
+`count`. The other types keep DuckDB's: `SUM` of HUGEINT is what it was. DISTINCT and a window work as before.
 
 The formula of `CHECKSUM_AGG` was compared with SQL Server's on 540 values of both signs.
 
@@ -114,8 +116,11 @@ SQL Server compares the bytes of its storage from the last group: 10-15, 8-9, 7-
 formula sorted 20000 values, and one for each group, exactly as SQL Server did. The decision to repeat only the place of NULL (2026-12-24)
 stands for ties and collations; here the difference loses rows.
 
+`tsql_order(x)` is a value with those bytes in that order, which DuckDB sorts as it is. `MIN(x)` is `tsql_unorder(min(tsql_order(x)))`.
+
 `ORDER BY x` becomes `ORDER BY tsql_order(x)`, which is `x` itself for every other type once bound. A name in ORDER BY that is an alias
-of the select list is replaced by its expression: inside a function DuckDB would take a column of that name first.
+of the select list, or a number, is replaced by its expression: inside a function DuckDB would take a column of that name first.
+Only what may be a `uniqueidentifier` is wrapped: a column, MIN, MAX, CASE, COALESCE, a cast to it. The ORDER BY of a window too.
 
 ### Metadata templates
 
@@ -144,6 +149,8 @@ unknown hint or escape is an error, never dropped in silence.
 - The merge join on `uniqueidentifier` and on a text is part of `linked_server.py`.
 - Speed: `SUM`, `AVG` and `COUNT` within 10% of DuckDB's over 100 million rows, a `LIKE` without `[` with the same plan as DuckDB's. Measured at
   the step; if a `tsql_*` aggregate is slower, the spec is brought back to the owner.
+  Step 2 on an M4 Max: `SUM`, `AVG`, `COUNT`, whole, grouped, over a join and in a window, 0.93 to 1.04 of DuckDB's time. A sort of 20
+  million rows of three columns takes 12-14% longer: DuckDB carries the wrapped key as a column of its own.
 
 ## Known differences
 
@@ -153,6 +160,10 @@ unknown hint or escape is an error, never dropped in silence.
 - A UNION of `varchar(max)` and `nvarchar(max)` is VARCHAR.
 - A text over the longest n is `max` and is not cut, where SQL Server cuts it.
 - A date, a decimal, a `float` or an unsigned integer wider than a byte has no cast to `varbinary(n)`.
+- `ORDER BY` of an alias of an expression with `NEWID()`, `RAND()` or a subquery keeps DuckDB's order, as the expression is not
+  computed twice.
+- `AVG(int)` gives the average where the sum is over an `int`; SQL Server fails with error 8115. `SUM(bit)` and `CHECKSUM_AGG` of a
+  `bigint` in the range of `int` give a number where SQL Server refuses the type.
 - `money` is `decimal(19, 4)`: `mo / 3` has six digits after the point, not four.
 - `APPROX_COUNT_DISTINCT` is another estimate. Rows that tie in a `TOP` come in our order.
 - `AVG` and `/` of a HUGEINT or an unsigned type have no counterpart and keep DuckDB's types.

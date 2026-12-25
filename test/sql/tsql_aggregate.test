@@ -1,0 +1,179 @@
+# name: test/sql/tsql_aggregate.test
+# description: aggregates have T-SQL's types, uniqueidentifier SQL Server's order
+# group: [sql]
+
+require tsql
+
+query T
+SELECT tsql_transpile('SELECT SUM(DISTINCT i) AS s, AVG(i), COUNT(*), COUNT(DISTINCT i), COUNT_BIG(*), COUNT_BIG(i), MIN(i) FROM t')
+----
+SELECT tsql_sum(sum(DISTINCT i), min(i)) AS s, tsql_avg(sum(i), count(i), min(i)), tsql_count(count_star()), tsql_count(count(DISTINCT i)), count_star(), count(i), tsql_unorder(min(tsql_order(i))) FROM t
+
+query T
+SELECT tsql_transpile('SELECT STDEV(i), STDEVP(i), VAR(DISTINCT i), VARP(i), CHECKSUM_AGG(i), dbo.SUM(i) FROM t')
+----
+SELECT stddev_samp(i), stddev_pop(i), var_samp(DISTINCT i), var_pop(i), bit_xor(CAST(i AS INTEGER)), main.sum(i) FROM t
+
+query T
+SELECT tsql_transpile('SELECT SUM(i) OVER (PARTITION BY k ORDER BY i), COUNT(*) OVER () FROM t')
+----
+SELECT tsql_sum(sum(i) OVER (PARTITION BY k ORDER BY tsql_order(i) ASC NULLS FIRST), min(i) OVER (PARTITION BY k ORDER BY tsql_order(i) ASC NULLS FIRST)), tsql_count(count() OVER ()) FROM t
+
+# an alias and a number stand for their expression; what is no uniqueidentifier for sure stays
+query T
+SELECT tsql_transpile('SELECT t.g AS x, i + 1 AS y, COUNT(*) AS n, t.g FROM t ORDER BY x, y, n, 1, g, 9, LEN(s)')
+----
+SELECT t.g AS x, tsql_add(i, 1) AS y, tsql_count(count_star()) AS n, t.g FROM t ORDER BY tsql_order(t.g) ASC NULLS FIRST, y ASC NULLS FIRST, n ASC NULLS FIRST, tsql_order(t.g) ASC NULLS FIRST, tsql_order(t.g) ASC NULLS FIRST, 9 ASC NULLS FIRST, length(rtrim(s)) ASC NULLS FIRST
+
+# one value for the row and its place
+query T
+SELECT tsql_transpile('SELECT CASE WHEN i > 1 THEN NEWID() END AS x, COALESCE(g, (SELECT MIN(g) FROM u)) AS y FROM t ORDER BY x, y')
+----
+SELECT tsql_text(CASE  WHEN ((i > 1)) THEN (gen_random_uuid()) ELSE NULL END) AS x, tsql_text(COALESCE(g, (SELECT tsql_unorder(min(tsql_order(g))) FROM u))) AS y FROM t ORDER BY x ASC NULLS FIRST, y ASC NULLS FIRST
+
+statement ok
+CREATE TABLE t AS SELECT range::INTEGER AS i, (range % 200)::UTINYINT AS ti, (range % 100)::SMALLINT AS si, range::BIGINT AS b, (range % 7)::DECIMAL(9,2) AS d, (range % 3)::DECIMAL(20,8) AS d8, range::FLOAT AS f, range::DOUBLE AS o, range::HUGEINT AS h, range::UINTEGER AS u, 'n' || range AS s, range % 3 AS k FROM range(5000)
+
+statement ok
+TSQL $$CREATE VIEW v AS SELECT SUM(ti) AS ti, SUM(si) AS si, SUM(i) AS i, SUM(b) AS b, SUM(d) AS d, SUM(f) AS f, SUM(h) AS h, AVG(ti) AS ati, AVG(i) AS ai, AVG(b) AS ab, AVG(d) AS ad, AVG(d8) AS ad8, AVG(o) AS ao, AVG(h) AS ah, AVG(u) AS au, COUNT(*) AS n, COUNT_BIG(*) AS nb, STDEV(i) AS st, CHECKSUM_AGG(i) AS ch, MIN(s) AS m, SUM(i) OVER () AS w FROM t GROUP BY k, i$$
+
+query T
+SELECT string_agg(column_name || ' ' || data_type, ', ' ORDER BY column_index) FROM duckdb_columns() WHERE table_name = 'v'
+----
+ti INTEGER, si INTEGER, i INTEGER, b BIGINT, d DECIMAL(38,2), f DOUBLE, h HUGEINT, ati INTEGER, ai INTEGER, ab BIGINT, ad DECIMAL(38,6), ad8 DECIMAL(38,8), ao DOUBLE, ah DOUBLE, au DOUBLE, n INTEGER, nb BIGINT, st DOUBLE, ch INTEGER, m VARCHAR, w INTEGER
+
+query IIIIIIIII
+TSQL $$SELECT SUM(ti), AVG(ti), AVG(-i), AVG(b), AVG(d), AVG(-d8), AVG(o), COUNT(*), COUNT(DISTINCT k) FROM t$$
+----
+497500	99	-2499	2499	2.999000	-0.99980000	2499.5	5000	3
+
+# cut, not rounded
+query II
+TSQL $$SELECT AVG(x), AVG(-x) FROM (SELECT CAST(1 AS decimal(5,2)) AS x UNION ALL SELECT 1 UNION ALL SELECT 0) q$$
+----
+0.666666	-0.666666
+
+query IIII
+TSQL $$SELECT k, SUM(i), AVG(DISTINCT si), COUNT(*) FROM t GROUP BY k HAVING SUM(i) > 0 ORDER BY SUM(i), k$$
+----
+2	4164167	49	1666
+0	4165833	49	1667
+1	4167500	49	1667
+
+query III
+TSQL $$SELECT TOP 3 SUM(i) OVER (ORDER BY i), AVG(i) OVER (ORDER BY i ROWS 1 PRECEDING), COUNT(*) OVER (PARTITION BY k) FROM t ORDER BY i DESC$$
+----
+12497500	4998	1667
+12492501	4997	1667
+12487503	4996	1666
+
+# a count in a subquery is 0 where nothing matches
+query II
+TSQL $$SELECT a.i, (SELECT COUNT(*) FROM t b WHERE b.i = a.i + 4999) FROM t a WHERE a.i < 2 ORDER BY a.i$$
+----
+0	1
+1	0
+
+query IIIIIIII
+TSQL $$SELECT SUM(x), AVG(x), COUNT(x), COUNT_BIG(x), STDEV(x), VARP(x), CHECKSUM_AGG(x), MIN(x) FROM (SELECT 1 AS x WHERE 1 = 0) q$$
+----
+NULL	NULL	0	0	NULL	NULL	NULL	NULL
+
+query IIIII
+TSQL $$SELECT STDEV(x), STDEVP(x), VAR(x), VARP(x), CHECKSUM_AGG(x) FROM (SELECT 7 AS x UNION ALL SELECT NULL) q$$
+----
+NULL	0.0	NULL	0.0	7
+
+query I
+TSQL $$SELECT CHECKSUM_AGG(x) FROM (SELECT 5 AS x UNION ALL SELECT -3 UNION ALL SELECT 8) q$$
+----
+-16
+
+statement error
+TSQL $$SELECT SUM(x) FROM (SELECT 2147483647 AS x UNION ALL SELECT 1) q$$
+----
+Arithmetic overflow error converting expression to data type int
+
+statement error
+TSQL $$SELECT SUM(x) FROM (SELECT CAST(9223372036854775807 AS bigint) AS x UNION ALL SELECT 1) q$$
+----
+Arithmetic overflow error converting expression to data type bigint
+
+query II
+TSQL $$SELECT AVG(x), SUM(CAST(x AS bigint)) FROM (SELECT 2147483647 AS x UNION ALL SELECT 2147483645) q$$
+----
+2147483646	4294967292
+
+statement error
+SELECT tsql_count(2147483648)
+----
+Arithmetic overflow error converting expression to data type int
+
+query I
+TSQL $$SELECT DISTINCT CASE WHEN i < 5 THEN 1 ELSE 2 END AS x FROM t ORDER BY x DESC$$
+----
+2
+1
+
+# 32 digits before the point are left beside 6 after it
+statement error
+TSQL $$SELECT AVG(x) FROM (SELECT CAST('12345678901234567890123456789012345678' AS decimal(38,0)) AS x) q$$
+----
+Arithmetic overflow error converting expression to data type decimal
+
+# the order SQL Server gave: the last group first, then the first three from their last byte
+statement ok
+CREATE TABLE g(n INTEGER, x UUID)
+
+statement ok
+INSERT INTO g VALUES (9, '00000000-0000-0000-0000-000000000001'), (8, '00000000-0000-0000-0001-000000000000'), (7, '00000000-0000-0001-0000-000000000000'), (6, '00000000-0000-0100-0000-000000000000'), (5, '00000000-0001-0000-0000-000000000000'), (4, '00000000-0100-0000-0000-000000000000'), (3, '00000001-0000-0000-0000-000000000000'), (1, '01000000-0000-0000-0000-000000000000'), (0, NULL)
+
+query T
+TSQL $$SELECT x FROM g ORDER BY x$$
+----
+NULL
+01000000-0000-0000-0000-000000000000
+00000001-0000-0000-0000-000000000000
+00000000-0100-0000-0000-000000000000
+00000000-0001-0000-0000-000000000000
+00000000-0000-0100-0000-000000000000
+00000000-0000-0001-0000-000000000000
+00000000-0000-0000-0001-000000000000
+00000000-0000-0000-0000-000000000001
+
+query TTI
+TSQL $$SELECT MIN(x), MAX(x), COUNT(x) FROM g$$
+----
+01000000-0000-0000-0000-000000000000	00000000-0000-0000-0000-000000000001	8
+
+query IT
+TSQL $$SELECT TOP 2 n / 10 AS k, MAX(x) AS m FROM g WHERE n < 9 GROUP BY n / 10 ORDER BY m DESC$$
+----
+0	00000000-0000-0000-0001-000000000000
+
+query II
+TSQL $$SELECT TOP 2 n, ROW_NUMBER() OVER (ORDER BY x DESC) AS r FROM g ORDER BY r$$
+----
+9	1
+8	2
+
+query T
+TSQL $$SELECT DISTINCT TOP 2 x AS y FROM g WHERE x IS NOT NULL ORDER BY y$$
+----
+01000000-0000-0000-0000-000000000000
+00000001-0000-0000-0000-000000000000
+
+query T
+TSQL $$SELECT TOP 1 a.x FROM g a JOIN g b ON a.n = b.n WHERE a.n > 0 ORDER BY x$$
+----
+01000000-0000-0000-0000-000000000000
+
+query I
+SELECT count(*) FROM range(5000) WHERE tsql_unorder(tsql_order(uuid())) IS NOT NULL
+----
+5000
+
+query I
+SELECT count(*) FROM (SELECT uuid() AS x FROM range(5000)) WHERE tsql_unorder(tsql_order(x)) = x
+----
+5000

@@ -359,6 +359,177 @@ bool MayLoseType(const ParsedExpression &expr) {
 	}
 }
 
+//===--------------------------------------------------------------------===//
+// Aggregates and the order of uniqueidentifier
+//===--------------------------------------------------------------------===//
+
+vector<FunctionArgument> &ArgumentsOf(ParsedExpression &expr) {
+	return expr.GetExpressionClass() == ExpressionClass::WINDOW ? expr.Cast<WindowExpression>().GetArgumentsMutable()
+	                                                            : expr.Cast<FunctionExpression>().GetArgumentsMutable();
+}
+
+//! The same call of another aggregate: the same group, the same window
+expr_ptr Beside(const ParsedExpression &expr, const char *name, bool distinct) {
+	auto result = expr.Copy();
+	if (result->GetExpressionClass() == ExpressionClass::WINDOW) {
+		auto &window = result->Cast<WindowExpression>();
+		window.SetQualifiedName(QualifiedName(Identifier(name)));
+		window.DistinctMutable() = distinct && window.Distinct();
+	} else {
+		auto &function = result->Cast<FunctionExpression>();
+		function.GetQualifiedNameMutable() = QualifiedName(Identifier(name));
+		function.DistinctMutable() = distinct && function.Distinct();
+	}
+	return result;
+}
+
+//! T-SQL's aggregates by DuckDB's, with T-SQL's type around them (tsql_aggregate.hpp). False for anything else
+bool MapAggregate(expr_ptr &expr) {
+	QualifiedName qualified;
+	if (expr->GetExpressionClass() == ExpressionClass::WINDOW) {
+		qualified = expr->Cast<WindowExpression>().GetQualifiedName();
+	} else if (expr->GetExpressionClass() == ExpressionClass::FUNCTION &&
+	           !expr->Cast<FunctionExpression>().IsOperator()) {
+		qualified = expr->Cast<FunctionExpression>().GetQualifiedName();
+	} else {
+		return false;
+	}
+	if (!qualified.Schema().empty() || !qualified.Catalog().empty()) {
+		return false;
+	}
+	const auto name = StringUtil::Lower(qualified.Name().GetIdentifierName());
+	const auto count = ArgumentsOf(*expr).size();
+	auto alias = expr->GetAlias();
+	expr_ptr result;
+	if (name == "count" || name == "count_star") {
+		expr->ClearAlias();
+		result = Function("tsql_count", std::move(expr));
+	} else if (name == "count_big") {
+		result = Beside(*expr, count == 0 ? "count_star" : "count", true);
+	} else if (count != 1) {
+		return false;
+	} else if (name == "sum" || name == "avg") {
+		expr->ClearAlias();
+		expr_list parts;
+		parts.push_back(Beside(*expr, "sum", true));
+		if (name == "avg") {
+			parts.push_back(Beside(*expr, "count", true));
+		}
+		parts.push_back(Beside(*expr, "min", false));
+		result = Function(name == "sum" ? "tsql_sum" : "tsql_avg", std::move(parts));
+	} else if (name == "min" || name == "max") {
+		expr->ClearAlias();
+		auto &argument = ArgumentsOf(*expr)[0].GetExpressionMutable();
+		argument = Function("tsql_order", std::move(argument));
+		result = Function("tsql_unorder", std::move(expr));
+	} else if (name == "stdev" || name == "stdevp" || name == "var" || name == "varp") {
+		result = Beside(*expr,
+		                name == "stdev"    ? "stddev_samp"
+		                : name == "stdevp" ? "stddev_pop"
+		                : name == "var"    ? "var_samp"
+		                                   : "var_pop",
+		                true);
+	} else if (name == "checksum_agg") {
+		result = Beside(*expr, "bit_xor", true);
+		auto &argument = ArgumentsOf(*result)[0].GetExpressionMutable();
+		argument = make_uniq<CastExpression>(LogicalType::INTEGER, std::move(argument));
+	} else {
+		return false;
+	}
+	result->SetAlias(alias);
+	expr = std::move(result);
+	return true;
+}
+
+//! Whether an expression of ORDER BY may be a uniqueidentifier: its order is another one than DuckDB's
+bool MayBeUuid(const ParsedExpression &expr) {
+	switch (expr.GetExpressionClass()) {
+	case ExpressionClass::COLUMN_REF:
+		return !StringUtil::StartsWith(expr.Cast<ColumnRefExpression>().GetColumnName().GetIdentifierName(), "@");
+	case ExpressionClass::CASE:
+		return true;
+	case ExpressionClass::OPERATOR:
+		return expr.GetExpressionType() == ExpressionType::OPERATOR_COALESCE;
+	case ExpressionClass::CAST: {
+		auto &type = expr.Cast<CastExpression>().TargetType().GetTypeName();
+		return type == "UUID" || type == "UNIQUEIDENTIFIER";
+	}
+	case ExpressionClass::FUNCTION: {
+		auto &name = expr.Cast<FunctionExpression>().FunctionName();
+		return name == "min" || name == "max" || name == "isnull" || name == "iif";
+	}
+	default:
+		return false;
+	}
+}
+
+//! A copy of it would have another value, or its price again
+bool MustStayOne(const ParsedExpression &expr) {
+	if (expr.GetExpressionClass() == ExpressionClass::SUBQUERY) {
+		return true;
+	}
+	if (expr.GetExpressionClass() == ExpressionClass::FUNCTION) {
+		auto &name = expr.Cast<FunctionExpression>().FunctionName();
+		if (name == "newid" || name == "rand") {
+			return true;
+		}
+	}
+	bool result = false;
+	ParsedExpressionIterator::EnumerateChildren(
+	    expr, [&](const ParsedExpression &child) { result = result || MustStayOne(child); });
+	return result;
+}
+
+//! The expression of a select list that a name or a number in ORDER BY stands for, or nullptr
+optional_ptr<const ParsedExpression> Selected(const ParsedExpression &order, const expr_list &select_list) {
+	if (order.GetExpressionClass() == ExpressionClass::CONSTANT) {
+		int64_t position;
+		if (!order.Cast<ConstantExpression>().GetLiteral().TryGetInt64(position) || position < 1 ||
+		    position > UnsafeNumericCast<int64_t>(select_list.size())) {
+			return nullptr;
+		}
+		for (idx_t i = 0; i < NumericCast<idx_t>(position); i++) {
+			if (select_list[i]->GetExpressionClass() == ExpressionClass::STAR) {
+				return nullptr;
+			}
+		}
+		return select_list[NumericCast<idx_t>(position) - 1].get();
+	}
+	if (order.GetExpressionClass() != ExpressionClass::COLUMN_REF) {
+		return nullptr;
+	}
+	auto &column = order.Cast<ColumnRefExpression>();
+	if (column.IsQualified()) {
+		return nullptr;
+	}
+	optional_ptr<const ParsedExpression> unnamed;
+	for (auto &expr : select_list) {
+		if (expr->GetAlias() == column.GetColumnName()) {
+			return expr.get();
+		}
+		if (!expr->HasAlias() && expr->GetExpressionClass() == ExpressionClass::COLUMN_REF &&
+		    expr->Cast<ColumnRefExpression>().GetColumnName() == column.GetColumnName()) {
+			unnamed = expr.get();
+		}
+	}
+	return unnamed;
+}
+
+//! Inside a function DuckDB looks for a column of a name before an alias, so an alias is replaced by what it stands for
+void OrderUuids(vector<OrderByNode> &orders, optional_ptr<const expr_list> select_list) {
+	for (auto &order : orders) {
+		auto selected = select_list ? Selected(*order.expression, *select_list) : nullptr;
+		if (!MayBeUuid(selected ? *selected : *order.expression) || (selected && MustStayOne(*selected))) {
+			continue;
+		}
+		if (selected) {
+			order.expression = selected->Copy();
+			order.expression->ClearAlias();
+		}
+		order.expression = Function("tsql_order", std::move(order.expression));
+	}
+}
+
 //! The DuckDB expression for a T-SQL builtin function, or nullptr when the call stays as it is
 expr_ptr MapFunction(FunctionExpression &function) {
 	auto &qualified = function.GetQualifiedName();
@@ -845,6 +1016,13 @@ protected:
 				OrderNulls(modifier->Cast<OrderModifier>().orders);
 			}
 		}
+		if (node.type == QueryNodeType::SELECT_NODE) {
+			for (auto &modifier : node.modifiers) {
+				if (modifier->type == ResultModifierType::ORDER_MODIFIER) {
+					OrderUuids(modifier->Cast<OrderModifier>().orders, node.Cast<SelectNode>().select_list);
+				}
+			}
+		}
 		if (node.type == QueryNodeType::RECURSIVE_CTE_NODE) {
 			// the first part gives the type, and the longer texts of the next rows would be cut to it
 			states_literals = false;
@@ -899,6 +1077,9 @@ private:
 			break;
 		case ExpressionClass::FUNCTION: {
 			auto name = StringUtil::Lower(expr->Cast<FunctionExpression>().FunctionName().GetIdentifierName());
+			if (MapAggregate(expr)) {
+				return false;
+			}
 			auto mapped = MapAddition(expr->Cast<FunctionExpression>());
 			mapped = mapped ? std::move(mapped) : MapFunction(expr->Cast<FunctionExpression>());
 			if (mapped) {
@@ -910,6 +1091,8 @@ private:
 		}
 		case ExpressionClass::WINDOW:
 			OrderNulls(expr->Cast<WindowExpression>().OrderByMutable());
+			OrderUuids(expr->Cast<WindowExpression>().OrderByMutable(), nullptr);
+			MapAggregate(expr);
 			break;
 		case ExpressionClass::COLLATE: {
 			auto &collate = expr->Cast<CollateExpression>();

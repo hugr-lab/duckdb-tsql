@@ -44,6 +44,7 @@ src/
   tsql_convert.cpp       # what CONVERT with a style and + become: tsql_format, tsql_date_text, tsql_bytes, tsql_add (spec 003)
   tsql_metadata.cpp      # what a linked server asks: sys.sp_..._rowset and the schema lock as SELECTs, tsql_wire_type (spec 006)
   tsql_text.cpp          # tsql_text(x): the type of CASE, COALESCE, UPPER and the like, by what they are made of (spec 007)
+  tsql_aggregate.cpp     # the results of SUM, AVG, COUNT in T-SQL's types, the order of uniqueidentifier (spec 007)
   tsql_binary.cpp        # TSQL_VARBINARY(n), TSQL_BINARY(n) and their casts (spec 007)
   tsql_types.cpp         # MSSQL_VARCHAR(n), TSQL_[N]VARCHAR(n), TSQL_[N]CHAR(n): casts and common types; tsql_length
   tsql_variables.cpp     # the types and checks of the declarations beside a text

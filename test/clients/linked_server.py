@@ -96,6 +96,20 @@ UNIONS = [
     ("name", "CAST(name AS nvarchar(max)) + N'x'", ["имя", "имяx"]),
     ("code", "'x'", ["x", "код"]),
 ]
+# with SQL Server's answers over 1, 2, 2 and NULL
+AGGREGATES = [
+    ("COUNT(*)", 4),
+    ("COUNT_BIG(n)", 3),
+    ("SUM(n)", 5),
+    ("AVG(n)", 1),
+    ("SUM(CAST(n AS bigint))", 5),
+    ("AVG(CAST(n AS decimal(9, 2)))", Decimal("1.666666")),
+    ("SUM(DISTINCT n)", 3),
+    ("VARP(n) * 9", 2.0),
+    ("CHECKSUM_AGG(n)", 1),
+    ("MIN(g)", "01000000-0000-0000-0000-000000000000"),
+    ("MAX(g)", "00000000-0000-0000-0000-000000000001"),
+]
 PUSHED = (
     f"SELECT a.kind, COUNT(*) c FROM {SERVER}.tsql_test.dbo.t a "
     f"JOIN {SERVER}.tsql_test_other.dbo.u b ON a.id = b.id GROUP BY a.kind"
@@ -191,6 +205,25 @@ try:
             check(f"{first} UNION ALL {second}", sorted(row[0] for row in got), expected)
         except pymssql.Error as ex:
             check(f"{first} UNION ALL {second}", ex.args, expected)
+    at_door(
+        "CREATE TABLE tsql_test.a AS SELECT * FROM (VALUES (1::INTEGER, '00000000-0000-0000-0000-000000000001'::UUID), "
+        "(2, '01000000-0000-0000-0000-000000000000'), (2, '00000000-0001-0000-0000-000000000000'), (NULL, NULL)) v(n, g)"
+    )
+    for expression, expected in AGGREGATES:
+        try:
+            got = run(f"SELECT {expression} AS x FROM {SERVER}.tsql_test.dbo.a")[0][0]
+            check(expression, str(got) if isinstance(expected, str) else round(got, 6), expected)
+        except pymssql.Error as ex:
+            check(expression, ex.args, expected)
+    # SQL Server asks for the rows in its own order and trusts it: with another one it loses rows without an error
+    at_door("CREATE TABLE tsql_test.m AS SELECT uuid() AS g, 'ключ ' || range AS s FROM range(5000)")
+    run("CREATE TABLE #m (g uniqueidentifier, s varchar(40) COLLATE Latin1_General_100_BIN2_UTF8)")
+    run(f"INSERT INTO #m SELECT g, s FROM {SERVER}.tsql_test.dbo.m")
+    for column in ("g", "s"):
+        joined = (
+            f"SELECT COUNT(*) FROM #m l JOIN {SERVER}.tsql_test.dbo.m r ON l.{column} = r.{column} OPTION (MERGE JOIN)"
+        )
+        check(f"a merge join on {column}", run(joined), [(5000,)])
     at_door("CREATE VIEW tsql_test.fixed AS SELECT name::TSQL_NCHAR(5) AS name FROM tsql_test.e")
     check("a view over a cast to nchar", run(f"SELECT name FROM {SERVER}.tsql_test.dbo.fixed"), [("имя  ",)])
     at_door("CREATE MACRO tsql_test.lower(x) AS 'broken'")

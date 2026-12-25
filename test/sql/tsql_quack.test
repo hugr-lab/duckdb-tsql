@@ -218,9 +218,9 @@ cannot have parameters in their source
 query I
 SELECT tsql_transpile('EXPLAIN SELECT TOP 1 LEN(@a) FROM o ORDER BY id')
 ----
-EXPLAIN SELECT length(rtrim($a)) FROM o ORDER BY id ASC NULLS FIRST LIMIT 1
+EXPLAIN SELECT length(rtrim($a)) FROM o ORDER BY tsql_order(id) ASC NULLS FIRST LIMIT 1
 
 query I
-SELECT tsql_transpile('COPY (SELECT TOP 1 LEN(@a) FROM o ORDER BY id) TO ''x.csv''') LIKE 'COPY (SELECT length(rtrim($a)) FROM o ORDER BY id ASC NULLS FIRST LIMIT 1) TO %'
+SELECT tsql_transpile('COPY (SELECT TOP 1 LEN(@a) FROM o ORDER BY id) TO ''x.csv''') LIKE 'COPY (SELECT length(rtrim($a)) FROM o ORDER BY tsql_order(id) ASC NULLS FIRST LIMIT 1) TO %'
 ----
 true
