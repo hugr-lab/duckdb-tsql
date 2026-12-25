@@ -12,8 +12,8 @@ namespace tsql {
 //! tsql_count(count(x)): an int
 //! tsql_sum(sum(x), min(x)): int, bigint, or what DuckDB has for any other type
 //! tsql_avg(sum(x), count(x), min(x)): the same, cut towards zero, and decimal(38, max(s, 6))
-//! tsql_order(x): a uniqueidentifier as a value that DuckDB sorts as SQL Server does; tsql_unorder: back. Anything else
-//! is x itself once bound
+//! tsql_order(x): a uniqueidentifier as a value that DuckDB sorts as SQL Server does. Anything else is x itself once
+//! bound
 void RegisterTsqlAggregates(ExtensionLoader &loader);
 
 } // namespace tsql

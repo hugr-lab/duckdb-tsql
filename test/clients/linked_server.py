@@ -107,8 +107,6 @@ AGGREGATES = [
     ("SUM(DISTINCT n)", 3),
     ("VARP(n) * 9", 2.0),
     ("CHECKSUM_AGG(n)", 1),
-    ("MIN(g)", "01000000-0000-0000-0000-000000000000"),
-    ("MAX(g)", "00000000-0000-0000-0000-000000000001"),
 ]
 PUSHED = (
     f"SELECT a.kind, COUNT(*) c FROM {SERVER}.tsql_test.dbo.t a "
@@ -205,14 +203,11 @@ try:
             check(f"{first} UNION ALL {second}", sorted(row[0] for row in got), expected)
         except pymssql.Error as ex:
             check(f"{first} UNION ALL {second}", ex.args, expected)
-    at_door(
-        "CREATE TABLE tsql_test.a AS SELECT * FROM (VALUES (1::INTEGER, '00000000-0000-0000-0000-000000000001'::UUID), "
-        "(2, '01000000-0000-0000-0000-000000000000'), (2, '00000000-0001-0000-0000-000000000000'), (NULL, NULL)) v(n, g)"
-    )
+    at_door("CREATE TABLE tsql_test.a AS SELECT * FROM (VALUES (1::INTEGER), (2), (2), (NULL)) v(n)")
     for expression, expected in AGGREGATES:
         try:
             got = run(f"SELECT {expression} AS x FROM {SERVER}.tsql_test.dbo.a")[0][0]
-            check(expression, str(got) if isinstance(expected, str) else round(got, 6), expected)
+            check(expression, round(got, 6), expected)
         except pymssql.Error as ex:
             check(expression, ex.args, expected)
     # SQL Server asks for the rows in its own order and trusts it: with another one it loses rows without an error

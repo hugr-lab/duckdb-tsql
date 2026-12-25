@@ -38,7 +38,7 @@ src/
   tsql_tokenizer.cpp     # lexical rewrites ([name], @v, #t, 0x..) with offsets mapped back to the source
   tsql_statement.cpp     # TSQL <literal> [(a := 1)]: the rule in DuckDB's grammar, on every connection (spec 004)
   tsql_dialect.cpp       # the grammar delta on DuckDB's PEG grammar
-  tsql_rewriter.cpp      # the AST rewrites: TOP, variables, collations, function mappings
+  tsql_rewriter.cpp      # the AST rewrites: TOP, variables, collations, function mappings; types go outside of the query (spec 007)
   tsql_quack.cpp         # QUACK <text>: DuckDB's own SQL, read by its built-in grammar (spec 005)
   tsql_dbo.cpp           # which schema dbo is: the platform's answer, the database's own, its default one (spec 006)
   tsql_convert.cpp       # what CONVERT with a style and + become: tsql_format, tsql_date_text, tsql_bytes, tsql_add (spec 003)

@@ -417,11 +417,6 @@ bool MapAggregate(expr_ptr &expr) {
 		}
 		parts.push_back(Beside(*expr, "min", false));
 		result = Function(name == "sum" ? "tsql_sum" : "tsql_avg", std::move(parts));
-	} else if (name == "min" || name == "max") {
-		expr->ClearAlias();
-		auto &argument = ArgumentsOf(*expr)[0].GetExpressionMutable();
-		argument = Function("tsql_order", std::move(argument));
-		result = Function("tsql_unorder", std::move(expr));
 	} else if (name == "stdev" || name == "stdevp" || name == "var" || name == "varp") {
 		result = Beside(*expr,
 		                name == "stdev"    ? "stddev_samp"
@@ -445,7 +440,7 @@ bool MapAggregate(expr_ptr &expr) {
 bool MayBeUuid(const ParsedExpression &expr) {
 	switch (expr.GetExpressionClass()) {
 	case ExpressionClass::COLUMN_REF:
-		return !StringUtil::StartsWith(expr.Cast<ColumnRefExpression>().GetColumnName().GetIdentifierName(), "@");
+		return true;
 	case ExpressionClass::CASE:
 		return true;
 	case ExpressionClass::OPERATOR:
@@ -455,8 +450,10 @@ bool MayBeUuid(const ParsedExpression &expr) {
 		return type == "UUID" || type == "UNIQUEIDENTIFIER";
 	}
 	case ExpressionClass::FUNCTION: {
-		auto &name = expr.Cast<FunctionExpression>().FunctionName();
-		return name == "min" || name == "max" || name == "isnull" || name == "iif";
+		auto &function = expr.Cast<FunctionExpression>();
+		auto &name = function.FunctionName();
+		return name == "min" || name == "max" ||
+		       (name == "tsql_text" && MayBeUuid(function.GetArguments()[0].GetExpression()));
 	}
 	default:
 		return false;
@@ -470,7 +467,7 @@ bool MustStayOne(const ParsedExpression &expr) {
 	}
 	if (expr.GetExpressionClass() == ExpressionClass::FUNCTION) {
 		auto &name = expr.Cast<FunctionExpression>().FunctionName();
-		if (name == "newid" || name == "rand") {
+		if (name == "gen_random_uuid" || name == "random") {
 			return true;
 		}
 	}
@@ -515,20 +512,252 @@ optional_ptr<const ParsedExpression> Selected(const ParsedExpression &order, con
 	return unnamed;
 }
 
-//! Inside a function DuckDB looks for a column of a name before an alias, so an alias is replaced by what it stands for
-void OrderUuids(vector<OrderByNode> &orders, optional_ptr<const expr_list> select_list) {
-	for (auto &order : orders) {
-		auto selected = select_list ? Selected(*order.expression, *select_list) : nullptr;
-		if (!MayBeUuid(selected ? *selected : *order.expression) || (selected && MustStayOne(*selected))) {
-			continue;
-		}
-		if (selected) {
-			order.expression = selected->Copy();
-			order.expression->ClearAlias();
-		}
-		order.expression = Function("tsql_order", std::move(order.expression));
+//===--------------------------------------------------------------------===//
+// T-SQL's types around a query that any source understands
+//===--------------------------------------------------------------------===//
+
+//! Written by the dialect and known to nobody else: a source that DuckDB offers a query to refuses it as a whole
+bool IsOurs(const ParsedExpression &expr) {
+	if (expr.GetExpressionClass() == ExpressionClass::FUNCTION) {
+		return StringUtil::StartsWith(expr.Cast<FunctionExpression>().FunctionName().GetIdentifierName(), "tsql_");
 	}
+	if (expr.GetExpressionClass() == ExpressionClass::CAST) {
+		auto type = StringUtil::Upper(expr.Cast<CastExpression>().TargetType().GetTypeName().GetIdentifierName());
+		return StringUtil::StartsWith(type, "TSQL_") || StringUtil::StartsWith(type, "MSSQL_");
+	}
+	return false;
 }
+
+bool HoldsOurs(const ParsedExpression &expr) {
+	bool result = IsOurs(expr);
+	ParsedExpressionIterator::EnumerateChildren(
+	    expr, [&](const ParsedExpression &child) { result = result || HoldsOurs(child); });
+	return result;
+}
+
+bool HoldsStar(const ParsedExpression &expr) {
+	bool result = expr.GetExpressionClass() == ExpressionClass::STAR;
+	ParsedExpressionIterator::EnumerateChildren(
+	    expr, [&](const ParsedExpression &child) { result = result || HoldsStar(child); });
+	return result;
+}
+
+bool IsGroup(const ParsedExpression &expr, const SelectNode &node) {
+	for (auto &group : node.groups.group_expressions) {
+		if (group->Equals(expr)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+//! Divides a SELECT into one that computes and one around it that gives the types
+class TypesOutside {
+public:
+	explicit TypesOutside(SelectNode &node_p) : node(node_p) {
+	}
+
+	//! SELECT UPPER(s), SUM(i) FROM t GROUP BY s -> SELECT tsql_text(upper(c1)), tsql_sum(c2, c3) FROM (SELECT s AS c1,
+	//! sum(i) AS c2, min(i) AS c3 FROM t GROUP BY s). ORDER BY goes with TOP inside, and without it outside. False if
+	//! there is nothing to divide
+	bool Divide() {
+		if (!node.from_table || node.from_table->type == TableReferenceType::EMPTY_FROM || node.qualify ||
+		    node.sample) {
+			return false;
+		}
+		optional_ptr<OrderModifier> order;
+		bool has_limit = false;
+		for (auto &modifier : node.modifiers) {
+			if (modifier->type == ResultModifierType::ORDER_MODIFIER) {
+				order = modifier->Cast<OrderModifier>();
+			} else if (modifier->type == ResultModifierType::DISTINCT_MODIFIER) {
+				return false;
+			} else {
+				has_limit = true;
+			}
+		}
+		bool divides = false;
+		expr_list outer;
+		for (auto &expr : node.select_list) {
+			if (HoldsStar(*expr)) {
+				return false;
+			}
+			outer.push_back(Outside(*expr, false));
+			divides = divides || (HoldsOurs(*expr) && !IsInner(*outer.back()));
+		}
+		if (order) {
+			for (auto &key : order->orders) {
+				auto selected = Selected(*key.expression, node.select_list);
+				if (!has_limit) {
+					divides = divides || MayBeUuid(selected ? *selected : *key.expression);
+				} else if (selected && MustStayOne(*selected) && !IsInner(*outer[PositionOf(*selected)])) {
+					return false; // TOP orders by a value that would be made outside of it
+				}
+			}
+		}
+		if (!divides) {
+			return false;
+		}
+		if (order && has_limit) {
+			OrderInside(order->orders, outer);
+			if (order->orders.empty()) {
+				for (idx_t i = 0; i < node.modifiers.size(); i++) {
+					if (node.modifiers[i]->type == ResultModifierType::ORDER_MODIFIER) {
+						node.modifiers.erase_at(i);
+						break;
+					}
+				}
+			}
+		} else if (order) {
+			OrderOutside(order->orders, outer);
+		}
+		Build(std::move(outer), has_limit);
+		return true;
+	}
+
+private:
+	SelectNode &node;
+	//! The select list of the query inside
+	expr_list inner;
+
+	static bool IsInner(const ParsedExpression &expr) {
+		return expr.GetExpressionClass() == ExpressionClass::COLUMN_REF;
+	}
+
+	expr_ptr Inside(const ParsedExpression &expr) {
+		auto item = expr.Copy();
+		item->ClearAlias();
+		// NEWID() twice is two values
+		const bool is_same = expr.GetExpressionClass() == ExpressionClass::COLUMN_REF ||
+		                     (expr.GetExpressionClass() == ExpressionClass::FUNCTION && !MustStayOne(expr));
+		idx_t index = inner.size();
+		for (idx_t i = 0; is_same && i < inner.size(); i++) {
+			if (inner[i]->Equals(*item)) {
+				index = i;
+				break;
+			}
+		}
+		if (index == inner.size()) {
+			inner.push_back(std::move(item));
+		}
+		return make_uniq<ColumnRefExpression>(InnerName(index));
+	}
+
+	static Identifier InnerName(idx_t index) {
+		return Identifier("tsql_" + to_string(index + 1));
+	}
+
+	//! The expression over the columns of the query inside. A function of ours looks at the types of what it is given,
+	//! so below one everything is taken apart that DuckDB would call just VARCHAR
+	expr_ptr Outside(const ParsedExpression &expr, bool takes_apart) {
+		switch (expr.GetExpressionClass()) {
+		case ExpressionClass::CONSTANT:
+		case ExpressionClass::PARAMETER:
+			return expr.Copy();
+		case ExpressionClass::CAST:
+		case ExpressionClass::CASE:
+		case ExpressionClass::COMPARISON:
+		case ExpressionClass::CONJUNCTION:
+		case ExpressionClass::BETWEEN:
+		case ExpressionClass::COLLATE:
+			break;
+		case ExpressionClass::OPERATOR:
+			if (expr.GetExpressionType() == ExpressionType::GROUPING_FUNCTION) {
+				return Inside(expr);
+			}
+			break;
+		case ExpressionClass::FUNCTION: {
+			// any other may be an aggregate
+			auto &function = expr.Cast<FunctionExpression>();
+			auto name = StringUtil::Lower(function.FunctionName().GetIdentifierName());
+			if (!IsOurs(expr) && !function.IsOperator() && !TsqlKeepsText(name) && name != "from_hex") {
+				return Inside(expr);
+			}
+			break;
+		}
+		default:
+			return Inside(expr);
+		}
+		if ((!takes_apart && !HoldsOurs(expr)) || IsGroup(expr, node)) {
+			return Inside(expr);
+		}
+		takes_apart = takes_apart || IsOurs(expr);
+		auto result = expr.Copy();
+		ParsedExpressionIterator::EnumerateChildren(*result,
+		                                            [&](expr_ptr &child) { child = Outside(*child, takes_apart); });
+		return result;
+	}
+
+	//! A name here may be an alias, which now stands outside
+	void OrderInside(vector<OrderByNode> &orders, const expr_list &outer) {
+		vector<OrderByNode> result;
+		for (auto &order : orders) {
+			auto selected = Selected(*order.expression, node.select_list);
+			if (selected) {
+				if (selected->GetExpressionClass() == ExpressionClass::CONSTANT) {
+					continue; // it orders nothing, and a number would be a position
+				}
+				order.expression = MustStayOne(*selected) ? outer[PositionOf(*selected)]->Copy() : selected->Copy();
+				order.expression->ClearAlias();
+			}
+			result.push_back(std::move(order));
+		}
+		orders = std::move(result);
+	}
+
+	void OrderOutside(vector<OrderByNode> &orders, const expr_list &outer) {
+		for (auto &order : orders) {
+			auto selected = Selected(*order.expression, node.select_list);
+			const bool may_be_uuid = MayBeUuid(selected ? *selected : *order.expression);
+			if (selected && !may_be_uuid) {
+				continue; // the name and the position are the same outside
+			}
+			order.expression = selected ? outer[PositionOf(*selected)]->Copy() : Outside(*order.expression, false);
+			if (may_be_uuid) {
+				order.expression = Function("tsql_order", std::move(order.expression));
+			}
+		}
+	}
+
+	idx_t PositionOf(const ParsedExpression &selected) const {
+		for (idx_t i = 0; i < node.select_list.size(); i++) {
+			if (node.select_list[i].get() == &selected) {
+				return i;
+			}
+		}
+		throw InternalException("an expression of the select list is not in it");
+	}
+
+	void Build(expr_list outer, bool limits_inside) {
+		if (inner.empty()) {
+			inner.push_back(Constant(Value::INTEGER(1)));
+		}
+		for (idx_t i = 0; i < inner.size(); i++) {
+			inner[i]->SetAlias(InnerName(i));
+		}
+		for (idx_t i = 0; i < outer.size(); i++) {
+			// the column keeps the name DuckDB would give it
+			outer[i]->SetAlias(node.select_list[i]->GetName());
+		}
+		auto query = make_uniq<SelectNode>();
+		query->select_list = std::move(inner);
+		query->from_table = std::move(node.from_table);
+		query->where_clause = std::move(node.where_clause);
+		query->groups = std::move(node.groups);
+		query->having = std::move(node.having);
+		query->aggregate_handling = node.aggregate_handling;
+		if (limits_inside) {
+			query->modifiers = std::move(node.modifiers);
+			node.modifiers.clear();
+		}
+		node.groups = GroupByNode();
+		node.aggregate_handling = AggregateHandling::STANDARD_HANDLING;
+		node.select_list = std::move(outer);
+		auto statement = make_uniq<SelectStatement>();
+		statement->node = std::move(query);
+		node.from_table = make_uniq<SubqueryRef>(std::move(statement), Identifier("tsql_q"));
+	}
+};
 
 //! The DuckDB expression for a T-SQL builtin function, or nullptr when the call stays as it is
 expr_ptr MapFunction(FunctionExpression &function) {
@@ -1016,13 +1245,6 @@ protected:
 				OrderNulls(modifier->Cast<OrderModifier>().orders);
 			}
 		}
-		if (node.type == QueryNodeType::SELECT_NODE) {
-			for (auto &modifier : node.modifiers) {
-				if (modifier->type == ResultModifierType::ORDER_MODIFIER) {
-					OrderUuids(modifier->Cast<OrderModifier>().orders, node.Cast<SelectNode>().select_list);
-				}
-			}
-		}
 		if (node.type == QueryNodeType::RECURSIVE_CTE_NODE) {
 			// the first part gives the type, and the longer texts of the next rows would be cut to it
 			states_literals = false;
@@ -1091,7 +1313,6 @@ private:
 		}
 		case ExpressionClass::WINDOW:
 			OrderNulls(expr->Cast<WindowExpression>().OrderByMutable());
-			OrderUuids(expr->Cast<WindowExpression>().OrderByMutable(), nullptr);
 			MapAggregate(expr);
 			break;
 		case ExpressionClass::COLLATE: {
@@ -1145,6 +1366,151 @@ private:
 			parameter->IdentifierMutable() = Identifier(variable);
 			parameter->SetAlias(expr->GetAlias());
 			expr = std::move(parameter);
+		}
+	}
+};
+
+//! Leaves the names of ours only where a type is seen or a value depends on it: a condition compares values
+class Shaper : public StatementWalk {
+protected:
+	void Visit(expr_ptr &) override {
+	}
+
+	void Before(ParsedExpression &expr) override {
+		// a subquery of an expression may name columns of the query around it
+		if (expr.GetExpressionClass() == ExpressionClass::SUBQUERY) {
+			kept.insert(*expr.Cast<SubqueryExpression>().SubqueryMutable()->node);
+		}
+	}
+
+	void Enter(QueryNode &node) override {
+		if (node.type == QueryNodeType::RECURSIVE_CTE_NODE) {
+			kept.insert(*node.Cast<RecursiveCTENode>().left);
+			kept.insert(*node.Cast<RecursiveCTENode>().right);
+		} else if (node.type == QueryNodeType::SET_OPERATION_NODE && kept.count(node)) {
+			for (auto &child : node.Cast<SetOperationNode>().children) {
+				kept.insert(*child);
+			}
+		}
+		if (node.type != QueryNodeType::SELECT_NODE) {
+			return;
+		}
+		auto &select = node.Cast<SelectNode>();
+		if (select.from_table) {
+			Joins(*select.from_table, select);
+		}
+		Condition(select.where_clause, select);
+		Condition(select.having, select);
+		if (kept.count(node) || !TypesOutside(select).Divide()) {
+			Order(select);
+		}
+	}
+
+private:
+	reference_set_t<QueryNode> kept;
+
+	void Joins(TableRef &ref, const SelectNode &node) {
+		if (ref.type == TableReferenceType::JOIN) {
+			auto &join = ref.Cast<JoinRef>();
+			Joins(*join.left, node);
+			Joins(*join.right, node);
+			Condition(join.condition, node);
+		}
+	}
+
+	void Condition(expr_ptr &expr, const SelectNode &node) {
+		if (!expr) {
+			return;
+		}
+		switch (expr->GetExpressionClass()) {
+		case ExpressionClass::CONJUNCTION:
+		case ExpressionClass::COMPARISON:
+		case ExpressionClass::BETWEEN:
+			break;
+		case ExpressionClass::OPERATOR: {
+			auto type = expr->GetExpressionType();
+			if (type != ExpressionType::OPERATOR_NOT && type != ExpressionType::OPERATOR_IS_NULL &&
+			    type != ExpressionType::OPERATOR_IS_NOT_NULL && type != ExpressionType::COMPARE_IN &&
+			    type != ExpressionType::COMPARE_NOT_IN) {
+				return;
+			}
+			break;
+		}
+		case ExpressionClass::SUBQUERY: {
+			auto &subquery = expr->Cast<SubqueryExpression>();
+			Condition(subquery.GetChildMutable(), node);
+			auto &query = *subquery.SubqueryMutable()->node;
+			if (query.type == QueryNodeType::SELECT_NODE) {
+				auto &select = query.Cast<SelectNode>();
+				for (auto &item : select.select_list) {
+					Condition(item, select);
+				}
+			}
+			return;
+		}
+		case ExpressionClass::FUNCTION: {
+			auto &function = expr->Cast<FunctionExpression>();
+			auto &name = function.FunctionName();
+			// x itself, but for its type
+			if ((name == "tsql_text" || name == "tsql_sum" || name == "tsql_count") && !IsGroup(*expr, node)) {
+				auto alias = expr->GetAlias();
+				auto argument = std::move(function.GetArgumentsMutable()[0].GetExpressionMutable());
+				expr = std::move(argument);
+				expr->SetAlias(alias);
+			}
+			return;
+		}
+		default:
+			return;
+		}
+		ParsedExpressionIterator::EnumerateChildren(*expr, [&](expr_ptr &child) { Condition(child, node); });
+	}
+
+	//! TOP orders by DuckDB's average, before it is cut
+	void Average(expr_ptr &expr) {
+		if (expr->GetExpressionClass() == ExpressionClass::FUNCTION &&
+		    expr->Cast<FunctionExpression>().FunctionName() == "tsql_avg") {
+			expr = Beside(expr->Cast<FunctionExpression>().GetArguments()[0].GetExpression(), "avg", true);
+		}
+	}
+
+	//! With TOP the order is DuckDB's, and nothing stands in the way of the source. Without it a linked server may ask
+	//! for the rows of a merge join, and trusts that a uniqueidentifier comes in its own order
+	void Order(SelectNode &node) {
+		optional_ptr<OrderModifier> order;
+		bool has_limit = false;
+		bool is_distinct = false;
+		for (auto &modifier : node.modifiers) {
+			if (modifier->type == ResultModifierType::ORDER_MODIFIER) {
+				order = modifier->Cast<OrderModifier>();
+			} else if (modifier->type == ResultModifierType::DISTINCT_MODIFIER) {
+				is_distinct = true;
+			} else {
+				has_limit = true;
+			}
+		}
+		if (!order) {
+			return;
+		}
+		for (auto &key : order->orders) {
+			if (has_limit) {
+				// DISTINCT wants the key as it is in the select list
+				if (!is_distinct) {
+					Condition(key.expression, node);
+					Average(key.expression);
+				}
+				continue;
+			}
+			auto selected = Selected(*key.expression, node.select_list);
+			if (!MayBeUuid(selected ? *selected : *key.expression) || (selected && MustStayOne(*selected))) {
+				continue;
+			}
+			// inside a function DuckDB takes a column of a name before an alias
+			if (selected) {
+				key.expression = selected->Copy();
+				key.expression->ClearAlias();
+			}
+			key.expression = Function("tsql_order", std::move(key.expression));
 		}
 	}
 };
@@ -1260,6 +1626,8 @@ void TsqlNumberParameters(SQLStatement &statement) {
 void TsqlRewriteStatement(SQLStatement &statement) {
 	Rewriter rewriter;
 	rewriter.Statement(statement);
+	Shaper shaper;
+	shaper.Statement(statement);
 }
 
 } // namespace parser

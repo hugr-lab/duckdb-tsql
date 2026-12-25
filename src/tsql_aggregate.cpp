@@ -168,19 +168,8 @@ hugeint_t OrderOf(hugeint_t value) {
 	return BaseUUID::FromBlob(sorted);
 }
 
-hugeint_t FromOrder(hugeint_t value) {
-	data_t sorted[16];
-	data_t bytes[16];
-	BaseUUID::ToBlob(value, sorted);
-	for (idx_t i = 0; i < 16; i++) {
-		bytes[SORTED_BYTES[i]] = sorted[i];
-	}
-	return BaseUUID::FromBlob(bytes);
-}
-
-template <hugeint_t (*CONVERT)(hugeint_t)>
-void UuidFunction(DataChunk &args, ExpressionState &, Vector &result) {
-	UnaryExecutor::Execute<hugeint_t, hugeint_t>(args.data[0], result, args.size(), CONVERT);
+void UuidOrderFunction(DataChunk &args, ExpressionState &, Vector &result) {
+	UnaryExecutor::Execute<hugeint_t, hugeint_t>(args.data[0], result, args.size(), OrderOf);
 }
 
 LogicalType OrderType() {
@@ -195,16 +184,6 @@ unique_ptr<Expression> BindOrder(FunctionBindExpressionInput &input) {
 	vector<unique_ptr<Expression>> children;
 	children.push_back(std::move(input.children[0]));
 	return Call(input.context, "tsql_uuid_order", std::move(children));
-}
-
-unique_ptr<Expression> BindUnorder(FunctionBindExpressionInput &input) {
-	auto &type = input.children[0]->GetReturnType();
-	if (type.id() != LogicalTypeId::UUID || !type.HasAlias() || type.GetAlias() != ORDER_NAME) {
-		return std::move(input.children[0]);
-	}
-	vector<unique_ptr<Expression>> children;
-	children.push_back(std::move(input.children[0]));
-	return Call(input.context, "tsql_uuid_unorder", std::move(children));
 }
 
 void NotReplaced(DataChunk &, ExpressionState &, Vector &) {
@@ -242,10 +221,7 @@ void RegisterTsqlAggregates(ExtensionLoader &loader) {
 	Replaced(loader, "tsql_sum", 2, BindSum);
 	Replaced(loader, "tsql_avg", 3, BindAverage);
 	Replaced(loader, "tsql_order", 1, BindOrder);
-	Replaced(loader, "tsql_unorder", 1, BindUnorder);
-	loader.RegisterFunction(ScalarFunction("tsql_uuid_order", {LogicalType::UUID}, OrderType(), UuidFunction<OrderOf>));
-	loader.RegisterFunction(
-	    ScalarFunction("tsql_uuid_unorder", {OrderType()}, LogicalType::UUID, UuidFunction<FromOrder>));
+	loader.RegisterFunction(ScalarFunction("tsql_uuid_order", {LogicalType::UUID}, OrderType(), UuidOrderFunction));
 }
 
 } // namespace tsql

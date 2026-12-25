@@ -78,7 +78,7 @@ ROLLBACK
 query I
 SELECT replace(tsql_transpile('SET QUOTED_IDENTIFIER OFF; SELECT "it''s ""x""" AS a, [b"c] /* " */ FROM t; SET ANSI_NULLS, QUOTED_IDENTIFIER ON; SELECT "col"'), chr(10), ' ')
 ----
-SET VARIABLE "tsql_set_quoted_identifier" TO 'OFF'; SELECT CAST('it''s "x"' AS TSQL_VARCHAR(8)) AS a, "b""c" FROM t; SET VARIABLE "tsql_set_ansi_nulls" TO 'ON'; SET VARIABLE "tsql_set_quoted_identifier" TO 'ON'; SELECT col
+SET VARIABLE "tsql_set_quoted_identifier" TO 'OFF'; SELECT CAST('it''s "x"' AS TSQL_VARCHAR(8)) AS a, tsql_1 AS "b""c" FROM (SELECT "b""c" AS tsql_1 FROM t) AS tsql_q; SET VARIABLE "tsql_set_ansi_nulls" TO 'ON'; SET VARIABLE "tsql_set_quoted_identifier" TO 'ON'; SELECT col
 
 query I
 SELECT tsql_transpile('UPDATE t SET quoted_identifier = "ON"')
