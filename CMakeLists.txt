@@ -101,6 +101,7 @@ build_extension_library(
   src/tsql_tokenizer.cpp
   src/tsql_dialect.cpp
   src/tsql_rewriter.cpp
+  src/tsql_operators.cpp
   src/tsql_quack.cpp
   src/tsql_dbo.cpp
   src/tsql_aggregate.cpp

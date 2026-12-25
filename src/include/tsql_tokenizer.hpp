@@ -36,6 +36,10 @@ public:
 
 	bool TokenizeInput(TokenizerBehavior &behavior) const override;
 
+protected:
+	//! T-SQL has no operators of a user's own: ~-1 is two of them, and so is 5^-1
+	void PushOperatorToken(TokenizerBehavior &behavior, idx_t start, idx_t end) const override;
+
 private:
 	const bool quoted_identifier;
 };

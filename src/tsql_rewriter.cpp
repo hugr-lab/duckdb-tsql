@@ -260,6 +260,75 @@ bool ReadLiteral(const ParsedExpression &expr, string &text, bool &unicode) {
 	return true;
 }
 
+//! How many digits a whole number written in the query has, 0 for anything else
+idx_t WrittenDigits(const ParsedExpression &expr) {
+	if (expr.GetExpressionClass() != ExpressionClass::CONSTANT) {
+		return 0;
+	}
+	auto value = expr.Cast<ConstantExpression>().GetLiteral().ToValue();
+	if (value.IsNull() || !value.type().IsIntegral()) {
+		return 0;
+	}
+	auto text = value.ToString();
+	return text.size() - (text[0] == '-' ? 1 : 0);
+}
+
+//! a / b, a ^ b, and LIKE unless its pattern is a text without a [. nullptr for anything else
+expr_ptr MapOperator(FunctionExpression &function) {
+	auto &arguments = function.GetArgumentsMutable();
+	auto &name = function.FunctionName();
+	if (arguments.size() < 2 || !function.GetQualifiedName().Schema().empty()) {
+		return nullptr;
+	}
+	expr_list parts;
+	auto take = [&]() {
+		for (auto &argument : arguments) {
+			parts.push_back(std::move(argument.GetExpressionMutable()));
+		}
+	};
+	if (function.IsOperator() && name == "^") {
+		take();
+		return Function("tsql_xor", std::move(parts));
+	}
+	if (function.IsOperator() && name == "//") {
+		const auto left = WrittenDigits(arguments[0].GetExpression());
+		const auto right = WrittenDigits(arguments[1].GetExpression());
+		if (left && right) {
+			return nullptr;
+		}
+		take();
+		if (left || right) {
+			parts.push_back(Constant(Value::INTEGER(UnsafeNumericCast<int32_t>(left + right))));
+		}
+		return Function("tsql_divide", std::move(parts));
+	}
+	const bool negated = name == "!~~";
+	if (name != "~~" && !negated && name != "like_escape") {
+		return nullptr;
+	}
+	string pattern;
+	bool unicode;
+	// a linked server writes the collation beside the pattern
+	reference<const ParsedExpression> written = arguments[1].GetExpression();
+	if (written.get().GetExpressionClass() == ExpressionClass::COLLATE) {
+		written = written.get().Cast<CollateExpression>().Child();
+	}
+	if (ReadLiteral(written.get(), pattern, unicode) && !StringUtil::Contains(pattern, "[")) {
+		// DuckDB refuses a pattern that ends with its escape, where T-SQL finds nothing
+		string escape;
+		if (arguments.size() == 2 || (ReadLiteral(arguments[2].GetExpression(), escape, unicode) &&
+		                              escape.size() == 1 && !StringUtil::EndsWith(pattern, escape))) {
+			return nullptr;
+		}
+	}
+	take();
+	auto result = Function("tsql_like", std::move(parts));
+	if (negated) {
+		result = make_uniq<OperatorExpression>(ExpressionType::OPERATOR_NOT, std::move(result));
+	}
+	return result;
+}
+
 //! N'x' says its type and length. DuckDB has VARCHAR for it, which is a varchar(max) on the wire
 void StateNational(expr_ptr &expr) {
 	string text;
@@ -797,6 +866,10 @@ expr_ptr MapFunction(FunctionExpression &function) {
 		result->ElseMutable() = std::move(args[2]);
 		return std::move(result);
 	}
+	if (name == "soundex") {
+		CheckArity(name, args, 1, 1);
+		return Function("tsql_soundex", std::move(args[0]));
+	}
 	if (name == "len") {
 		CheckArity(name, args, 1, 1);
 		// LEN does not count trailing spaces
@@ -1303,6 +1376,7 @@ private:
 				return false;
 			}
 			auto mapped = MapAddition(expr->Cast<FunctionExpression>());
+			mapped = mapped ? std::move(mapped) : MapOperator(expr->Cast<FunctionExpression>());
 			mapped = mapped ? std::move(mapped) : MapFunction(expr->Cast<FunctionExpression>());
 			if (mapped) {
 				mapped->SetAlias(expr->GetAlias());
