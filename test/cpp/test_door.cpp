@@ -1904,17 +1904,20 @@ static void TestDeclarations() {
 		Check(found == expected, text + ": " + found);
 	};
 	check("", "");
-	check("@a int,@b nvarchar(4000), @c VARCHAR ( max ) output", "a INTEGER;b VARCHAR;c VARCHAR;");
+	check("@a int,@b nvarchar(4000), @c VARCHAR ( max ) output", "a INTEGER;b TSQL_NVARCHAR(4000);c VARCHAR;");
 	check("@a decimal(10,3), @b numeric, @c dec(5)", "a DECIMAL(10,3);b DECIMAL(18,0);c DECIMAL(5,0);");
 	check("@a tinyint, @b bit, @c float, @d float(24), @e real", "a UTINYINT;b BOOLEAN;c DOUBLE;d FLOAT;e FLOAT;");
 	check("@a datetime2(0), @b datetime2, @c datetime, @d date, @e time(3), @f datetimeoffset(7)",
 	      "a TIMESTAMP_S;b TIMESTAMP;c TIMESTAMP;d DATE;e TIME;f TIMESTAMP WITH TIME ZONE;");
 	check("@a uniqueidentifier, @b varbinary(max), @c [sys].[int], @имя sysname",
-	      "a UUID;b BLOB;c INTEGER;имя VARCHAR;");
+	      "a UUID;b BLOB;c INTEGER;имя TSQL_NVARCHAR(128);");
 	check("@a double precision, @b AS int, /* c */ @c int -- d", "a DOUBLE;b INTEGER;c INTEGER;");
-	check("@a varchar(5) = abc, @b varchar(5) = N'NULL', @c int=-1", "a VARCHAR=abc;b VARCHAR=NULL;c INTEGER=-1;");
+	check("@a varchar(5) = abc, @b varchar(5) = N'NULL', @c int=-1",
+	      "a TSQL_NVARCHAR(5)=abc;b TSQL_NVARCHAR(5)=NULL;c INTEGER=-1;");
 	check("@a int = 7, @b nvarchar(5) = N'it''s', @c int = NULL, @d int = -1",
-	      "a INTEGER=7;b VARCHAR=it's;c INTEGER=NULL;d INTEGER=-1;");
+	      "a INTEGER=7;b TSQL_NVARCHAR(5)=it's;c INTEGER=NULL;d INTEGER=-1;");
+	check("@a varchar, @b nchar(3), @c varchar(4000), @d varchar(4001), @e nvarchar(max)",
+	      "a TSQL_NVARCHAR(1);b TSQL_NVARCHAR(3);c TSQL_NVARCHAR(4000);d VARCHAR;e VARCHAR;");
 
 	auto refused = [&](const string &text, uint32_t number) {
 		uint32_t found = 0;
@@ -1964,6 +1967,16 @@ static void TestCalls() {
 		          answer.ends == vector<uint8_t> {0xFF, 0xFF, 0xFE} &&
 		          answer.done == vector<uint16_t> {0x11, 0x11, 0} && answer.commands.back() == 0xE0 && !answer.handle,
 		      "sp_executesql");
+		// a value is cut to its declaration. varchar(n) is of the client's code page: six letters are six bytes there
+		auto cut = client.Call(sql("SELECT @a AS a, @b AS b, @c AS c", "@a nvarchar(3), @b varchar(6), @c nvarchar")
+		                           .Add("Привет", "@a")
+		                           .Add("Привет", "@b")
+		                           .Add("Привет", "@c"));
+		Check(cut.values == texts {"При", "Привет", "П"}, "values cut to the declarations");
+		Check(client.Call(sql("SELECT @a AS a", "@a nvarchar(3)").Add(123456, "@a")).errors == numbers {8114},
+		      "a number that does not fit");
+		Check(client.Call(sql("SELECT @a AS a", "@a nvarchar(3) = N'abcdef'")).values == texts {"abc"},
+		      "a default is cut too");
 		Check(client.Call(sql("SELECT @b AS x", "@a int, @b int").Add(1).Add(2)).values == texts {"2"}, "by position");
 		Check(client.Call(sql("SELECT @A AS x", "@a int = 7")).values == texts {"7"}, "a default");
 		Check(client.Call(sql("SELECT @a AS x", "@a int = 7").AddNull("@a", 2)).values == texts {"7"}, "DEFAULT");

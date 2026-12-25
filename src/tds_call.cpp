@@ -1,4 +1,5 @@
 #include "tds_call.hpp"
+#include "tsql_types.hpp"
 #include "tsql_dialect.hpp"
 
 #include "duckdb/common/vector/flat_vector.hpp"
@@ -275,7 +276,22 @@ TdsValues BindTdsArguments(const vector<parser::TsqlVariable> &variables, const 
 			                         "', which was not supplied.");
 		}
 		auto &value = has_value ? argument->value : *variable.default_value;
-		auto converted = value.DefaultTryCastAs(variable.type);
+		TsqlTextInfo text;
+		const bool is_text = TryGetTsqlText(variable.type, text);
+		auto converted = value.DefaultTryCastAs(is_text ? LogicalType(LogicalType::VARCHAR) : variable.type);
+		if (converted && is_text && !converted->IsNull()) {
+			// a longer text is cut, as SQL Server does; a number is refused
+			auto &written = StringValue::Get(*converted);
+			auto prefix = TsqlTextPrefix(written, text);
+			if (prefix < written.size() && value.type().id() != LogicalTypeId::VARCHAR) {
+				converted.reset();
+			} else {
+				converted = Value(written.substr(0, prefix));
+			}
+		}
+		if (converted && is_text) {
+			converted = converted->DefaultCastAs(variable.type);
+		}
 		if (!converted) {
 			throw TdsError(8114, "Error converting data type " + value.type().ToString() + " to " +
 			                         variable.type.ToString() + ".");

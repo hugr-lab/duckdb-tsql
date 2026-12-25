@@ -1,0 +1,114 @@
+# name: test/sql/tsql_cast.test
+# description: CAST and CONVERT to varchar(n) and its like in T-SQL
+# group: [sql]
+
+require tsql
+
+query T
+SELECT tsql_transpile($t$SELECT CAST(a AS varchar(5)), CONVERT(nvarchar(6), a), TRY_CAST(a AS [varchar](7)), TRY_CONVERT(sys.nvarchar(8), a) FROM t$t$)
+----
+SELECT CAST(a AS TSQL_VARCHAR(5)), CAST(a AS TSQL_NVARCHAR(6)), TRY_CAST(a AS TSQL_VARCHAR(7)), TRY_CAST(a AS TSQL_NVARCHAR(8)) FROM t
+
+# without a length 30; char is not padded
+query T
+SELECT tsql_transpile($t$SELECT CAST(a AS varchar), CAST(a AS nvarchar), CAST(a AS char(3)), CAST(a AS nchar(3)), CAST(a AS sysname) FROM t$t$)
+----
+SELECT CAST(a AS TSQL_VARCHAR(30)), CAST(a AS TSQL_NVARCHAR(30)), CAST(a AS TSQL_VARCHAR(3)), CAST(a AS TSQL_NVARCHAR(3)), CAST(a AS TSQL_NVARCHAR(128)) FROM t
+
+query T
+SELECT tsql_transpile($t$SELECT CAST(a AS character varying(3)), CAST(a AS national character varying(3)), CAST(a AS [nchar](3)), CAST(a AS national char(3)) FROM t$t$)
+----
+SELECT CAST(a AS TSQL_VARCHAR(3)), CAST(a AS TSQL_NVARCHAR(3)), CAST(a AS TSQL_NVARCHAR(3)), CAST(a AS TSQL_NVARCHAR(3)) FROM t
+
+query T
+SELECT tsql_transpile($t$SELECT CAST(a AS varchar(max)), CAST(a AS nvarchar(max)), CAST(a AS text), CAST(a AS ntext) FROM t$t$)
+----
+SELECT CAST(a AS TSQL_VARCHAR('max')), CAST(a AS TSQL_VARCHAR('max')), CAST(a AS TSQL_VARCHAR('max')), CAST(a AS TSQL_VARCHAR('max')) FROM t
+
+query TTTT
+TSQL $$SELECT CAST('abcdef' AS varchar(3)), CONVERT(nvarchar(3), N'Привет'), CAST('Привет' AS varchar(5)), LEN(CAST(REPLICATE('x', 50) AS varchar))$$
+----
+abc	При	Пр	30
+
+query TTTT
+TSQL $$SELECT CAST(12345 AS varchar(3)), TRY_CAST(12345 AS nvarchar(3)), CAST(CAST('2026-12-25' AS date) AS char(7)), CONVERT(varchar(10), CAST('2026-12-25 10:11:12' AS datetime2), 120)$$
+----
+*	NULL	2026-12	2026-12-25
+
+# bit is 1 and 0
+query TTT
+TSQL $$SELECT CAST(CAST(1 AS bit) AS varchar(1)), CAST(CAST(0 AS bit) AS nvarchar(max)), CAST(CAST(NULL AS bit) AS char(1))$$
+----
+1	0	NULL
+
+statement error
+TSQL $$SELECT CAST(CAST(12345 AS bigint) AS varchar(3))$$
+----
+does not fit varchar(3)
+
+foreach type varchar(0) varchar(8001) nvarchar(4001) nchar(4001) char(-1) varchar(3,4)
+
+statement error
+TSQL $$SELECT CAST('a' AS {type})$$
+----
+the number has to be from 1 to
+
+endloop
+
+# the type is a text for everything else
+statement ok
+CREATE TABLE t AS SELECT 'abc' AS s, DATE '2026-12-25' AS d, 7 AS i, true AS b, [1, 2] AS l, '\x41'::BLOB AS x
+
+query IIIII
+TSQL $$SELECT COUNT(*), MAX(CASE WHEN s = CAST('abcdef' AS varchar(3)) THEN 1 ELSE 0 END), MAX(CASE WHEN d = CAST('2026-12-25' AS varchar(10)) THEN 1 ELSE 0 END), MAX(CASE WHEN i = CAST('7' AS nvarchar(5)) THEN 1 ELSE 0 END), MAX(CASE WHEN s LIKE CAST('ab%' AS varchar(5)) THEN 1 ELSE 0 END) FROM t$$
+----
+1	1	1	1	1
+
+query TTTT
+TSQL $$SELECT CAST(CAST('2026-12-25xx' AS varchar(10)) AS date), CAST(CAST('75' AS char(1)) AS int), CONCAT(CAST('ab' AS varchar(5)), 'cd'), UPPER(CAST('abc' AS nvarchar(2)))$$
+----
+2026-12-25	7	abcd	AB
+
+query TTTT
+TSQL $$SELECT CAST(x AS varchar(3)), CAST(s AS varchar(2)), COALESCE(CAST(s AS varchar(2)), 'longer'), SUBSTRING(CAST(s AS varchar(9)), 2, 2) FROM t$$
+----
+A	ab	ab	bc
+
+# no value is longer than the type says, whatever it comes from
+foreach value [1,2] [1,2]::INTEGER[2] {'a':1} row(1,2) MAP{'a':1} union_value(a:=12345) 'abcde'::ENUM('abcde') INTERVAL'5'DAY
+
+statement error
+SELECT ({value})::TSQL_VARCHAR(4)
+----
+does not fit varchar(4)
+
+endloop
+
+query TTTT
+SELECT x::TSQL_VARCHAR(4), x::TSQL_NVARCHAR(5), (12::VARIANT)::TSQL_VARCHAR(4), (NULL::VARIANT)::TSQL_VARCHAR(4)
+FROM (SELECT 'abcdef'::sql_variant AS x)
+----
+abcd	abcde	12	NULL
+
+query T
+TSQL $$SELECT CAST(l AS varchar(20)) FROM t$$
+----
+[1, 2]
+
+# a column of a table keeps a text of any length
+statement ok
+TSQL $$CREATE TABLE c (a varchar(3), b nvarchar(3), c varchar(max), d char(2), e sysname, f nvarchar(max), g varchar)$$
+
+query T
+SELECT string_agg(DISTINCT data_type, ',') FROM duckdb_columns() WHERE table_name = 'c'
+----
+VARCHAR
+
+# a view keeps the type
+statement ok
+TSQL $$CREATE VIEW v AS SELECT CAST(s AS varchar(2)) AS a, CAST(s AS nvarchar(max)) AS b FROM t$$
+
+query TTTT
+SELECT a, b, typeof(a), typeof(b) FROM v
+----
+ab	abc	TSQL_VARCHAR(2)	TSQL_VARCHAR(max)
