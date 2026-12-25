@@ -59,8 +59,9 @@ Templates as in spec 006: SELECTs over DuckDB's views, nothing created in a data
 
 - The columns are SQL Server's, by name, order and type, and so is the order of the rows.
 - `TABLE_TYPE` is `TABLE` or `VIEW`. DuckDB's internal views are left out: `System Tables` and `System Views` are empty in SSMS.
-- The provider types are those `tsql_wire_type` can return, with SQL Server's own values in their rows.
-- Dates and descriptions are NULL.
+- The provider types are SQL Server's own rows for the values of `DATA_TYPE` that `tsql_wire_type` can return: 27 of its 30, without
+  `money`, `smallmoney` and `xml`.
+- Dates and descriptions are NULL: `DATE_CREATED` too, which SQL Server declares NOT NULL.
 
 ### `@@max_precision` and unknown names
 
@@ -89,7 +90,7 @@ DuckDB reads SQL Server itself, attached with mssql-extension. The recipe goes t
 ### Steps
 
 1. `@@max_precision`, error 137, nested schemas in the metadata and in queries. **Built.**
-2. The rowsets of the tree, and the recipe for rows.
+2. The rowsets of the tree, and the recipe for rows. **Built.**
 3. Elastic Query against a live Azure SQL Database. Needs paid resources and a door with a trusted certificate on a public
    address: with the owner's go-ahead, and removed afterwards.
 

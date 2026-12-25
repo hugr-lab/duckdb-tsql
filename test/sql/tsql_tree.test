@@ -1,0 +1,121 @@
+# name: test/sql/tsql_tree.test
+# description: What SSMS shows under a linked server: databases, tables and views, columns, types (spec 008)
+# group: [sql]
+
+require tsql
+
+require json
+
+statement ok
+ATTACH ':memory:' AS shop
+
+statement ok
+CREATE SCHEMA shop.a; CREATE SCHEMA shop.a.b; CREATE TABLE shop.a.b.t (i INTEGER, "x y" VARCHAR); CREATE VIEW shop.v AS SELECT 1 AS q; CREATE TABLE shop.T2 (z INTEGER)
+
+query I
+SELECT s LIKE '%duckdb_databases()%' AND s NOT LIKE '%CALL%'
+FROM (SELECT tsql_transpile('EXEC [sys].sp_catalogs_rowset2') AS s)
+----
+true
+
+query I
+SELECT s LIKE '%duckdb_tables()%' AND s LIKE '%duckdb_views()%' AND s LIKE '%''shop''%' AND s NOT LIKE '%CALL%'
+FROM (SELECT tsql_transpile('EXEC [shop].[sys].sp_tables_rowset2 NULL,NULL') AS s)
+----
+true
+
+query TT
+TSQL 'EXEC [sys].sp_catalogs_rowset2'
+----
+memory	NULL
+shop	NULL
+
+# the tables, then the views; none of DuckDB's own
+foreach arguments NULL,NULL @table_type=NULL @table_schema=NULL
+
+query TTTTTTTTT
+TSQL 'EXEC [shop].[sys].sp_tables_rowset2 {arguments}'
+----
+shop	a.b	t	TABLE	NULL	NULL	NULL	NULL	NULL
+shop	dbo	T2	TABLE	NULL	NULL	NULL	NULL	NULL
+shop	dbo	v	VIEW	NULL	NULL	NULL	NULL	NULL
+
+endloop
+
+query I
+SELECT tsql_transpile('EXEC [shop].[sys].sp_tables_rowset2') = tsql_transpile('EXEC [shop].[sys].sp_tables_rowset2 NULL,NULL')
+----
+true
+
+query TTTTTTTTT
+TSQL 'EXEC [SHOP].[sys].sp_tables_rowset2 N''DBO'', N''view'''
+----
+shop	dbo	v	VIEW	NULL	NULL	NULL	NULL	NULL
+
+query TTTTTTTTT
+TSQL 'EXEC [shop].[sys].sp_tables_rowset2 NULL, N''SYSTEM TABLE'''
+----
+
+# the columns of one table are the same rows as sp_columns_100_rowset has
+query TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT nosort columns
+TSQL 'EXEC [shop].[sys].sp_columns_100_rowset N''t'', N''a.b'', NULL'
+----
+
+query TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT nosort columns
+TSQL 'EXEC [shop].[sys].sp_columns_100_rowset2 N''A.B'', NULL'
+----
+
+query TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT
+TSQL 'EXEC [shop].[sys].sp_columns_100_rowset2 @column_name = N''Z'''
+----
+shop	dbo	T2	z	NULL	NULL	1	false	NULL	116	true	3	NULL	NULL	NULL	10	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	false	NULL	NULL	NULL	NULL	NULL	NULL	NULL	false	false
+
+# a table that is NULL is no table
+query TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT
+TSQL 'EXEC [shop].[sys].sp_columns_100_rowset NULL'
+----
+
+# SQL Server's own rows
+query TTTTTTTTTTTTTTTTTTTTT
+TSQL 'EXEC [sys].sp_provider_types_100_rowset 131, 1'
+----
+numeric	131	38	NULL	NULL	precision,scale	true	false	3	0	true	1	numeric	0	38	NULL	NULL	NULL	false	true	true
+
+query TTTTTTTTTTTTTTTTTTTTT
+TSQL 'EXEC [sys].sp_provider_types_100_rowset @data_type = 130'
+----
+ntext	130	1073741823	N'	'	NULL	true	false	2	NULL	false	0	ntext	NULL	NULL	NULL	NULL	NULL	true	false	false
+nvarchar	130	4000	N'	'	max length	true	false	4	NULL	false	0	nvarchar	NULL	NULL	NULL	NULL	NULL	false	true	false
+nchar	130	4000	N'	'	length	true	false	4	NULL	false	0	nchar	NULL	NULL	NULL	NULL	NULL	false	false	true
+
+query TTTTTTTTTTTTTTTTTTTTT
+TSQL 'EXEC [sys].sp_provider_types_100_rowset 6'
+----
+
+statement error
+TSQL 'EXEC [sys].sp_catalogs_rowset2 1'
+----
+too many arguments
+
+# rows as JSON: the recipe of docs/design.md
+statement ok
+CREATE TABLE target (id INTEGER, name VARCHAR, amount DECIMAL(18,4))
+
+statement ok
+INSERT INTO target VALUES (2, 'old', 1)
+
+statement ok
+PREPARE put_rows AS INSERT INTO target FROM (SELECT unnest(from_json(?::JSON, '[{"id":"INTEGER","name":"VARCHAR","amount":"DECIMAL(18,4)"}]'), recursive := true))
+
+statement ok
+EXECUTE put_rows('[{"id":1,"name":"один","amount":1.5000}]')
+
+statement ok
+TSQL $x$QUACK MERGE INTO target t USING (SELECT unnest(from_json('[{"id":2,"name":"new","amount":null},{"id":3,"name":"three","amount":3}]'::JSON, '[{"id":"INTEGER","name":"VARCHAR","amount":"DECIMAL(18,4)"}]'), recursive := true)) s ON t.id = s.id WHEN MATCHED THEN UPDATE SET name = s.name, amount = s.amount WHEN NOT MATCHED THEN INSERT VALUES (s.id, s.name, s.amount)$x$
+
+query ITR
+SELECT * FROM target ORDER BY id
+----
+1	один	1.5000
+2	new	NULL
+3	three	3.0000
