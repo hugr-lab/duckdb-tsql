@@ -51,4 +51,4 @@ A fix or a small change needs no spec of its own: it updates the spec whose beha
 | [004](004-tsql-statement/spec.md) | the TSQL statement: T-SQL is read by the PEG grammars only | accepted |
 | [005](005-quack/spec.md) | QUACK: DuckDB's own SQL through the door | implemented |
 | [006](006-linked-server-metadata/spec.md) | metadata for a linked server: four-part names, `dbo` | implemented |
-| [007](007-pushdown/spec.md) | the queries a linked server pushes: aggregates, text types, `uniqueidentifier` | accepted |
+| [007](007-pushdown/spec.md) | the queries a linked server pushes: aggregates, text types, `uniqueidentifier` | implemented |

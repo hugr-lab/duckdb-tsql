@@ -1,6 +1,6 @@
 # Spec 007: the queries a linked server pushes
 
-- **Status**: accepted
+- **Status**: implemented
 - **Date**: 2026-12-25
 - **Author**: hugr lab
 
@@ -170,8 +170,9 @@ unknown hint or escape is an error, never dropped in silence.
 
 ## Testing
 
-- Both corpora go to `test/clients`, with SQL Server's answers recorded, and run by hand through a linked server. CI has no SQL Server: there
-  the texts SQL Server pushed (recorded from its plans) run against the door and are compared with the recorded answers.
+- The corpora are `test/clients/pushdown_queries.sql`, 380 queries. By hand, `linked_pushdown.py` asks them through a linked server and of
+  SQL Server's own tables with the same rows, and compares the answers. CI has no SQL Server: there `pushdown.py` asks the door the 314
+  texts SQL Server pushed for them (`pushdown.sql`, taken from its plans), and `run.sh` compares the answers with SQL Server's.
 - sqllogictests for each rule: transpiled texts, types by `typeof`, a view over a cast to `nchar(n)`, overflow, NULL, empty groups, DISTINCT, windows, more rows than a vector.
 - What reaches SQL Server from a query over an attached database is looked at by hand, with mssql-extension's log.
 - The merge join on `uniqueidentifier` and on a text is part of `linked_server.py`.
