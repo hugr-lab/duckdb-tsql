@@ -45,7 +45,7 @@ EXEC [db].[sys].sp_columns_100_rowset @a, @b, @c
   created in a database**: no macros, no schema `sys`.
 - The set of names is closed. Another procedure of `sys` is error 2812.
 - **The door knows no table and no column of an answer.** Names, types and lengths come from the SELECT.
-- A missing database means the current one. Names are compared without case, a NULL argument matches all, as in SQL Server.
+- A missing database is `current_database()`, which a platform answers with its own. Names are compared without case, a NULL argument matches all, as in SQL Server.
 - Any attached catalog answers, that of an attached SQL Server too. Two databases of one linked server join in one text.
 
 On 3000 tables of 20 columns each of these views answers in 10 ms.
@@ -121,17 +121,23 @@ plan and fails with error 7359 when they differ, NULL included.
 ### `dbo` is the default schema
 
 SQL Server's users write `dbo`; DuckDB's default schema is `main`, and an attached source has its own. In every T-SQL text
-`db.dbo.t` is, by the first line that holds:
+the schema `dbo` is, by the first line that holds:
 
-| The catalog `db` | `db.dbo.t` is |
+| The database | `dbo` is |
 | --- | --- |
-| is not known to DuckDB (a platform's virtual catalog) | `db.t`: whoever knows the name decides |
+| is a platform's | what the platform's session answers, see below |
 | has a schema `dbo` of its own | that schema |
 | names a default schema, and it exists | the default schema |
 | names none, or one that does not exist | `dbo` as written |
 
+- **The dialect never adds a database.** `db.dbo.t` becomes `db.<schema>.t`, and `dbo.t` becomes `<schema>.t`: which database a
+  short name means is known to DuckDB (its `USE`) or to the platform (the session's catalog, else the role's default one).
+- **Under a platform the schema is its answer too.** Its catalogs are virtual, DuckDB does not know them, and one may have a
+  `dbo` of its own. The platform's session (`tds_platform.hpp`, spec 004) gets one more question: which schema is `dbo` in this
+  database, where an empty name means the session's default database. Without an answer the name stays as written. For
+  duckdb-acl the answer is the catalog's own `dbo`, else its root `main`.
 - An own `dbo` comes first because a database filled from SQL Server has one, beside an empty `main`.
-- The same for `dbo.t` in the current database, for functions, and for the target of CREATE, INSERT and the rest.
+- The same for functions, and for the target of CREATE, INSERT and the rest.
   `CREATE SCHEMA dbo` and `DROP SCHEMA dbo` mean the name as written.
 - The metadata follows the rule: the default schema is shown as `dbo` when the database has no `dbo` of its own, and under its
   own name when it has.
@@ -157,9 +163,10 @@ SQL Server's users write `dbo`; DuckDB's default schema is `main`, and an attach
 - sqllogictest: `tsql_transpile` of each call; the rowsets through `TSQL 'EXEC ...'` for a table of every type, a view, another
   database, a missing table, names in another case; the version before and after ALTER; the type through a view, a subquery and
   a UNION; `dbo` in SELECT, DML, CREATE, a function, a CTE named like the table, and with an own `dbo`,
-  created and dropped between two texts.
+  created and dropped between two texts, and after `USE`.
 - The door's C++ test: the provider's calls in its order with the bytes of its arguments, `nvarchar` for a client that agreed to
-  UTF-8, the OUTPUT values, and for every type that `tsql_wire_type` agrees with the header of an answer.
+  UTF-8, the OUTPUT values, and for every type that `tsql_wire_type` agrees with the header of an answer. The test's platform answers
+  what `dbo` is, for a named and for its default database.
 - By hand against SQL Server 2025: a script in `test/clients/` with four-part names, joins, aggregates, every type, two
   databases. SQL Server in CI's Docker is possible on linux_amd64; its time is not measured.
 
@@ -168,8 +175,8 @@ with GROUP BY pushed as one text, 26 DuckDB types with a value and NULL, a missi
 version. UPDATE and DELETE by key arrived as texts and ran, on a key with no row.
 
 **Not checked yet**: `TSQL_NVARCHAR` itself with the provider (the prototype switched the whole answer), the rule of `dbo` in
-code, in particular asking whether a schema exists while a text is parsed, when no transaction may be open, and everything under acl. Plans with a large local
-table and no statistics are not measured.
+code, in particular asking whether a schema exists while a text is parsed, when no transaction may be open, and everything
+under acl. Plans with a large local table and no statistics are not measured.
 
 ## Differences and limits
 
@@ -184,12 +191,14 @@ table and no statistics are not measured.
 - **Macros or a schema `sys` in each database**: a platform does not know them, and a client's database is not ours to write in.
 - **A C++ function that reads the catalog**: sees physical tables, around the platform.
 - **Lists of column names and types in the door**: breaks with each new rowset; a type says the same in the template.
+- **`db.t` under a platform**, the schema left out: it would miss a `dbo` of the virtual catalog.
 - **`main` written as `dbo` in our code**: another catalog has another default.
 - **The default schema before an own `dbo`**: the tables of that `dbo` would be out of reach of T-SQL.
 - **`varchar(8000)` for text**: longer text would fail, and nothing is gained.
 
 ## Follow-ups
 
+- duckdb-acl answers the question about `dbo`, together with its side of the contract.
 - Keys as indexes, `sys.tables` and the other views, `OBJECT_ID`: with the functions and `sys.*`.
 - The rowsets that browse a server in SSMS (`sp_catalogs_rowset2`, `sp_tables_rowset2`, ...).
 - Statistics, if a measured plan needs them.
