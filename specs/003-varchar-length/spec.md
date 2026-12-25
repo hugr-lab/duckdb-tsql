@@ -46,6 +46,16 @@ The two types of our own state a length that is exact, and are sent as exactly t
   it. Without a length n is 1. A client counts the n of `varchar(n)` in bytes of its own code page and the value comes to
   DuckDB as UTF-8: n bytes would cut six Cyrillic letters of a `varchar(6)` to three. Over 4000 it is a plain VARCHAR. A number
   that does not fit is error 8114; SQL Server gives `*` for an int and `varchar(n)`.
+- **The style of CONVERT** is applied by a function under the cast: `CONVERT(varchar(8), d, 112)` is
+  `CAST(tsql_format(d, 112) AS TSQL_VARCHAR(8))`. It formats dates, times and bytes and leaves other types alone. On the way
+  to a date `tsql_date_text(x, style)` reads the text in the order of the style, and `tsql_bytes(x, style)` hexadecimal digits.
+  A date in another order than the style's is an error and never a date with day and month exchanged. Under TRY_CONVERT it is
+  NULL.
+- **`a + b`** joins texts and adds numbers. The dialect does not know the types, so it writes `tsql_add(a, b)`, which becomes
+  `||` or `+` when it is bound, and then costs nothing. A text beside a number is cast to the number's type, as in SQL Server. The
+  length of two stated lengths is their sum; over the longest n it is `max`, where SQL Server cuts the text. Two numbers written
+  in the text stay `+`. A parameter without a type has the type of the other side.
+- A view or a default that uses these functions needs the extension to be read, as one with `TSQL_VARCHAR(n)` does.
 - **A column of a table** stays VARCHAR: SQL Server refuses a longer text there, and a cast would cut it.
 
 ## Not covered
@@ -54,7 +64,10 @@ The two types of our own state a length that is exact, and are sent as exactly t
   the two apart.
 - `char(n)` and `nchar(n)` are not padded.
 - A `bit` inside `sql_variant` becomes `true` or `false`.
-- The style of CONVERT is read and not applied: `CONVERT(varchar(8), d, 112)` gives `2026-12-`, not `20261225`.
+- Styles of CONVERT for float and money are read and not applied, 130 and 131 (Hijri) are an error.
+- `datetime` is DuckDB's TIMESTAMP: its text has six digits of the second, not three, and `.` before them where SQL Server has
+  `:` for `datetime`. A `varchar(23)` cuts style 121 to the same text.
+- `CONVERT(varchar(3), 0x0102, 1)` gives `0x0`: SQL Server drops a half byte.
 - Expressions lose the length (`a || b`, `upper(a)`, literals); SQL Server computes it.
 - `tsql_length` of decimal, time, datetime2 and datetimeoffset.
 - mssql-extension registers the type too. Loaded first, it keeps its own cast from VARCHAR, which does not cut; loaded
@@ -62,4 +75,5 @@ The two types of our own state a length that is exact, and are sent as exactly t
 
 ## Tests
 
-`test/sql/tsql_varchar.test`, `test/sql/tsql_text.test`, `test/sql/tsql_cast.test`.
+`test/sql/tsql_varchar.test`, `test/sql/tsql_text.test`, `test/sql/tsql_cast.test`, `test/sql/tsql_convert.test`. By hand 2394 expressions, 41 styles among them, were compared with SQL
+Server 2025 (2026-12-25): one differs, the half byte above.

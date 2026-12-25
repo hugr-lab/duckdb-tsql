@@ -1,0 +1,177 @@
+# name: test/sql/tsql_convert.test
+# description: the styles of CONVERT, and + between texts and numbers
+# group: [sql]
+
+require tsql
+
+# the expected values are SQL Server 2025's
+query T
+SELECT tsql_transpile($t$SELECT CONVERT(varchar(8), d, 112), TRY_CONVERT(date, s, 103), CONVERT(varbinary(4), s, 1), CONVERT(int, s, 1), a + b, 1 + 2 FROM t$t$)
+----
+SELECT CAST(tsql_format(d, 112) AS TSQL_VARCHAR(8)), TRY_CAST(tsql_date_text(s, 103, true) AS date), CAST(tsql_bytes(s, 1) AS BLOB), CAST(s AS INTEGER), tsql_add(a, b), (1 + 2) FROM t
+
+statement ok
+CREATE TABLE styles (style INTEGER, stamp VARCHAR, day VARCHAR, clock VARCHAR);
+
+statement ok
+INSERT INTO styles VALUES
+(0, 'Feb  5 2026  3:04AM', 'Feb  5 2026', '3:04PM'), (100, 'Feb  5 2026  3:04AM', 'Feb  5 2026', '3:04PM'),
+(1, '02/05/26', '02/05/26', NULL), (101, '02/05/2026', '02/05/2026', NULL), (2, '26.02.05', '26.02.05', NULL),
+(102, '2026.02.05', '2026.02.05', NULL), (3, '05/02/26', '05/02/26', NULL), (103, '05/02/2026', '05/02/2026', NULL),
+(4, '05.02.26', '05.02.26', NULL), (104, '05.02.2026', '05.02.2026', NULL), (5, '05-02-26', '05-02-26', NULL),
+(105, '05-02-2026', '05-02-2026', NULL), (6, '05 Feb 26', '05 Feb 26', NULL), (106, '05 Feb 2026', '05 Feb 2026', NULL),
+(7, 'Feb 05, 26', 'Feb 05, 26', NULL), (107, 'Feb 05, 2026', 'Feb 05, 2026', NULL), (8, '03:04:06', NULL, '15:04:06'),
+(108, '03:04:06', NULL, '15:04:06'), (24, '03:04:06', NULL, '15:04:06'),
+(9, 'Feb  5 2026  3:04:06.123456AM', 'Feb  5 2026', '3:04:06.123456PM'),
+(109, 'Feb  5 2026  3:04:06.123456AM', 'Feb  5 2026', '3:04:06.123456PM'), (10, '02-05-26', '02-05-26', NULL),
+(110, '02-05-2026', '02-05-2026', NULL), (11, '26/02/05', '26/02/05', NULL), (111, '2026/02/05', '2026/02/05', NULL),
+(12, '260205', '260205', NULL), (112, '20260205', '20260205', NULL),
+(13, '05 Feb 2026 03:04:06.123456', '05 Feb 2026', '15:04:06.123456'),
+(113, '05 Feb 2026 03:04:06.123456', '05 Feb 2026', '15:04:06.123456'), (14, '03:04:06.123456', NULL, '15:04:06.123456'),
+(114, '03:04:06.123456', NULL, '15:04:06.123456'), (20, '2026-02-05 03:04:06', '2026-02-05', '15:04:06'),
+(120, '2026-02-05 03:04:06', '2026-02-05', '15:04:06'), (21, '2026-02-05 03:04:06.123456', '2026-02-05', '15:04:06.123456'),
+(121, '2026-02-05 03:04:06.123456', '2026-02-05', '15:04:06.123456'), (25, '2026-02-05 03:04:06.123456', '2026-02-05', '15:04:06.123456'),
+(22, '02/05/26  3:04:06 AM', '02/05/26', ' 3:04:06 PM'), (23, '2026-02-05', '2026-02-05', NULL),
+(126, '2026-02-05T03:04:06.123456', '2026-02-05', '15:04:06.123456'), (127, '2026-02-05T03:04:06.123456', '2026-02-05', '15:04:06.123456');
+
+query I
+SELECT count(*) FROM styles
+----
+40
+
+statement ok
+CREATE TABLE shown (style INTEGER, stamp VARCHAR, day VARCHAR, clock VARCHAR);
+
+statement ok
+TSQL $$INSERT INTO shown SELECT style, TRY_CONVERT(varchar(60), CAST('2026-02-05 03:04:06.123456' AS datetime2), style), TRY_CONVERT(varchar(60), CAST('2026-02-05' AS date), style), TRY_CONVERT(varchar(60), CAST('15:04:06.123456' AS time), style) FROM styles$$
+
+query ITTT
+SELECT * FROM shown EXCEPT SELECT * FROM styles
+----
+
+# the digits of the type, before 1970 too. DuckDB rounds to a second
+query TTTTT
+SELECT tsql_format('1969-12-31 23:59:58.7'::TIMESTAMP_S, 121), tsql_format('1969-12-31 23:59:58.7'::TIMESTAMP_MS, 121), tsql_format('1969-12-31 23:59:58.7654321'::TIMESTAMP_NS, 121), tsql_format('0999-01-02'::DATE, 112), tsql_format('2026-02-05 03:04:06'::TIMESTAMP, 126)
+----
+1969-12-31 23:59:59	1969-12-31 23:59:58.700	1969-12-31 23:59:58.7654321	09990102	2026-02-05T03:04:06
+
+query TTT
+SELECT tsql_format(x, 0), tsql_format(x, 126), tsql_format(x, 127) FROM (SELECT '2026-02-05 15:04:06.5+00'::TIMESTAMPTZ AS x)
+----
+Feb  5 2026  3:04PM +00:00	2026-02-05T15:04:06.5000000+00:00	2026-02-05T15:04:06.5000000Z
+
+# cut to the length after the style, and what has no style
+query TTTTT
+TSQL $$SELECT CONVERT(varchar(7), CAST('2026-02-05' AS date), 120), CONVERT(char(4), CAST('2026-02-05' AS date), 112), CONVERT(varchar(9), 5, 112), CONVERT(varchar(2), 12345, 112), CONVERT(varchar(9), CAST(NULL AS date), 112)$$
+----
+2026-02	2026	5	*	NULL
+
+foreach style 99 130 131 -1
+
+statement error
+TSQL $$SELECT CONVERT(varchar(30), CAST('2026-02-05' AS date), {style})$$
+----
+is not supported for conversions
+
+query I
+TSQL $$SELECT TRY_CONVERT(varchar(30), CAST('2026-02-05' AS date), {style})$$
+----
+NULL
+
+endloop
+
+statement error
+TSQL $$SELECT CONVERT(varchar(30), CAST('10:00' AS time), 103)$$
+----
+Error converting data type TIME
+
+statement error
+SELECT tsql_format('infinity'::DATE, 103)
+----
+Error converting data type DATE
+
+# a date is read in the order of its style, or not at all
+query TTTTTT
+TSQL $$SELECT CONVERT(date, '05/02/2026', 103), CONVERT(date, '05/02/2026', 101), CONVERT(date, '2026.02.05', 102), CONVERT(date, '05/02/26', 3), CONVERT(date, '01-01-50', 5), CONVERT(date, '02/05/2026', 0)$$
+----
+2026-02-05	2026-05-02	2026-02-05	2026-02-05	1950-01-01	2026-02-05
+
+query TTTT
+TSQL $$SELECT CONVERT(date, '20260205', 103), CONVERT(date, '5 February 2026', 101), CONVERT(date, 'Feb 05, 2026', 120), CONVERT(date, '2026-02-05T03:04:05', 103)$$
+----
+2026-02-05	2026-02-05	2026-02-05	2026-02-05
+
+query TTTT
+TSQL $$SELECT CONVERT(datetime2, 'Feb  5 2026  3:04PM', 100), CONVERT(datetime2, '05/02/2026 12:04AM', 103), CONVERT(datetime2, '05 Feb 2026 03:04:05:7', 113), CONVERT(time, '03:04PM', 0)$$
+----
+2026-02-05 15:04:00	2026-02-05 00:04:00	2026-02-05 03:04:05.007	15:04:00
+
+foreach text 25/12/2026 2026-02-05 02/05/26 02/05/2026x 13/13/2026 bad 2/5
+
+query I
+TSQL $$SELECT TRY_CONVERT(date, '{text}', 101)$$
+----
+NULL
+
+statement error
+TSQL $$SELECT CONVERT(date, '{text}', 101)$$
+----
+Conversion Error
+
+endloop
+
+query TT
+TSQL $$SELECT CONVERT(date, CAST('2026-02-05 03:04' AS datetime2), 103), TRY_CONVERT(date, '02/05/2026', 107)$$
+----
+2026-02-05	NULL
+
+# bytes
+query TTTT
+TSQL $$SELECT CONVERT(varchar(20), 0x0102AB, 1), CONVERT(varchar(20), 0x0102AB, 2), CONVERT(varchar(9), CONVERT(varbinary(9), '0a0B', 2), 1), TRY_CONVERT(varbinary(9), 'zz', 2)$$
+----
+0x0102AB	0102AB	0x0A0B	NULL
+
+statement error
+TSQL $$SELECT CONVERT(varbinary(9), '0102', 1)$$
+----
+Error converting data type
+
+# + joins texts and adds numbers
+query TTTT
+TSQL $$SELECT 'a' + 'b' + N'c', 'n=' + CAST(5 AS varchar(9)), 'a' + NULL, N'при' + N'вет'$$
+----
+abc	n=5	NULL	привет
+
+query IIIII
+TSQL $$SELECT '1' + 1, 1 + '2', 1 + 2, CAST('7' AS varchar(3)) + CAST(1 AS int), CAST(1.5 AS decimal(4, 2)) + 1$$
+----
+2	3	3	8	2.50
+
+statement error
+TSQL $$SELECT 'a' + 1$$
+----
+Could not convert string 'a' to INT32
+
+statement ok
+CREATE TABLE t AS SELECT 'ab' AS s, '12' AS n, 5 AS i, 1.5::DOUBLE AS f, '\x01'::BLOB AS b
+
+query TIIT
+TSQL $$SELECT s + n AS a, n + i AS b, i + i AS c, s + '-' + s AS d FROM t WHERE s + n = 'ab12' GROUP BY s + n, n + i, i + i, s + '-' + s$$
+----
+ab12	17	10	ab-ab
+
+query I
+TSQL $$SELECT f + i + 1 FROM t$$
+----
+7.5
+
+query I
+TSQL $$SELECT CONVERT(varchar(9), b + 0x02, 2) FROM t$$
+----
+0102
+
+# the length: the sum of the two, no length when one is not known
+query TTTT
+SELECT typeof(tsql_add('a'::TSQL_VARCHAR(5), 'b'::TSQL_VARCHAR(3))), typeof(tsql_add('a'::TSQL_VARCHAR(5), 'b'::TSQL_NVARCHAR(3))), typeof(tsql_add('a'::TSQL_VARCHAR(5), s)), typeof(tsql_add('a'::TSQL_VARCHAR(8000), 'b'::TSQL_VARCHAR(1))) FROM t
+----
+TSQL_VARCHAR(8)	TSQL_NVARCHAR(8)	VARCHAR	VARCHAR

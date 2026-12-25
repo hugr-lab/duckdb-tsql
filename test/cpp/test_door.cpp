@@ -2199,6 +2199,12 @@ static void TestCalls() {
 		          parameters.values[24 + 3] == "nvarchar(4000)",
 		      "sp_describe_undeclared_parameters");
 		fails(Rpc("sp_describe_undeclared_parameters").Add("SELECT @a"), 11506, "a parameter of any type");
+		// in a sum it has the type of the other side, joined to a text it is one
+		auto added = client.Call(Rpc("sp_describe_undeclared_parameters").Add("SELECT @a + 1 AS x, N'b' + @b AS y"));
+		Check(added.errors.empty() && added.values.size() == 48 && added.values[3] == "int" &&
+		          added.values[24 + 3] == "nvarchar(4000)",
+		      "the types of parameters beside a +");
+		fails(Rpc("sp_describe_undeclared_parameters").Add("SELECT @a + @b"), 11506, "two parameters without a type");
 		fails(Rpc("sp_describe_undeclared_parameters").Add("SELECT * FROM p WHERE x = @a OR x = @a"), 11508,
 		      "a parameter used twice");
 	}

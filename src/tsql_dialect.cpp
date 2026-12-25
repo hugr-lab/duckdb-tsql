@@ -268,15 +268,51 @@ arena_ptr<TransformResultValue> FinalizeCast(PEGTransformer &transformer, ParseR
 // CONVERT / TRY_CONVERT (type, expression [, style])
 //===--------------------------------------------------------------------===//
 
+//! What applies a style on the way to a type, nullptr for a type that has none (tsql_convert.hpp)
+const char *StyleFunction(const LogicalType &type) {
+	TsqlTextInfo text;
+	if (TryGetTsqlText(type, text)) {
+		return "tsql_format";
+	}
+	if (!type.IsUnbound()) {
+		return nullptr;
+	}
+	auto &expression = *UnboundType::GetTypeExpression(type);
+	if (expression.GetExpressionClass() != ExpressionClass::TYPE) {
+		return nullptr;
+	}
+	auto name = StringUtil::Upper(expression.Cast<TypeExpression>().GetTypeName().GetIdentifierName());
+	if (name == "BLOB") {
+		return "tsql_bytes";
+	}
+	for (auto known : {"DATE", "TIME", "DATETIME", "DATETIME2", "SMALLDATETIME", "DATETIMEOFFSET"}) {
+		if (name == known) {
+			return "tsql_date_text";
+		}
+	}
+	return nullptr;
+}
+
 // TsqlConvertExpression <- TsqlConvertName '(' Type ',' Expression TsqlConvertStyle? ')'
 arena_ptr<TransformResultValue> FinalizeConvert(PEGTransformer &transformer, ParseResult &parse_result) {
 	auto &list = parse_result.Cast<ListParseResult>();
 	auto try_cast = MatchedKeyword(list.GetChild(0)) == "TRY_CONVERT";
 	auto type = CastTarget(transformer.Transform<LogicalType>(list.GetChild(2)));
 	auto expression = transformer.Transform<unique_ptr<ParsedExpression>>(list.GetChild(4));
-	unique_ptr<ParsedExpression> result = make_uniq<CastExpression>(type, std::move(expression), try_cast);
-	// the style (list child 5) picks a text format for date and number conversions: parsed, not applied yet
-	return transformer.MakeResult<unique_ptr<ParsedExpression>>(std::move(result));
+	if (auto style = OptionalChild(list, 5)) {
+		if (auto function = StyleFunction(type)) {
+			vector<unique_ptr<ParsedExpression>> arguments;
+			arguments.push_back(std::move(expression));
+			arguments.push_back(
+			    transformer.Transform<unique_ptr<ParsedExpression>>(style->Cast<ListParseResult>().GetChild(1)));
+			if (try_cast) {
+				arguments.push_back(ConstantExpression::FromValue(Value::BOOLEAN(true)));
+			}
+			expression = make_uniq<FunctionExpression>(Identifier(function), std::move(arguments));
+		}
+	}
+	return transformer.MakeResult<unique_ptr<ParsedExpression>>(
+	    make_uniq<CastExpression>(type, std::move(expression), try_cast));
 }
 
 //===--------------------------------------------------------------------===//
