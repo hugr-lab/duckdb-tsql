@@ -67,6 +67,8 @@ So two facts must survive an expression: whether it is `max`, and for `max` whet
   gives. The text is cut to n and padded with blanks to n (bytes of UTF-8, UTF-16 units), and is sent as `char(n)` and `nchar(n)`.
   Without the blanks `nchar(10)` is error 7347 at the linked server. Nothing else has these types: texts, columns and results
   stay `varchar` in UTF-8, and in an expression with another text they are one.
+  No table of DuckDB declares a `char` or `nchar` column: `CREATE TABLE t (c char(10))` makes a VARCHAR, and the metadata of
+  spec 006 never names these types. A view or a `CREATE TABLE AS` over such a cast is told as `varchar(n)` or `nvarchar(n)`.
 
 ### Aggregates
 
@@ -132,7 +134,7 @@ unknown hint or escape is an error, never dropped in silence.
 
 - Both corpora go to `test/clients`, with SQL Server's answers recorded, and run by hand through a linked server. CI has no SQL Server: there
   the texts SQL Server pushed (recorded from its plans) run against the door and are compared with the recorded answers.
-- sqllogictests for each rule: transpiled texts, types by `typeof`, overflow, NULL, empty groups, DISTINCT, windows, more rows than a vector.
+- sqllogictests for each rule: transpiled texts, types by `typeof`, a view over a cast to `nchar(n)`, overflow, NULL, empty groups, DISTINCT, windows, more rows than a vector.
 - The merge join on `uniqueidentifier` and on a text is part of `linked_server.py`.
 - Speed: `SUM`, `AVG` and `COUNT` within 10% of DuckDB's over 100 million rows, a `LIKE` without `[` with the same plan as DuckDB's. Measured at
   the step; if a `tsql_*` aggregate is slower, the spec is brought back to the owner.
