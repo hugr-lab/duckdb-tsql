@@ -5,6 +5,7 @@
 #   test/clients/run.sh [<extension file>] [<duckdb binary>]
 #   TSQL_CLIENTS_PASSWORD=... test/clients/run.sh record <host> <port> <user>     writes expected/ from a SQL Server
 #
+# pushdown.py asks what a linked server pushes; linked_pushdown.py writes its queries, by hand.
 # Then many connections at once (go/load): more than a door lets wait before their login.
 #
 # Needs python3 with venv, go 1.26 and, on Linux, the ODBC driver's libltdl7, libkrb5-3 and libgssapi-krb5-2. The clients, at the versions of requirements.txt, go/go.mod and SQLCMD, go to build/clients.
@@ -28,6 +29,7 @@ clients() {
 	local out=$1 host=$2 port=$3 user=$4 failed=0 pids=()
 	(cd "$here" && exec "$work/venv/bin/python" odbc.py "$host" "$port" "$user") >"$out/odbc.txt" 2>&1 & pids+=($!)
 	(cd "$here" && exec "$work/venv/bin/python" freetds.py "$host" "$port" "$user") >"$out/freetds.txt" 2>&1 & pids+=($!)
+	(cd "$here" && exec "$work/venv/bin/python" pushdown.py "$host" "$port" "$user") >"$out/pushdown.txt" 2>&1 & pids+=($!)
 	(cd "$here/go" && exec "$work/go-client" "$host" "$port" "$user") >"$out/go.txt" 2>&1 & pids+=($!)
 	(cd "$here" && SQLCMDPASSWORD="$TSQL_CLIENTS_PASSWORD" exec "$work/sqlcmd-$SQLCMD" -S "tcp:$host,$port" -U "$user" \
 		-C -W -s '|' -i sqlcmd.sql) >"$out/sqlcmd.txt" 2>&1 & pids+=($!)
