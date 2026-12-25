@@ -1,6 +1,6 @@
 # Spec 002: the TDS door - logins, sessions, batches and parameters
 
-- **Status**: accepted; step 5 revised on 2026-12-25
+- **Status**: implemented; step 5 revised on 2026-12-25
 - **Date**: 2026-12-24
 - **Author**: hugr-lab
 
