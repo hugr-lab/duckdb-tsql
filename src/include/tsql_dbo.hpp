@@ -43,6 +43,8 @@ private:
 	identifier_map_t<Identifier> known;
 };
 
+//! The functions of our own SELECTs are DuckDB's, whatever macros of the same names a database has
+void TsqlNameFunctions(SQLStatement &statement);
 //! Puts the schema that dbo is into the names of a statement
 void TsqlNameSchemas(SQLStatement &statement, TsqlDbo &dbo);
 

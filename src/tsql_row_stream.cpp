@@ -24,7 +24,16 @@ constexpr idx_t MAX_NAME_UNITS = 128;
 constexpr const char *UTF8_COLLATION = "Latin1_General_100_BIN2_UTF8";
 constexpr std::array<uint8_t, 5> UTF8_COLLATION_BYTES = {{0x09, 0x04, 0x00, 0x26, 0x00}};
 
+//! char(n), nchar(n) and binary(n) beside the types of a changing length, which the codecs write
+constexpr uint8_t TOKEN_CHAR = 0xAF;
+constexpr uint8_t TOKEN_NCHAR = 0xEF;
+constexpr uint8_t TOKEN_BINARY = 0xAD;
+
 LogicalType SentType(const LogicalType &type) {
+	TsqlBinaryInfo binary;
+	if (TryGetTsqlBinary(type, binary)) {
+		return LogicalType::BLOB;
+	}
 	TsqlTextInfo stated;
 	if (TryGetTsqlText(type, stated)) {
 		if (!stated.unicode && stated.length == 0) {
@@ -90,6 +99,8 @@ void WriteName(const string &name, vector<uint8_t> &out) {
 
 struct TdsRowStream::Columns {
 	vector<mssql::BCPColumnMetadata> metadata;
+	//! What the client is told. A row is written the same way
+	vector<uint8_t> tokens;
 };
 
 TdsRowStream::TdsRowStream(const vector<LogicalType> &types, const vector<string> &names, bool utf8)
@@ -107,6 +118,16 @@ TdsRowStream::TdsRowStream(const vector<LogicalType> &types, const vector<string
 		                                                               as_utf8 ? UTF8_COLLATION : "", as_utf8, "");
 		described[0].collation = UTF8_COLLATION_BYTES; // the resolver names a case-insensitive one
 		described[0].nullable = !text.not_null;
+		auto token = described[0].tds_type_token;
+		if (text.fixed && (text.unicode || as_utf8)) {
+			token = text.unicode ? TOKEN_NCHAR : TOKEN_CHAR;
+		}
+		TsqlBinaryInfo binary;
+		if (TryGetTsqlBinary(types[i], binary) && binary.length > 0) {
+			described[0].max_length = UnsafeNumericCast<uint16_t>(binary.length);
+			token = binary.fixed ? TOKEN_BINARY : token;
+		}
+		columns->tokens.push_back(token);
 		columns->metadata.push_back(std::move(described[0]));
 	}
 }
@@ -116,7 +137,7 @@ TdsRowStream::~TdsRowStream() {
 
 TdsWireType TdsRowStream::WireType(idx_t column) const {
 	auto &metadata = columns->metadata[column];
-	return {metadata.tds_type_token, metadata.max_length, metadata.precision, metadata.scale};
+	return {columns->tokens[column], metadata.max_length, metadata.precision, metadata.scale};
 }
 
 string TdsCollation::Bytes() const {
@@ -136,12 +157,15 @@ void TdsRowStream::WriteHeader(vector<uint8_t> &out) const {
 	out.push_back(TOKEN_COLMETADATA);
 	out.push_back(UnsafeNumericCast<uint8_t>(metadata.size() & 0xFF));
 	out.push_back(UnsafeNumericCast<uint8_t>(metadata.size() >> 8));
-	for (auto &column : metadata) {
+	for (idx_t i = 0; i < metadata.size(); i++) {
+		auto &column = metadata[i];
 		out.insert(out.end(), 4, 0); // UserType
 		auto flags = column.GetFlags();
 		out.push_back(UnsafeNumericCast<uint8_t>(flags & 0xFF));
 		out.push_back(UnsafeNumericCast<uint8_t>(flags >> 8));
+		const auto type_at = out.size();
 		mssql::BCPWriter::WriteTypeInfo(out, column);
+		out[type_at] = columns->tokens[i];
 		WriteName(column.name, out);
 	}
 }
@@ -178,9 +202,11 @@ void TdsRowStream::WriteRows(DataChunk &chunk, vector<uint8_t> &out) {
 		converted.Initialize(Allocator::DefaultAllocator(), wire_types, chunk.size());
 		for (idx_t i = 0; i < wire_types.size(); i++) {
 			TsqlTextInfo text;
+			TsqlBinaryInfo binary;
 			if (chunk.data[i].GetType() == wire_types[i]) {
 				converted.data[i].Reference(chunk.data[i]);
-			} else if (TryGetTsqlText(chunk.data[i].GetType(), text)) {
+			} else if (TryGetTsqlText(chunk.data[i].GetType(), text) ||
+			           TryGetTsqlBinary(chunk.data[i].GetType(), binary)) {
 				converted.data[i].Reinterpret(chunk.data[i]);
 			} else {
 				VectorOperations::DefaultCast(chunk.data[i], converted.data[i], chunk.size());

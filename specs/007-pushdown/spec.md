@@ -55,14 +55,20 @@ So two facts must survive an expression: whether it is `max`, and for `max` whet
 `varchar(max)`, as the metadata tells it.
 
 - **`nvarchar(max)` and `ntext`** become `TSQL_NVARCHAR('max')`, not `TSQL_VARCHAR('max')`.
-- **A literal** in a select list, a branch of CASE or IIF, an argument of COALESCE or an operand of `+` states its length: `'q'` is
-  `TSQL_VARCHAR(1)`, `N'q'` `TSQL_NVARCHAR(1)`. In a comparison, a list of IN or an argument of a function it stays a literal, which DuckDB
-  compares and pushes down best.
-- **The common type** of a plain VARCHAR and a `TSQL_NVARCHAR` is `TSQL_NVARCHAR('max')`, of a plain VARCHAR and a `TSQL_VARCHAR`
-  VARCHAR.
-- **UPPER, LOWER, LTRIM, RTRIM and REVERSE** keep the type of their argument, `SPACE` is `TSQL_VARCHAR(8000)`.
-- **`varbinary(n)`** gets a type of its own, `TSQL_VARBINARY(n)`: bytes follow the same rule, and `CAST(id AS varbinary(8))` gives the
-  bytes of the number, high byte first.
+- **A literal in a select list** states its length: `'q'` is `TSQL_VARCHAR(1)`, `N'q'` `TSQL_NVARCHAR(1)`, `0x01` `TSQL_VARBINARY(1)`.
+  Anywhere else it stays a literal, which DuckDB compares and pushes down best. It also stays one in `CREATE TABLE AS`, whose
+  column would cut later rows, and in a statement with a recursive CTE, whose first part gives the type of all rows.
+- **CASE, IIF, COALESCE, ISNULL, UPPER, LOWER, LTRIM, RTRIM, TRIM and REVERSE** are wrapped in `tsql_text(x)`. When it is bound it
+  looks at what x is made of (columns, casts, literals) and becomes x cast to that type, or x itself where VARCHAR says enough: the
+  longest of the branches, Unicode if any of them is, `max` if any of them is. `+` counts the same way and adds the lengths.
+  `SPACE` is `TSQL_VARCHAR(8000)`.
+- **`N'x'` does not make an expression Unicode.** From a database whose collation is not UTF-8, SQL Server pushes the `'x'` of
+  `name + 'x'` as `N'x'` and still expects a `varchar(max)`; where it expects `nvarchar(max)` it writes `CONVERT(nvarchar(max), ...)`.
+- **The common type** of a plain VARCHAR and any of these stays VARCHAR: a parameter is a `TSQL_NVARCHAR(n)`, and a comparison
+  with one must not cast the column, or the filter is not pushed down.
+- **`varbinary(n)` and `binary(n)`** in a cast get types of their own, `TSQL_VARBINARY(n)` and `TSQL_BINARY(n)`, the second filled
+  with zeros. `CAST(id AS varbinary(8))` gives the bytes of the number, high byte first; a number keeps its low bytes and a text
+  its first; the bytes of an `nvarchar` are UTF-16, of a `uniqueidentifier` SQL Server's order. A column stays BLOB.
 - **`TSQL_CHAR(n)` and `TSQL_NCHAR(n)`** (the owner, 2026-12-25): what a written `CAST` or `CONVERT` to `char(n)` and `nchar(n)`
   gives. The text is cut to n and padded with blanks to n (bytes of UTF-8, UTF-16 units), and is sent as `char(n)` and `nchar(n)`.
   Without the blanks `nchar(10)` is error 7347 at the linked server. Nothing else has these types: texts, columns and results
@@ -114,7 +120,7 @@ of the select list is replaced by its expression: inside a function DuckDB would
 ### Metadata templates
 
 The templates of spec 006 call `lower` and `upper` by a bare name, so a macro of that name in the user's database breaks every four-part
-name (found by this measurement). They name `system.main` from now on.
+name (found by this measurement). Their functions are looked up in `system.main` from now on.
 
 ### Steps
 
@@ -142,6 +148,11 @@ unknown hint or escape is an error, never dropped in silence.
 ## Known differences
 
 - `<`, `>` and BETWEEN on `uniqueidentifier` use DuckDB's order. ORDER BY over a UNION does too.
+- `name + N'x'` with a plain VARCHAR is `varchar(max)`, not `nvarchar(max)`. A text of a function that is not listed above is
+  `varchar(max)` too.
+- A UNION of `varchar(max)` and `nvarchar(max)` is VARCHAR.
+- A text over the longest n is `max` and is not cut, where SQL Server cuts it.
+- A date, a decimal, a `float` or an unsigned integer wider than a byte has no cast to `varbinary(n)`.
 - `money` is `decimal(19, 4)`: `mo / 3` has six digits after the point, not four.
 - `APPROX_COUNT_DISTINCT` is another estimate. Rows that tie in a `TOP` come in our order.
 - `AVG` and `/` of a HUGEINT or an unsigned type have no counterpart and keep DuckDB's types.

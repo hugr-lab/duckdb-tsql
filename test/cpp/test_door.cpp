@@ -2186,9 +2186,18 @@ static void TestCalls() {
 	{
 		auto columns = client.Call(Rpc("sp_describe_first_result_set").Add("SELECT @a AS a, 'x' AS b").Add("@a int"));
 		Check(columns.rows == 2 && columns.columns.size() == 39 && columns.values[2] == "a" &&
-		          columns.values[5] == "int" && columns.values[39 + 2] == "b" &&
-		          columns.values[39 + 5] == "varchar(max)",
+		          columns.values[5] == "int" && columns.values[39 + 2] == "b" && columns.values[39 + 5] == "varchar(1)",
 		      "sp_describe_first_result_set");
+		auto fixed =
+		    client.Call(Rpc("sp_describe_first_result_set")
+		                    .Add("SELECT CAST(1 AS char(3)) AS a, CAST(1 AS nchar(3)) AS b, CAST(1 AS binary(3)) "
+		                         "AS c, CAST(1 AS varbinary(3)) AS d, CAST(1 AS nvarchar(max)) AS e"));
+		texts types;
+		for (idx_t i = 0; i < 5 && fixed.values.size() == 5 * 39; i++) {
+			types.push_back(fixed.values[i * 39 + 5]);
+		}
+		Check(types == texts {"char(3)", "nchar(3)", "binary(3)", "varbinary(3)", "nvarchar(max)"},
+		      "types of a fixed length: " + fixed.error_text);
 		auto none = client.Call(Rpc("sp_describe_first_result_set").Add("INSERT INTO p(x) VALUES (1)"));
 		Check(none.rows == 0 && none.columns.size() == 39 && none.errors.empty(), "a text without rows");
 		auto parameters = client.Call(Rpc("sp_describe_undeclared_parameters")

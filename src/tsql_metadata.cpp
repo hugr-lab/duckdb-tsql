@@ -122,7 +122,8 @@ OleType OleTypeOf(const door::TdsWireType &type) {
 //! A column's type from DuckDB's text of it. The modifiers of an extension's type stand there without their quotes, so
 //! DuckDB reads no such text back
 LogicalType ReadType(const string &text, ClientContext &context) {
-	for (string name : {"MSSQL_VARCHAR", "MSSQL_NVARCHAR", "TSQL_VARCHAR", "TSQL_NVARCHAR"}) {
+	for (string name : {"MSSQL_VARCHAR", "MSSQL_NVARCHAR", "TSQL_VARCHAR", "TSQL_NVARCHAR", "TSQL_CHAR", "TSQL_NCHAR",
+	                    "TSQL_VARBINARY", "TSQL_BINARY"}) {
 		if (!StringUtil::StartsWith(text, name + "(")) {
 			continue;
 		}
@@ -130,10 +131,16 @@ LogicalType ReadType(const string &text, ClientContext &context) {
 		// what follows the length changes nothing here
 		auto length = text.substr(start, text.find_first_of(",)", start) - start);
 		TsqlTextInfo stated;
-		stated.unicode = StringUtil::EndsWith(name, "NVARCHAR");
+		// char(n) and binary(n) are told as varchar(n) and varbinary(n): a column is never of a fixed length
+		stated.unicode = StringUtil::EndsWith(name, "NVARCHAR") || StringUtil::EndsWith(name, "NCHAR");
 		if (!mssql::codec::IsMaxKeyword(length) &&
 		    !TryCast::Operation<string_t, int32_t>(string_t(length), stated.length)) {
 			throw InvalidInputException("tsql: %s is no type", text);
+		}
+		if (StringUtil::EndsWith(name, "BINARY")) {
+			TsqlBinaryInfo binary;
+			binary.length = stated.length;
+			return TsqlBinary(binary);
 		}
 		if (StringUtil::StartsWith(name, "TSQL_")) {
 			return TsqlText(stated);
@@ -505,13 +512,15 @@ void TsqlReadMetadata(ClientContext &context, unique_ptr<SQLStatement> &statemen
 		arguments.push_back({"table_name", Text(name.Name())});
 	}
 	arguments.push_back({"dbo", Text(dbo.Schema(database))});
-	arguments.push_back({"database", database.empty() ? make_uniq<FunctionExpression>(Identifier("current_database"),
-	                                                                                  vector<FunctionArgument>())
-	                                                  : Text(database)});
+	auto own_database = make_uniq<FunctionExpression>(
+	    QualifiedName(Identifier(SYSTEM_CATALOG), Identifier(DEFAULT_SCHEMA), Identifier("current_database")),
+	    vector<FunctionArgument>());
+	arguments.push_back({"database", database.empty() ? std::move(own_database) : Text(database)});
 
 	Parser parser(ParserOptions::Builtin());
 	parser.ParseQuery(procedure->query);
 	auto result = std::move(parser.statements[0]);
+	TsqlNameFunctions(*result);
 	TsqlReplaceVariables(*result, arguments);
 	result->query = statement->query;
 	result->stmt_location = statement->stmt_location;

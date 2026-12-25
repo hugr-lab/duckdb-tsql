@@ -43,7 +43,9 @@ src/
   tsql_dbo.cpp           # which schema dbo is: the platform's answer, the database's own, its default one (spec 006)
   tsql_convert.cpp       # what CONVERT with a style and + become: tsql_format, tsql_date_text, tsql_bytes, tsql_add (spec 003)
   tsql_metadata.cpp      # what a linked server asks: sys.sp_..._rowset and the schema lock as SELECTs, tsql_wire_type (spec 006)
-  tsql_types.cpp         # MSSQL_VARCHAR(n), TSQL_VARCHAR(n), TSQL_NVARCHAR(n): their casts and common types; tsql_length
+  tsql_text.cpp          # tsql_text(x): the type of CASE, COALESCE, UPPER and the like, by what they are made of (spec 007)
+  tsql_binary.cpp        # TSQL_VARBINARY(n), TSQL_BINARY(n) and their casts (spec 007)
+  tsql_types.cpp         # MSSQL_VARCHAR(n), TSQL_[N]VARCHAR(n), TSQL_[N]CHAR(n): casts and common types; tsql_length
   tsql_variables.cpp     # the types and checks of the declarations beside a text
   tsql_row_stream.cpp    # the door's values: DuckDB chunks to TDS rows, over mssql-extension's codecs
   tds_door.cpp           # tsql_serve, tsql_stop, tsql_connections, the settings; the listener, and the end with the database

@@ -13,17 +13,17 @@ SELECT CAST(a AS TSQL_VARCHAR(5)), CAST(a AS TSQL_NVARCHAR(6)), TRY_CAST(a AS TS
 query T
 SELECT tsql_transpile($t$SELECT CAST(a AS varchar), CAST(a AS nvarchar), CAST(a AS char(3)), CAST(a AS nchar(3)), CAST(a AS sysname) FROM t$t$)
 ----
-SELECT CAST(a AS TSQL_VARCHAR(30)), CAST(a AS TSQL_NVARCHAR(30)), CAST(a AS TSQL_VARCHAR(3)), CAST(a AS TSQL_NVARCHAR(3)), CAST(a AS TSQL_NVARCHAR(128)) FROM t
+SELECT CAST(a AS TSQL_VARCHAR(30)), CAST(a AS TSQL_NVARCHAR(30)), CAST(a AS TSQL_CHAR(3)), CAST(a AS TSQL_NCHAR(3)), CAST(a AS TSQL_NVARCHAR(128)) FROM t
 
 query T
 SELECT tsql_transpile($t$SELECT CAST(a AS character varying(3)), CAST(a AS national character varying(3)), CAST(a AS [nchar](3)), CAST(a AS national char(3)) FROM t$t$)
 ----
-SELECT CAST(a AS TSQL_VARCHAR(3)), CAST(a AS TSQL_NVARCHAR(3)), CAST(a AS TSQL_NVARCHAR(3)), CAST(a AS TSQL_NVARCHAR(3)) FROM t
+SELECT CAST(a AS TSQL_VARCHAR(3)), CAST(a AS TSQL_NVARCHAR(3)), CAST(a AS TSQL_NCHAR(3)), CAST(a AS TSQL_NCHAR(3)) FROM t
 
 query T
 SELECT tsql_transpile($t$SELECT CAST(a AS varchar(max)), CAST(a AS nvarchar(max)), CAST(a AS text), CAST(a AS ntext) FROM t$t$)
 ----
-SELECT CAST(a AS TSQL_VARCHAR('max')), CAST(a AS TSQL_VARCHAR('max')), CAST(a AS TSQL_VARCHAR('max')), CAST(a AS TSQL_VARCHAR('max')) FROM t
+SELECT CAST(a AS TSQL_VARCHAR('max')), CAST(a AS TSQL_NVARCHAR('max')), CAST(a AS TSQL_VARCHAR('max')), CAST(a AS TSQL_NVARCHAR('max')) FROM t
 
 query TTTT
 TSQL $$SELECT CAST('abcdef' AS varchar(3)), CONVERT(nvarchar(3), N'Привет'), CAST('Привет' AS varchar(5)), LEN(CAST(REPLICATE('x', 50) AS varchar))$$
@@ -111,4 +111,4 @@ TSQL $$CREATE VIEW v AS SELECT CAST(s AS varchar(2)) AS a, CAST(s AS nvarchar(ma
 query TTTT
 SELECT a, b, typeof(a), typeof(b) FROM v
 ----
-ab	abc	TSQL_VARCHAR(2)	TSQL_VARCHAR(max)
+ab	abc	TSQL_VARCHAR(2)	TSQL_NVARCHAR(max)
