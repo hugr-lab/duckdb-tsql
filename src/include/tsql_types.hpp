@@ -8,11 +8,24 @@ class ExtensionLoader;
 
 namespace tsql {
 
-//! n of MSSQL_VARCHAR(n), or no value: a plain VARCHAR, the MAX form, another type
+//! n of MSSQL_VARCHAR(n) and TSQL_VARCHAR(n), or no value: a plain VARCHAR, the MAX form, another type
 optional_idx TsqlVarcharLength(const LogicalType &type);
 
-//! nvarchar(n), for what the door describes itself. SQL cannot name it
+//! TSQL_VARCHAR(n) and TSQL_NVARCHAR(n): text cut to n as SQL Server cuts it, and sent as exactly that. An
+//! MSSQL_VARCHAR(n) may be of another code page, so it is sent and told with room to spare
+struct TsqlTextInfo {
+	//! nvarchar, whatever the client agreed to: the length is in UTF-16 units. Otherwise in bytes of UTF-8
+	bool unicode = false;
+	//! 0: max
+	int32_t length = 0;
+	//! What the description of a column says. The value may be NULL all the same
+	bool not_null = false;
+};
+LogicalType TsqlText(const TsqlTextInfo &text);
 LogicalType TsqlNvarchar(int32_t length);
+//! False for any other type
+bool TryGetTsqlText(const LogicalType &type, TsqlTextInfo &result);
+void RegisterTsqlText(ExtensionLoader &loader);
 
 constexpr const char *SQL_VARIANT_NAME = "sql_variant";
 //! A VARIANT the door sends as sql_variant; another VARIANT may hold what sql_variant cannot, so it goes as text

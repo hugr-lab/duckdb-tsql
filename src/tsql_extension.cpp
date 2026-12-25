@@ -2,6 +2,7 @@
 #include "tds_door.hpp"
 #include "tds_session.hpp"
 #include "tsql_dialect.hpp"
+#include "tsql_metadata.hpp"
 #include "tsql_statement.hpp"
 #include "tsql_types.hpp"
 
@@ -119,6 +120,8 @@ static void LoadInternal(ExtensionLoader &loader) {
 
 	RegisterTypes(loader);
 	RegisterTsqlVarchar(loader);
+	RegisterTsqlText(loader);
+	RegisterTsqlMetadata(loader);
 	door::RegisterTsqlDoor(loader);
 
 	loader.RegisterFunction(ScalarFunction("tsql_version", {}, LogicalType::VARCHAR, TsqlVersionFunction));

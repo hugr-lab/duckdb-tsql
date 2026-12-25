@@ -18,6 +18,9 @@ struct TdsWireType {
 struct TdsCollation {
 	string name;
 	int32_t id;
+
+	//! The five of the wire
+	string Bytes() const;
 };
 
 //! DuckDB chunks to the TDS tokens of a result: COLMETADATA, then ROW. A column's codec follows from its type alone

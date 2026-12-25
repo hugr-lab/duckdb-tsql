@@ -1,6 +1,6 @@
 #include "tsql_dialect.hpp"
 #include "tds_session.hpp"
-#include "tsql_dbo.hpp"
+#include "tsql_metadata.hpp"
 #include "tsql_quack.hpp"
 #include "tsql_tokenizer.hpp"
 
@@ -836,6 +836,10 @@ QualifiedName TsqlProcedureName(const shared_ptr<CompiledGrammar> &grammar, cons
 	throw ParserException("not the name of a procedure: %s", written);
 }
 
+QualifiedName TsqlTableName(ClientContext &context, const string &written) {
+	return TsqlProcedureName(Compiled(context, TsqlDialect::NAME), written);
+}
+
 //! The door counts transactions and tells the client of them by the dialect's own statements
 static vector<unique_ptr<SQLStatement>> ReadQuack(ClientContext &context, const string &text) {
 	vector<unique_ptr<SQLStatement>> result;
@@ -862,7 +866,12 @@ vector<unique_ptr<SQLStatement>> TsqlParse(ClientContext &context, const string 
 	bool quotes_are_text = option != variables.end() && option->second.ToString() == "OFF";
 	auto grammar = Compiled(context, quotes_are_text ? TsqlDialect::NAME_QUOTED_IDENTIFIER_OFF : TsqlDialect::NAME);
 	auto result = Read(options, grammar, batch);
-	TsqlNameSchemas(context, result);
+	TsqlDbo dbo(context);
+	for (auto &statement : result) {
+		TsqlNameSchemas(*statement, dbo);
+		TsqlReadMetadata(context, statement, dbo);
+		dbo.After(*statement);
+	}
 	if (!door::TdsConnectionState::Get(context)) {
 		for (auto &statement : result) {
 			if (statement->type == StatementType::TRANSACTION_STATEMENT &&

@@ -201,7 +201,7 @@ void TdsConnection::SignIn() {
 		Refuse(18456, refusal, who + "no such tsql_login secret, or another password");
 	}
 	try {
-		session.Open(OpenPlatform(login, std::move(claims)));
+		session.Open(OpenPlatform(login, std::move(claims)), login.utf8);
 	} catch (std::exception &ex) {
 		Refuse(18456, refusal, who + ErrorData(ex).RawMessage());
 	}

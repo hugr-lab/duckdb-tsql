@@ -214,6 +214,7 @@ unique_ptr<TdsDuckConnection> TdsSession::Connect(uint16_t spid) const {
 		throw TdsDisconnect("the database is closed");
 	}
 	auto result = make_uniq<TdsDuckConnection>(references, *instance, login, spid);
+	result->state->utf8 = utf8;
 	if (platform) {
 		platform->Bind(result->Context());
 		result->platform = platform;
@@ -235,8 +236,9 @@ bool TdsSession::CheckPassword(const string &login_p, const string &password, Td
 	return CheckTsqlLogin(duck->Context(), login, password, claims);
 }
 
-void TdsSession::Open(shared_ptr<TdsPlatformLink> platform_p) {
+void TdsSession::Open(shared_ptr<TdsPlatformLink> platform_p, bool utf8_p) {
 	platform = std::move(platform_p);
+	utf8 = utf8_p;
 	shared = Connect(0);
 	grammars = parser::TsqlGrammars(shared->Context());
 }

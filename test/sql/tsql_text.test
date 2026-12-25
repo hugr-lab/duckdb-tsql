@@ -1,0 +1,97 @@
+# name: test/sql/tsql_text.test
+# description: TSQL_VARCHAR(n) and TSQL_NVARCHAR(n): text cut to n as SQL Server cuts it
+# group: [sql]
+
+require tsql
+
+# varchar(n) holds n bytes of UTF-8, nvarchar(n) n UTF-16 units; neither cuts inside a character
+query TTTT
+SELECT 'abcdef'::TSQL_VARCHAR(3), 'Привет'::TSQL_VARCHAR(5), 'a🦆b'::TSQL_VARCHAR(4), 'a🦆b'::TSQL_VARCHAR(5)
+----
+abc	Пр	a	a🦆
+
+query TTTTT
+SELECT 'abcdef'::TSQL_NVARCHAR(3), 'Привет'::TSQL_NVARCHAR(5), '🦆🦆🦆'::TSQL_NVARCHAR(5), 'a€🦆'::TSQL_NVARCHAR(4), 'a€🦆'::TSQL_NVARCHAR(3)
+----
+abc	Приве	🦆🦆	a€🦆	a€
+
+query TT
+SELECT 'longer than two'::TSQL_VARCHAR('max'), 'longer than two'::TSQL_NVARCHAR('max')
+----
+longer than two	longer than two
+
+# between the types, and from the ones of mssql-extension
+query TTTTTT
+SELECT x::TSQL_VARCHAR(4), x::TSQL_NVARCHAR(4), y::TSQL_VARCHAR(4), y::MSSQL_VARCHAR(4), z::TSQL_NVARCHAR(4), z::TSQL_VARCHAR(4)
+FROM (SELECT 'Привет'::TSQL_VARCHAR(12) AS x, 'Привет'::TSQL_NVARCHAR(6) AS y, 'Привет'::MSSQL_VARCHAR(12) AS z)
+----
+Пр	Прив	Пр	Пр	Прив	Пр
+
+query T
+SELECT 'Привет'::TSQL_NVARCHAR(6)::TSQL_NVARCHAR(2)
+----
+Пр
+
+# as SQL Server: an int that does not fit is '*' in varchar and an error in nvarchar, dates are cut, other numbers fail
+query TTT
+SELECT 12345::TSQL_VARCHAR(2), DATE '2026-12-24'::TSQL_VARCHAR(4), DATE '2026-12-24'::TSQL_NVARCHAR(4)
+----
+*	2026	2026
+
+foreach expression 12345::TSQL_NVARCHAR(2) 12345::BIGINT::TSQL_NVARCHAR(2) 1.25::DOUBLE::TSQL_NVARCHAR(2)
+
+statement error
+SELECT {expression}
+----
+does not fit nvarchar(2)
+
+endloop
+
+statement error
+SELECT 12345::BIGINT::TSQL_VARCHAR(2)
+----
+does not fit varchar(2)
+
+query I
+SELECT TRY_CAST(12345 AS TSQL_NVARCHAR(2)) IS NULL
+----
+true
+
+# the common type: the longer one, nvarchar before varchar; with a plain VARCHAR or an MSSQL_VARCHAR no length
+query TTTTT
+SELECT typeof([a, b][1]), typeof([a, c][1]), typeof([d, c][1]), typeof([a, 'x'::VARCHAR][1]), typeof([a, 'x'::MSSQL_VARCHAR(3)][1])
+FROM (SELECT 'x'::TSQL_VARCHAR(5) AS a, 'x'::TSQL_VARCHAR(9) AS b, 'x'::TSQL_NVARCHAR(7) AS c, 'x'::TSQL_VARCHAR(4001) AS d)
+----
+TSQL_VARCHAR(9)	TSQL_NVARCHAR(7)	TSQL_NVARCHAR(max)	VARCHAR	VARCHAR
+
+# a comparison cuts neither side
+query II
+SELECT 'abc'::TSQL_VARCHAR(3) = 'abcd', 'abcd'::TSQL_NVARCHAR(4) = 'abc'::TSQL_VARCHAR(3)
+----
+false	false
+
+# a table keeps the length; more than one vector, and NULLs
+statement ok
+CREATE TABLE t (v TSQL_VARCHAR(9), n TSQL_NVARCHAR(9));
+
+statement ok
+INSERT INTO t SELECT x, x FROM (SELECT CASE WHEN range % 3 > 0 THEN repeat('ж', range % 20) END AS x FROM range(10000))
+
+query IIIII
+SELECT count(*), count(v), count(n), max(length(v)), max(length(n)) FROM t
+----
+10000	6666	6666	4	9
+
+query TT
+SELECT typeof(tsql_length('abc'::TSQL_VARCHAR(5))), tsql_length('Привет'::TSQL_VARCHAR(12))
+----
+INTEGER	12
+
+foreach type TSQL_VARCHAR(0) TSQL_VARCHAR(8001) TSQL_VARCHAR('long') TSQL_VARCHAR(NULL) TSQL_VARCHAR(5,'null') TSQL_VARCHAR(1.5)
+
+statement error
+SELECT 'x'::{type}
+----
+TSQL_VARCHAR
+
+endloop

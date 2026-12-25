@@ -225,17 +225,21 @@ void TdsWriter::WriteReturnStatus(int32_t status) {
 }
 
 void TdsWriter::WriteHandle(optional<int32_t> handle) {
+	WriteReturnValue(0, "", sizeof(int32_t), handle ? optional<int64_t>(*handle) : optional<int64_t>());
+}
+
+void TdsWriter::WriteReturnValue(uint16_t position, const string &name, uint8_t size, optional<int64_t> value) {
 	WriteByte(TOKEN_RETURNVALUE);
-	WriteUInt16(0);     // the parameter's position
-	WriteShortText(""); // and its name
-	WriteByte(1);       // an output parameter
-	WriteUInt32(0);     // UserType
-	WriteUInt16(0);     // flags
+	WriteUInt16(position);
+	WriteShortText(name);
+	WriteByte(1);   // an output parameter
+	WriteUInt32(0); // UserType
+	WriteUInt16(0); // flags
 	WriteByte(TYPE_INTN);
-	WriteByte(sizeof(int32_t));
-	WriteByte(handle ? sizeof(int32_t) : 0);
-	if (handle) {
-		WriteUInt32(static_cast<uint32_t>(*handle));
+	WriteByte(size);
+	WriteByte(value ? size : 0);
+	for (uint8_t i = 0; value && i < size; i++) {
+		WriteByte(static_cast<uint8_t>(static_cast<uint64_t>(*value) >> (8 * i) & 0xFF));
 	}
 }
 

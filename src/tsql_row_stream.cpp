@@ -3,6 +3,7 @@
 
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 
+#include "codec/target_string_type.hpp"
 #include "copy/bcp_writer.hpp"
 #include "copy/target_resolver.hpp"
 #include "tds/encoding/bcp_row_encoder.hpp"
@@ -24,6 +25,23 @@ constexpr const char *UTF8_COLLATION = "Latin1_General_100_BIN2_UTF8";
 constexpr std::array<uint8_t, 5> UTF8_COLLATION_BYTES = {{0x09, 0x04, 0x00, 0x26, 0x00}};
 
 LogicalType SentType(const LogicalType &type) {
+	TsqlTextInfo stated;
+	if (TryGetTsqlText(type, stated)) {
+		if (!stated.unicode && stated.length == 0) {
+			return LogicalType::VARCHAR;
+		}
+		mssql::codec::TargetStringType result;
+		result.unicode = stated.unicode;
+		result.length = stated.length;
+		return mssql::codec::MakeTargetStringType(result);
+	}
+	mssql::codec::TargetStringType text;
+	if (mssql::codec::TryGetTargetStringType(type, text) && !text.unicode &&
+	    (mssql::codec::IsMaxLength(text.length) || text.length > mssql::codec::MAX_NVARCHAR_LENGTH)) {
+		// One of a code page goes as nvarchar(max) and another as varchar(n), which a linked server cannot be told: the
+		// type's text is the same. As max both are right
+		return LogicalType::VARCHAR;
+	}
 	switch (type.id()) {
 	case LogicalTypeId::SQLNULL:
 		return LogicalType::INTEGER;
@@ -79,14 +97,17 @@ TdsRowStream::TdsRowStream(const vector<LogicalType> &types, const vector<string
 	if (types.size() > NumericLimits<uint16_t>::Maximum() - 1) {
 		throw InvalidInputException("A TDS result has at most 65534 columns, not %llu", types.size());
 	}
-	for (auto &type : types) {
-		wire_types.push_back(SentType(type));
-		needs_cast = needs_cast || wire_types.back() != type;
-	}
-	columns->metadata =
-	    mssql::TargetResolver::GenerateColumnMetadata(wire_types, names, utf8 ? UTF8_COLLATION : "", utf8, "");
-	for (auto &column : columns->metadata) {
-		column.collation = UTF8_COLLATION_BYTES; // the resolver names a case-insensitive one
+	for (idx_t i = 0; i < types.size(); i++) {
+		wire_types.push_back(SentType(types[i]));
+		needs_cast = needs_cast || wire_types.back() != types[i];
+		TsqlTextInfo text;
+		TryGetTsqlText(types[i], text);
+		const bool as_utf8 = utf8 && !text.unicode;
+		auto described = mssql::TargetResolver::GenerateColumnMetadata({wire_types.back()}, {names[i]},
+		                                                               as_utf8 ? UTF8_COLLATION : "", as_utf8, "");
+		described[0].collation = UTF8_COLLATION_BYTES; // the resolver names a case-insensitive one
+		described[0].nullable = !text.not_null;
+		columns->metadata.push_back(std::move(described[0]));
 	}
 }
 
@@ -96,6 +117,10 @@ TdsRowStream::~TdsRowStream() {
 TdsWireType TdsRowStream::WireType(idx_t column) const {
 	auto &metadata = columns->metadata[column];
 	return {metadata.tds_type_token, metadata.max_length, metadata.precision, metadata.scale};
+}
+
+string TdsCollation::Bytes() const {
+	return string(const_char_ptr_cast(UTF8_COLLATION_BYTES.data()), UTF8_COLLATION_BYTES.size());
 }
 
 TdsCollation TdsRowStream::Collation() {
@@ -152,8 +177,11 @@ void TdsRowStream::WriteRows(DataChunk &chunk, vector<uint8_t> &out) {
 	if (needs_cast) {
 		converted.Initialize(Allocator::DefaultAllocator(), wire_types, chunk.size());
 		for (idx_t i = 0; i < wire_types.size(); i++) {
+			TsqlTextInfo text;
 			if (chunk.data[i].GetType() == wire_types[i]) {
 				converted.data[i].Reference(chunk.data[i]);
+			} else if (TryGetTsqlText(chunk.data[i].GetType(), text)) {
+				converted.data[i].Reinterpret(chunk.data[i]);
 			} else {
 				VectorOperations::DefaultCast(chunk.data[i], converted.data[i], chunk.size());
 			}

@@ -194,7 +194,9 @@ TdsTable DescribeTdsResult(const vector<LogicalType> &types, const vector<string
 TdsTable DescribeTdsParameters(const vector<LogicalType> &types, const vector<string> &names) {
 	vector<LogicalType> sent;
 	for (auto &type : types) {
-		bool is_plain_text = type.id() == LogicalTypeId::VARCHAR && !TsqlVarcharLength(type).IsValid();
+		TsqlTextInfo text;
+		bool is_plain_text =
+		    type.id() == LogicalTypeId::VARCHAR && !TsqlVarcharLength(type).IsValid() && !TryGetTsqlText(type, text);
 		sent.push_back(is_plain_text ? TsqlNvarchar(PARAMETER_LENGTH) : type);
 	}
 	TdsRowStream stream(sent, names, false);

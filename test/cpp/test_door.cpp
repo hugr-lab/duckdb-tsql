@@ -110,6 +110,7 @@ struct LoginOptions {
 	bool integrated = false;
 	uint32_t packet_size = 4096;
 	bool mars = false;
+	bool utf8 = true;
 };
 
 //! What the answer consists of
@@ -127,7 +128,12 @@ struct Answer {
 	vector<uint32_t> statuses;
 	//! 0: NULL
 	optional<uint32_t> handle;
+	//! Of the OUTPUT parameters: position, name, size and value
+	vector<string> outputs;
 	vector<string> columns;
+	//! The type's token of each column, and whether its description says NOT NULL
+	vector<uint8_t> types;
+	vector<bool> required;
 	//! Of the first rows, column by column
 	vector<string> values;
 	bool login_ack = false;
@@ -143,8 +149,12 @@ struct WireColumn {
 	uint16_t size;
 };
 
-//! A value as text: integers, bits, VARCHAR and NVARCHAR
+//! A value as text: integers, bits, VARCHAR, NVARCHAR and VARBINARY. Of a GUID only NULL
 static string ReadWireValue(TdsReader &reader, const WireColumn &column) {
+	if (column.type == 0x24) {
+		Check(reader.ReadByte() == 0, "a GUID that is NULL");
+		return "NULL";
+	}
 	if (column.type == 0x26 || column.type == 0x68) {
 		auto size = reader.ReadByte();
 		uint64_t number = 0;
@@ -235,13 +245,18 @@ static Answer ParseAnswer(const TdsBytes &body) {
 		case 0x81: {
 			columns.resize(reader.ReadUInt16());
 			for (auto &column : columns) {
-				reader.Skip(6);
+				reader.Skip(4);
+				answer.required.push_back((reader.ReadUInt16() & 1) == 0);
 				column.type = reader.ReadByte();
-				if (column.type == 0x26 || column.type == 0x68) {
+				answer.types.push_back(column.type);
+				if (column.type == 0x24 || column.type == 0x26 || column.type == 0x68 || column.type == 0x6D ||
+				    column.type == 0x2A) {
 					column.size = reader.ReadByte();
 				} else if (column.type == 0xA7 || column.type == 0xE7) {
 					column.size = reader.ReadUInt16();
 					reader.Skip(5);
+				} else if (column.type == 0xA5) {
+					column.size = reader.ReadUInt16();
 				} else {
 					throw std::runtime_error("the test cannot read type " + to_string(column.type));
 				}
@@ -262,12 +277,16 @@ static Answer ParseAnswer(const TdsBytes &body) {
 		case 0x79:
 			answer.statuses.push_back(reader.ReadUInt32());
 			break;
-		case 0xAC:
-			reader.ReadUInt16();
-			reader.ReadText(reader.ReadByte());
-			reader.Skip(1 + 4 + 2 + 2);
-			answer.handle = reader.ReadByte() == 0 ? 0 : reader.ReadUInt32();
+		case 0xAC: {
+			auto output = to_string(reader.ReadUInt16());
+			output += reader.ReadText(reader.ReadByte());
+			reader.Skip(1 + 4 + 2 + 1); // an output parameter, UserType, flags, INTN
+			auto size = reader.ReadByte();
+			auto value = ReadWireValue(reader, {0x26, size});
+			answer.outputs.push_back(output + ":" + to_string(size) + "=" + value);
+			answer.handle = value == "NULL" ? 0 : static_cast<uint32_t>(std::stoull(value));
 			break;
+		}
 		case 0xFE:
 		case 0xFF:
 		case 0xFD:
@@ -327,9 +346,9 @@ struct Rpc {
 		body.WriteUInt32(static_cast<uint32_t>(value));
 		return *this;
 	}
-	Rpc &AddNull(const string &name = "", uint8_t status = 0) {
+	Rpc &AddNull(const string &name = "", uint8_t status = 0, uint8_t size = 4) {
 		Name(name, status).body.WriteByte(0x26);
-		body.WriteByte(4);
+		body.WriteByte(size);
 		body.WriteByte(0);
 		return *this;
 	}
@@ -504,9 +523,11 @@ public:
 		table.bytes[extension + 1] = static_cast<uint8_t>(pointer >> 8);
 		table.bytes[extension + 2] = 4;
 		tail.WriteUInt32(static_cast<uint32_t>(pointer + 4));
-		tail.WriteByte(0x0A);
-		tail.WriteUInt32(1);
-		tail.WriteByte(1);
+		if (options.utf8) {
+			tail.WriteByte(0x0A);
+			tail.WriteUInt32(1);
+			tail.WriteByte(1);
+		}
 		tail.WriteByte(0xFF);
 
 		TdsWriter message;
@@ -2329,6 +2350,94 @@ static void TestDbo() {
 	Check(client.Batch("SELECT x FROM main.o").values == texts {"7"}, "and main stays");
 }
 
+//! What a linked server of SQL Server asks before it queries a table
+static void TestMetadata() {
+	using numbers = vector<uint32_t>;
+	using texts = vector<string>;
+	Server server;
+	Client client(server.port);
+	client.SignIn();
+	client.Batch("CREATE TABLE sales.main.kinds (id INTEGER NOT NULL, name VARCHAR)");
+
+	const auto null_text = [](Rpc rpc) {
+		rpc.Name("", 0).body.WriteByte(0xE7);
+		rpc.body.WriteUInt16(8000);
+		rpc.Collation(0x0409);
+		rpc.body.WriteUInt16(0xFFFF);
+		return rpc;
+	};
+	auto table = client.Call(null_text(Rpc("[sales].[sys].sp_tables_info_90_rowset_64").Add("kinds").Add("dbo")));
+	Check(table.rows == 1 && table.columns.size() == 15 && table.statuses == numbers {0} && table.errors.empty(),
+	      "a table: " + table.error_text);
+	Check(texts(table.values.begin(), table.values.begin() + 6) ==
+	          texts {"sales", "dbo", "kinds", "TABLE", "NULL", "0"},
+	      "its names and no bookmarks");
+	// though the client takes UTF-8: the provider reads names only so
+	Check(table.types[0] == 0xE7 && table.types[2] == 0xE7 && client.Batch("SELECT 'a' AS x").types[0] == 0xA7,
+	      "names are nvarchar");
+	Check(!table.required[0] && table.required[2], "NOT NULL in a description");
+	Check(client.Call(Rpc("[sales].[sys].sp_tables_info_90_rowset_64").Add("nosuch").Add("dbo")).rows == 0,
+	      "a missing table");
+
+	auto columns = client.Call(null_text(Rpc("[sales].[sys].sp_columns_100_rowset").Add("kinds").Add("dbo")));
+	Check(columns.rows == 2 && columns.columns.size() == 42 && columns.values[3] == "id" && columns.values[11] == "3" &&
+	          columns.values[42 + 3] == "name" && columns.values[42 + 11] == "129",
+	      "its columns: " + columns.error_text);
+	for (string name : {"sp_check_constbytable_rowset", "sp_table_statistics2_rowset", "sp_indexes_100_rowset"}) {
+		auto answer = client.Call(null_text(Rpc("[sales].[sys]." + name).Add("kinds")));
+		Check(answer.rows == 0 && answer.columns.size() > 5 && answer.errors.empty(), name + ": " + answer.error_text);
+	}
+	Check(client.Call(Rpc("[sales].[sys].sp_columns_90_rowset").Add("kinds")).errors == numbers {2812},
+	      "another procedure of sys");
+	auto twice = client.Batch("EXEC [sales].[sys].sp_columns_100_rowset N'kinds' SELECT 1::INTEGER AS x");
+	Check(twice.errors.empty() && twice.rows == 3, "in a batch");
+
+	auto lock = [&](const string &name, Client &from) {
+		return from.Call(Rpc("[sys].sp_getschemalock").AddNull("", 1).AddNull("", 1, 8).Add(name));
+	};
+	const string kinds = "\"sales\".\"dbo\".\"kinds\"";
+	auto locked = lock(kinds, client);
+	Check(locked.outputs == texts {"0:4=1", "1:8=" + table.values[10]} && locked.columns.empty() &&
+	          locked.statuses == numbers {0} && locked.errors.empty(),
+	      "the lock tells the table's version: " + locked.error_text);
+	auto named = client.Call(
+	    Rpc("[sales].[sys].sp_getschemalock").AddNull("@handle", 1).AddNull("@version", 1, 8).Add("[dbo].[kinds]"));
+	Check(named.outputs == texts {"0@handle:4=1", "1@version:8=" + table.values[10]},
+	      "its parameters by position, with names");
+	auto turned = client.Call(Rpc("[sales].[sys].sp_getschemalock")
+	                              .AddNull("@VERSION", 1, 8)
+	                              .AddNull("@handle", 1)
+	                              .Add("[dbo].[kinds]", "@tabname"));
+	Check(turned.outputs == texts {"0@VERSION:8=" + table.values[10], "1@handle:4=1"}, "and by name");
+	auto released = client.Call(Rpc("[sys].sp_releaseschemalock").Add(1));
+	Check(released.errors.empty() && released.columns.empty() && released.outputs.empty() &&
+	          released.statuses == numbers {0},
+	      "and is released");
+	Check(lock("\"sales\".\"dbo\".\"it's gone\"", client).outputs == texts {"0:4=1", "1:8=NULL"},
+	      "a table that is gone has no version");
+	auto wrong = lock("a b", client);
+	Check(wrong.errors.size() == 1 && wrong.outputs.empty(), "no name");
+	client.Batch("ALTER TABLE sales.main.kinds ADD COLUMN more INTEGER");
+	Check(lock(kinds, client).outputs != locked.outputs, "a changed table has another one");
+
+	client.Batch("BEGIN TRANSACTION");
+	client.Batch("ALTER TABLE sales.main.kinds ADD COLUMN most INTEGER");
+	auto inside = lock(kinds, client);
+	Client other(server.port);
+	other.SignIn();
+	Check(inside.outputs.size() == 2 && lock(kinds, other).outputs != inside.outputs, "as the transaction sees it");
+	client.Batch("ROLLBACK");
+
+	// a client without UTF-8 gets text as nvarchar, and is told so
+	Client old(server.port);
+	LoginOptions options;
+	options.utf8 = false;
+	old.SignIn(options);
+	auto text = old.Call(Rpc("[sales].[sys].sp_columns_100_rowset").Add("kinds").Add("dbo").Add("name"));
+	Check(text.rows == 1 && text.values[11] == "130" && old.Batch("SELECT 'a' AS x").types[0] == 0xE7,
+	      "a client without UTF-8");
+}
+
 static void TestMalformed() {
 	Server server;
 	auto drops = [&](const string &what, const TdsBytes &bytes) {
@@ -2865,6 +2974,15 @@ static void TestPlatform() {
 			Check(client.Batch("QUACK SELECT 1 AS forbidden").errors == numbers {50000}, "is decided too");
 			Check(client.Batch("SELECT x FROM sales.dbo.o").errors.size() == 1 && toy->Has(toy->asked, "sales"),
 			      "dbo stays as written when the platform does not know");
+			Check(client.Call(Rpc("[sales].[sys].sp_columns_100_rowset").Add("o").Add("main")).rows == 1 &&
+			          toy->Has(toy->written, "TSQL $tsql$EXEC [sales].[sys].[sp_columns_100_rowset] @tsql_argument_0, "
+			                                 "@tsql_argument_1$tsql$"),
+			      "a table's metadata is the client's query");
+			auto lock = Rpc("[sys].sp_getschemalock").AddNull("", 1).AddNull("", 1, 8).Add("[sales].[main].[o]");
+			Check(client.Call(lock).outputs.size() == 2 &&
+			          toy->Has(toy->written, "TSQL $tsql$EXEC [sys].[sp_getschemalock] NULL, NULL, "
+			                                 "N'[sales].[main].[o]'$tsql$"),
+			      "and so is the schema lock");
 			Check(client.Batch("USE memory").errors.empty() && client.Batch("SET NOCOUNT ON").errors.empty(),
 			      "USE and SET");
 			auto refused = client.Batch("SELECT 1 AS forbidden");
@@ -3142,6 +3260,7 @@ int main(int argc, char **argv) {
 	                                                           {"calls", TestCalls},
 	                                                           {"quack", TestQuack},
 	                                                           {"dbo", TestDbo},
+	                                                           {"metadata", TestMetadata},
 	                                                           {"malformed", TestMalformed},
 	                                                           {"stop", TestStop},
 	                                                           {"close", TestClose}};

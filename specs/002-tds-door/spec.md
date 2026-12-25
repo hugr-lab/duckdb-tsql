@@ -190,7 +190,7 @@ thread that exists while they run. The work itself is on DuckDB's threads. At mo
 
 One method, *chunk to TDS rows*; the codec of a column follows from its DuckDB type.
 
-- Text is always UTF-8. `MSSQL_VARCHAR(n)` (spec 003) is `varchar(n)`, a VARCHAR without a length is `varchar(max)`. A client
+- Text is always UTF-8. `MSSQL_VARCHAR(n)` (spec 003) is `varchar(n)`, over 4000 `varchar(max)` (spec 006), a VARCHAR without a length is `varchar(max)`. A client
   without UTF8_SUPPORT (go-mssqldb) gets `nvarchar` of the same length, as from SQL Server itself.
 - `sql_variant` is sent as such, each value with its own type; a value it cannot hold (a list, a text over 8000 bytes) fails
   the query. A plain VARIANT may hold anything, so it is sent as text.

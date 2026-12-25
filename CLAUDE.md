@@ -41,7 +41,8 @@ src/
   tsql_rewriter.cpp      # the AST rewrites: TOP, variables, collations, function mappings
   tsql_quack.cpp         # QUACK <text>: DuckDB's own SQL, read by its built-in grammar (spec 005)
   tsql_dbo.cpp           # which schema dbo is: the platform's answer, the database's own, its default one (spec 006)
-  tsql_types.cpp         # MSSQL_VARCHAR(n): its casts and common type; tsql_length
+  tsql_metadata.cpp      # what a linked server asks: sys.sp_..._rowset and the schema lock as SELECTs, tsql_wire_type (spec 006)
+  tsql_types.cpp         # MSSQL_VARCHAR(n), TSQL_VARCHAR(n), TSQL_NVARCHAR(n): their casts and common types; tsql_length
   tsql_variables.cpp     # the types and checks of the declarations beside a text
   tsql_row_stream.cpp    # the door's values: DuckDB chunks to TDS rows, over mssql-extension's codecs
   tds_door.cpp           # tsql_serve, tsql_stop, tsql_connections, the settings; the listener, and the end with the database
@@ -83,6 +84,7 @@ GEN=ninja make debug
 build/release/test/unittest 'test/sql/*'    # the sqllogictest suite (what CI runs)
 make test-cpp                               # the C++ tests
 test/clients/run.sh                         # the real clients (python3, go 1.26); a changed program: record it again
+test/clients/linked_server.py                # by hand: a real SQL Server reads the door's tables (its header says how)
 scripts/ci/smoke_load.sh                    # the loadable, out of tree: tsql_transpile and a TSQL batch
 find src \( -name '*.cpp' -o -name '*.hpp' \) | xargs clang-format -i   # pin: clang_format==11.0.1 (pip)
 scripts/ci/sanitize.sh address|thread       # Linux: the C++ tests under ASan+UBSan or TSan, against the release's DuckDB
