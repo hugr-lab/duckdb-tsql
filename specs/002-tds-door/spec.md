@@ -52,7 +52,8 @@ CALL tsql_stop('tds://127.0.0.1:1433');
 - Settings, all GLOBAL: `tsql_max_connections` (default 1000) and `tsql_login_timeout` (15 s).
 - `tsql_connections()` lists the signed-in connections of every door of the database: `id` (a counter, never reused), `spid`,
   `login`, `database`, `client` (the program's name), `address`, `state` (`idle` or `running`), `started`. Never a statement's text.
-  It cannot be called through a door.
+  It cannot be called through a door. `client` is what the program says of itself; `database` follows `USE`. A client is listed
+  before it has the answer to its login, and no longer once its connection ends.
 
 ### Layers
 
@@ -248,7 +249,7 @@ Each is a pull request that leaves the tree working:
    1. the door sends `TSQL <literal>` (spec 004, steps 1 and 2);
    2. the sanitizer job - **done**;
    3. at most 4 password checks at once - **done**;
-   4. `tsql_connections`;
+   4. `tsql_connections` - **done**;
    5. the platform contract, with the toy platform;
    6. real clients in CI against recorded answers, `sqlcmd`, load with many connections; the spec becomes `implemented`.
 

@@ -1386,6 +1386,94 @@ static void TestDurable() {
 
 static const string MANY_ROWS = "SELECT range::INTEGER AS x FROM range(100000)";
 
+static void TestConnections() {
+	Server server;
+	auto list = [&](const string &columns) {
+		return Run(*server.con,
+		           "SELECT string_agg(concat_ws(' ', " + columns + "), '|' ORDER BY id) " + "FROM tsql_connections()")
+		    ->Fetch()
+		    ->GetValue(0, 0)
+		    .ToString();
+	};
+	auto becomes = [&](const string &columns, const string &expected) {
+		string found;
+		for (idx_t i = 0; i < 250; i++) {
+			found = list(columns);
+			if (found == expected) {
+				return true;
+			}
+			std::this_thread::sleep_for(std::chrono::milliseconds(20));
+		}
+		std::cerr << "found: " << found << std::endl;
+		return false;
+	};
+	Check(list("id") == "NULL", "nobody yet");
+	const auto before = Timestamp::GetCurrentTimestamp().value;
+	Client silent(server.port);
+	Client one(server.port);
+	one.SignIn();
+	const string all = "id, login, database, client, state";
+	Check(list(all) == "1 reader memory test idle", "a client that signed in: " + list(all));
+	auto spid = one.Batch("SELECT @@SPID AS x").values;
+	Check(spid == vector<string> {list("spid")}, "its @@SPID");
+	Check(StringUtil::StartsWith(list("address"), "127.0.0.1"), "its address: " + list("address"));
+	auto started =
+	    Run(*server.con, "SELECT started FROM tsql_connections()")->Fetch()->GetValue(0, 0).GetValue<timestamp_tz_t>();
+	Check(before <= started.value && started.value <= Timestamp::GetCurrentTimestamp().value, "when it came");
+	{
+		Client refused(server.port);
+		LoginOptions options;
+		options.password = "a guess";
+		refused.SignIn(options);
+	}
+
+	// another door of the same database
+	server.Serve();
+	MarsClient mars(server.port);
+	Check(list("id, database, state") == "1 memory idle|2 memory idle", "two doors");
+	one.Batch("USE sales");
+	Check(list("database") == "sales|memory", "USE");
+	one.Batch("EXEC sp_executesql N'USE memory'");
+	Check(list("database") == "sales|memory", "USE of a call ends with it");
+	one.Batch("SELECT 1::INTEGER AS x", TDS_STATUS_LAST | TDS_STATUS_RESET);
+	Check(list("database") == "memory|memory" && list("id") == "1|2", "a reset");
+	mars.Batch(1, "USE sales");
+	Check(list("database") == "memory|sales", "USE of a MARS session");
+	mars.SendBatch(1, LONG_QUERY);
+	one.SendBatch(LONG_QUERY);
+	Check(becomes("state", "running|running"), "requests that run");
+	mars.Send(1, 6, TdsBytes());
+	mars.ReadAnswer(1);
+	Check(becomes("state", "running|idle"), "one was cancelled");
+
+	auto inside = mars.Batch(0, "SELECT * FROM tsql_connections()");
+	Check(inside.errors.size() == 1 && inside.rows == 0, "not through a door");
+
+	// the list is read while clients come and go
+	atomic<bool> over {false};
+	std::thread reader([&] {
+		Connection other(*server.db);
+		while (!over) {
+			if (other.Query("SELECT count(*) FROM tsql_connections()")->HasError()) {
+				Check(false, "a list beside a change");
+			}
+		}
+	});
+	for (idx_t i = 0; i < 5; i++) {
+		Client guest(server.port);
+		guest.SignIn();
+		guest.Batch("USE sales");
+	}
+	over = true;
+	reader.join();
+	Check(becomes("id", "1|2"), "those who left");
+	Client last(server.port);
+	last.SignIn();
+	Check(list("id") == "1|2|8", "a number is not used again: " + list("id"));
+	server.Stop();
+	Check(list("id") == "1", "a door that stopped");
+}
+
 static void TestMars() {
 	Server server;
 	using numbers = vector<uint32_t>;
@@ -2309,6 +2397,7 @@ int main(int argc, char **argv) {
 	const vector<std::pair<const char *, void (*)()>> tests = {{"verifier", TestVerifier},
 	                                                           {"login", TestLogin},
 	                                                           {"passwords", TestPasswords},
+	                                                           {"connections", TestConnections},
 	                                                           {"batches", TestBatches},
 	                                                           {"cancel", TestCancel},
 	                                                           {"transactions", TestTransactions},

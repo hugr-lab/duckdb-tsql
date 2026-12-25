@@ -186,6 +186,17 @@ void TdsConnection::SignIn() {
 		answer.WriteUtf8Ack();
 	}
 	answer.WriteDone(0);
+	{
+		// before the answer: a client that has it is in the list
+		lock_guard<mutex> guard(info_lock);
+		info = TdsClientInfo();
+		info->id = services.references->NextClient();
+		info->spid = lane_context.spid;
+		info->login = login.user;
+		info->application = login.application;
+		info->address = address;
+		info->started = timestamp_tz_t(Timestamp::GetCurrentTimestamp());
+	}
 	SendMessage(answer.bytes);
 	lane_context.packet_size = asked;
 	channel.Socket().SetDeadline(0);
@@ -211,9 +222,21 @@ void TdsConnection::Serve() {
 	if (!signed_in) {
 		services.before_login--;
 	}
+	{
+		lock_guard<mutex> guard(info_lock);
+		info.reset();
+	}
 	EndLanes();
 	session.Close();
 	channel.Socket().Kill();
+}
+
+void TdsConnection::Describe(vector<TdsClientInfo> &out) {
+	lock_guard<mutex> guard(info_lock);
+	if (info) {
+		out.push_back(*info);
+		session.Describe(out.back().database, out.back().running);
+	}
 }
 
 void TdsConnection::Kill() {

@@ -36,6 +36,19 @@ struct TdsDoorServices {
 	void Log(const string &text) const;
 };
 
+//! A client that signed in, as tsql_connections shows it
+struct TdsClientInfo {
+	int64_t id = 0;
+	uint16_t spid = 0;
+	string login;
+	string database;
+	//! The program's name, as the client gives it
+	string application;
+	string address;
+	bool running = false;
+	timestamp_tz_t started;
+};
+
 //! One client: signs it in, then reads its packets and hands them to its lanes.
 //! The thread in Serve only reads, so it can take a cancel while requests run on threads of their own
 class TdsConnection {
@@ -48,6 +61,8 @@ public:
 	void Serve();
 	//! From another thread. Serve returns soon after
 	void Kill();
+	//! From another thread. Nothing before the login and after the end
+	void Describe(vector<TdsClientInfo> &out);
 
 private:
 	//! A whole message before the login: anyone may send it
@@ -72,6 +87,9 @@ private:
 	//! Whether the client may open MARS sessions
 	bool mars = false;
 	bool signed_in = false;
+	mutex info_lock;
+	//! While the client is signed in
+	optional<TdsClientInfo> info;
 	TdsLaneContext lane_context;
 	//! One for each MARS session, or a single one
 	map<uint16_t, unique_ptr<TdsLane>> lanes;
