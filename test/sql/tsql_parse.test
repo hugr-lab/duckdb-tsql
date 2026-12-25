@@ -114,3 +114,19 @@ statement error
 SELECT tsql_transpile('EXEC p;2')
 ----
 Numbered procedures are not supported
+
+# the global names (spec 008): the provider of a linked server asks the first one before it sends a decimal
+query II
+TSQL 'SELECT @@max_precision AS p, @@MAX_PRECISION + 1 AS more'
+----
+38	39
+
+query I
+TSQL 'SELECT @@SERVERNAME'
+----
+duckdb
+
+statement error
+TSQL 'SELECT @@nonsense'
+----
+Must declare the scalar variable "@@nonsense".

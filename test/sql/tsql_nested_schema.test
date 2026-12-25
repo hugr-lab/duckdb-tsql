@@ -1,0 +1,220 @@
+# name: test/sql/tsql_nested_schema.test
+# description: A nested schema is one name with dots, [a.b] (spec 008)
+# group: [sql]
+
+require tsql
+
+statement ok
+ATTACH ':memory:' AS shop
+
+statement ok
+CREATE SCHEMA shop.a; CREATE SCHEMA shop.a.b; CREATE SCHEMA shop.c; CREATE SCHEMA shop.c.b; CREATE SCHEMA shop.a.main; CREATE SCHEMA shop.a."x.y"
+
+statement ok
+CREATE TABLE shop.a.b.t AS SELECT 1 AS id, 'a.b' AS place; CREATE TABLE shop.c.b.t AS SELECT 'c.b' AS other; CREATE TABLE shop.a.main.t AS SELECT 'a.main' AS place; CREATE TABLE shop.main.t AS SELECT 'main' AS place; CREATE TABLE shop.a."x.y".t AS SELECT 'x.y' AS place
+
+# in a query, whatever the quotes and the case
+foreach name shop.[a.b].t [SHOP].[A.B].[T] "shop"."a.b"."t" shop.a.b.t
+
+query I
+TSQL $x$SELECT place FROM {name} WHERE id = 1$x$
+----
+a.b
+
+endloop
+
+query III
+TSQL 'SELECT x.place, dbo_t.place, y.place FROM shop.[a.main].t x CROSS JOIN shop.dbo.t dbo_t CROSS JOIN shop.[a."x.y"].t y'
+----
+a.main	main	x.y
+
+query I
+SELECT tsql_transpile('SELECT * FROM shop.[a.b].t JOIN shop.[no.such].t n ON 1 = 1')
+----
+SELECT * FROM (shop.a.b.t INNER JOIN shop."no.such".t AS n ON ((1 = 1)))
+
+statement error
+TSQL 'SELECT * FROM shop.[no.such].t'
+----
+no.such
+
+# a name that is no path
+foreach name [a..b] [.a] [a.] [a".b]
+
+query I
+SELECT tsql_transpile('SELECT * FROM shop.{name}.t') LIKE 'SELECT * FROM shop."%".t'
+----
+true
+
+endloop
+
+# columns by the table's whole name
+query TT
+TSQL 'SELECT shop.[a.b].t.place, t.id FROM shop.[a.b].t WHERE shop.[a.b].t.id = 1'
+----
+a.b	1
+
+# DDL, DML and functions
+statement ok
+CREATE MACRO shop.a.b.twice(x) AS x * 2
+
+query I
+TSQL 'SELECT shop.[a.b].twice(4)'
+----
+8
+
+statement ok
+TSQL 'CREATE TABLE shop.[a.b].n (id int PRIMARY KEY, v int) CREATE VIEW shop.[a.b].nv AS SELECT * FROM shop.[a.b].n'
+
+statement ok
+TSQL 'INSERT shop.[a.b].n VALUES (1, 1), (2, 2), (3, 3) UPDATE shop.[a.b].n SET v = 20 WHERE id = 2 DELETE shop.[a.b].n WHERE id = 3'
+
+statement ok
+TSQL 'MERGE shop.[a.b].n AS n USING shop.[a.b].t AS t ON n.id = t.id WHEN MATCHED THEN UPDATE SET v = 10;'
+
+query II
+TSQL 'SELECT id, v FROM shop.[a.b].nv ORDER BY id'
+----
+1	10
+2	20
+
+query I
+SELECT schema_name FROM duckdb_tables() WHERE table_name = 'n'
+----
+b
+
+statement ok
+TSQL 'DROP VIEW shop.[a.b].nv DROP TABLE shop.[a.b].n'
+
+# without a database: after USE, and beside a database of the name of the outer schema
+statement ok
+USE shop
+
+query II
+TSQL 'SELECT place, [a.b].t.id FROM [a.b].t'
+----
+a.b	1
+
+statement ok
+ATTACH ':memory:' AS a; CREATE SCHEMA a.b; CREATE TABLE a.b.t AS SELECT 9 AS id, 'another database' AS place
+
+query II
+TSQL 'SELECT place, [a.b].t.id FROM [a.b].t'
+----
+a.b	1
+
+query I
+SELECT tsql_transpile('SELECT * FROM [a.b].t')
+----
+SELECT * FROM shop.a.b.t
+
+statement ok
+USE memory
+
+statement ok
+DETACH a
+
+# a USE in the text
+query I
+SELECT replace(tsql_transpile('SELECT * FROM [a.b].t USE shop SELECT * FROM [a.b].t'), chr(10), ' ')
+----
+SELECT * FROM "a.b".t; SET  "schema" TO 'shop'; SELECT * FROM a.b.t
+
+# the metadata: every table once, by its own path
+query TTTTTTTTTTTTTTT
+TSQL 'EXEC [shop].[sys].sp_tables_info_90_rowset_64 N''t'', NULL, NULL'
+----
+shop	a."x.y"	t	TABLE	NULL	false	NULL	NULL	NULL	NULL	<REGEX>:\d+	1	NULL	NULL	0
+shop	a.b	t	TABLE	NULL	false	NULL	NULL	NULL	NULL	<REGEX>:\d+	1	NULL	NULL	0
+shop	a.main	t	TABLE	NULL	false	NULL	NULL	NULL	NULL	<REGEX>:\d+	1	NULL	NULL	0
+shop	c.b	t	TABLE	NULL	false	NULL	NULL	NULL	NULL	<REGEX>:\d+	1	NULL	NULL	0
+shop	dbo	t	TABLE	NULL	false	NULL	NULL	NULL	NULL	<REGEX>:\d+	1	NULL	NULL	0
+
+query TTTTTTTTTTTTTTT
+TSQL 'EXEC [shop].[sys].sp_tables_info_90_rowset_64 N''T'', N''A.B'', NULL'
+----
+shop	a.b	t	TABLE	NULL	false	NULL	NULL	NULL	NULL	<REGEX>:\d+	1	NULL	NULL	0
+
+# the last name alone is no schema
+query TTTTTTTTTTTTTTT
+TSQL 'EXEC [shop].[sys].sp_tables_info_90_rowset_64 N''t'', N''b'', NULL'
+----
+
+# and has the columns of no other table
+query I
+SELECT count(*) FROM duckdb_columns() WHERE database_name = 'shop' AND schema_name = 'b' AND table_name = 't'
+----
+3
+
+query TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT
+TSQL 'EXEC [shop].[sys].sp_columns_100_rowset N''t'', N''c.b'', NULL'
+----
+shop	c.b	t	other	NULL	NULL	1	false	NULL	230	true	129	NULL	0	0	NULL	NULL	NULL	master	dbo	utf8	master	dbo	Latin1_General_100_BIN2_UTF8	NULL	NULL	NULL	NULL	1033	4194304	NULL	\x09\x04\x00&\x00	false	NULL	NULL	NULL	NULL	NULL	NULL	NULL	false	false
+
+# the version of a table does not follow its namesake
+query II nosort lock
+TSQL 'EXEC [shop].[sys].sp_getschemalock NULL, NULL, N''"shop"."a.b"."t"'''
+----
+
+statement ok
+ALTER TABLE shop.c.b.t ADD COLUMN more INTEGER
+
+query II nosort lock
+TSQL 'EXEC [shop].[sys].sp_getschemalock NULL, NULL, N''"shop"."a.b"."t"'''
+----
+
+query II
+TSQL 'EXEC [shop].[sys].sp_getschemalock NULL, NULL, N''"shop"."b"."t"'''
+----
+1	NULL
+
+# a schema with a dot in its own name comes first, and the nested one is not shown
+statement ok
+CREATE SCHEMA shop."a.b"; CREATE TABLE shop."a.b".t AS SELECT 'flat' AS place
+
+query I
+TSQL 'SELECT place FROM shop.[a.b].t'
+----
+flat
+
+query I
+TSQL 'SELECT place FROM shop.a.b.t'
+----
+a.b
+
+query TTTTTTTTTTTTTTT
+TSQL 'EXEC [shop].[sys].sp_tables_info_90_rowset_64 N''t'', N''a.b'', NULL'
+----
+shop	a.b	t	TABLE	NULL	false	NULL	NULL	NULL	NULL	<REGEX>:\d+	1	NULL	NULL	0
+
+query II nosort flat
+SELECT 1, (hash(list({'name': column_name, 'type': data_type, 'optional': is_nullable} ORDER BY column_index)) >> 1)::BIGINT
+FROM duckdb_columns() WHERE database_name = 'shop' AND schema_name = 'a.b'
+----
+
+query II nosort flat
+TSQL 'EXEC [shop].[sys].sp_getschemalock NULL, NULL, N''"shop"."a.b"."t"'''
+----
+
+# a deeper one
+statement ok
+CREATE SCHEMA shop.a.b.d; CREATE TABLE shop.a.b.d.deep AS SELECT 1 AS id
+
+query I
+TSQL 'SELECT id FROM shop.[a.b.d].deep'
+----
+1
+
+# longer than a name of SQL Server
+statement ok
+CREATE SCHEMA shop.a.lllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllll; CREATE TABLE shop.a.lllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllll.deep (id INTEGER)
+
+query T
+SELECT kind FROM (SELECT 'the long one is there' AS kind FROM duckdb_tables() WHERE table_name = 'deep' AND length(schema_name) = 127)
+----
+the long one is there
+
+query TTTTTTTTTTTTTTT
+TSQL 'EXEC [shop].[sys].sp_tables_info_90_rowset_64 N''deep'', NULL, NULL'
+----
+shop	a.b.d	deep	TABLE	NULL	false	NULL	NULL	NULL	NULL	<REGEX>:\d+	1	NULL	NULL	0

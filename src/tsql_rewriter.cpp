@@ -1289,6 +1289,22 @@ private:
 	}
 };
 
+//! What tsql_global answers for a name in lower case; INVALID for one it does not know
+LogicalType TsqlGlobalType(const string &name) {
+	if (name == "spid") {
+		return LogicalType::SMALLINT;
+	}
+	if (name == "trancount") {
+		return LogicalType::INTEGER;
+	}
+	if (name == "max_precision") {
+		return LogicalType::UTINYINT;
+	}
+	const bool is_text =
+	    name == "version" || name == "servername" || name == "servicename" || name == "language" || name == "user";
+	return is_text ? LogicalType::VARCHAR : LogicalType::INVALID;
+}
+
 //! The name after the @ of a variable, or an empty string
 string VariableName(const ParsedExpression &expr) {
 	if (expr.GetExpressionClass() != ExpressionClass::COLUMN_REF || expr.Cast<ColumnRefExpression>().IsQualified()) {
@@ -1419,9 +1435,12 @@ private:
 		auto &name = column.GetColumnName().GetIdentifierName();
 		if (StringUtil::StartsWith(name, "@@")) {
 			auto global = StringUtil::Lower(name.substr(2));
+			auto type = TsqlGlobalType(global);
+			if (type.id() == LogicalTypeId::INVALID) {
+				throw ParserException("Must declare the scalar variable \"%s\".", name);
+			}
 			auto replacement = Function("tsql_global", Constant(Value(global)));
-			if (global == "spid" || global == "trancount") {
-				auto type = global == "spid" ? LogicalType::SMALLINT : LogicalType::INTEGER;
+			if (type.id() != LogicalTypeId::VARCHAR) {
 				replacement = make_uniq<CastExpression>(type, std::move(replacement));
 			}
 			replacement->SetAlias(expr->GetAlias());
@@ -1632,7 +1651,7 @@ protected:
 	}
 };
 
-//! dbo.t -> main.t, or whatever schema dbo is
+//! dbo.t -> main.t, or whatever schema dbo is; [a.b].t -> a.b.t
 class SchemaNamer : public StatementWalk {
 public:
 	explicit SchemaNamer(TsqlDbo &dbo_p) : dbo(dbo_p) {
@@ -1640,8 +1659,8 @@ public:
 
 protected:
 	void Name(QualifiedName &name) override {
-		if (name.Schema() == "dbo" && name.Path().size() <= 3) {
-			name = QualifiedName(name.Catalog(), dbo.Schema(name.Catalog()), name.Name());
+		if (name.Path().size() <= 3 && TsqlDbo::IsSpecial(name.Schema())) {
+			name = QualifiedName(dbo.Qualification(name.Catalog(), name.Schema()), name.Name());
 		}
 	}
 
@@ -1651,12 +1670,18 @@ protected:
 		} else if (expr->GetExpressionClass() == ExpressionClass::COLUMN_REF) {
 			// dbo.t.x and db.dbo.t.x
 			auto &names = expr->Cast<ColumnRefExpression>().ColumnNamesMutable();
-			if (names.size() >= 3 && names[0] == "dbo") {
-				names[0] = dbo.Schema(Identifier());
-			} else if (names.size() >= 4 && names[1] == "dbo") {
-				names[1] = dbo.Schema(names[0]);
+			if (names.size() >= 3 && TsqlDbo::IsSpecial(names[0])) {
+				Replace(names, 1, dbo.Qualification(Identifier(), names[0]));
+			} else if (names.size() >= 4 && TsqlDbo::IsSpecial(names[1])) {
+				Replace(names, 2, dbo.Qualification(names[0], names[1]));
 			}
 		}
+	}
+
+private:
+	static void Replace(vector<Identifier> &names, idx_t count, const vector<Identifier> &qualification) {
+		names.erase(names.begin(), names.begin() + NumericCast<int64_t>(count));
+		names.insert(names.begin(), qualification.begin(), qualification.end());
 	}
 
 private:

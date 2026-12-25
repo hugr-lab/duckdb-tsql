@@ -11,6 +11,7 @@
 #include "tsql_types.hpp"
 
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/common/types/decimal.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/function/scalar_function.hpp"
@@ -64,6 +65,8 @@ void TsqlGlobalFunction(DataChunk &args, ExpressionState &state, Vector &result)
 			value = string("DuckDB ") + DuckDB::LibraryVersion();
 		} else if (key == "servername" || key == "servicename") {
 			value = "duckdb";
+		} else if (key == "max_precision") {
+			value = to_string(Decimal::MAX_WIDTH_DECIMAL);
 		} else if (key == "language") {
 			value = "us_english";
 		} else if (key == "trancount") {

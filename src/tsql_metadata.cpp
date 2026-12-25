@@ -232,29 +232,50 @@ struct MetadataProcedure {
 #define TABLE_VERSION                                                                                                  \
 	"CASE WHEN count(*) > 0 THEN (hash(list({'name': column_name, 'type': data_type, 'optional': is_nullable} "        \
 	"ORDER BY column_index)) >> 1)::BIGINT END"
-#define SHOWN_SCHEMA   "CASE WHEN lower(schema_name) = lower($dbo) THEN 'dbo' ELSE schema_name END"
+//! The schemas of the database by their paths (spec 008): DuckDB's views name a nested schema by its last part only.
+//! A part with a dot or a quote is quoted, as [a."b.c"] is read
+#define SCHEMAS                                                                                                        \
+	"parts AS ("                                                                                                       \
+	"SELECT database_oid, oid, parent_schema_oid, schema_name, CASE WHEN regexp_matches(schema_name, '[.\"]') "        \
+	"THEN '\"' || replace(schema_name, '\"', '\"\"') || '\"' ELSE schema_name END AS part "                            \
+	"FROM duckdb_schemas() WHERE lower(database_name) = lower($database)), "                                           \
+	"paths AS ("                                                                                                       \
+	"SELECT database_oid, oid, schema_name, part AS path, false AS nested FROM parts WHERE parent_schema_oid IS NULL " \
+	"UNION ALL "                                                                                                       \
+	"SELECT parts.database_oid, parts.oid, parts.schema_name, paths.path || '.' || parts.part, true "                  \
+	"FROM parts JOIN paths ON parts.parent_schema_oid = paths.oid AND parts.database_oid = paths.database_oid), "      \
+	"shown_schemas AS ("                                                                                               \
+	"SELECT database_oid, oid, schema_name, "                                                                          \
+	"CASE WHEN nested THEN path WHEN lower(schema_name) = lower($dbo) THEN 'dbo' ELSE schema_name END AS shown, "      \
+	"nested AND (length(path) > 128 OR lower(path) IN (SELECT lower(schema_name) FROM paths WHERE NOT nested)) "       \
+	"AS hidden FROM paths)"
+//! By the name too: a source may give its schemas no numbers of their own
+#define SCHEMA_OF(ENTRY)                                                                                               \
+	"LEFT JOIN shown_schemas ON shown_schemas.oid = " ENTRY ".schema_oid AND shown_schemas.database_oid = " ENTRY      \
+	".database_oid AND shown_schemas.schema_name = " ENTRY ".schema_name"
+#define SHOWN(ENTRY)   "coalesce(shown_schemas.shown, " ENTRY ".schema_name)"
+#define NOT_HIDDEN     "shown_schemas.hidden IS NOT TRUE"
 #define NAME(EXPR)     EXPR "::TSQL_NVARCHAR(128)"
 #define NO_NAME        "NULL::TSQL_NVARCHAR(128)"
 #define REQUIRED(EXPR) EXPR "::TSQL_NVARCHAR(128, 'not null')"
 
 constexpr const char *TABLES = R"(
-WITH named AS (
-	SELECT database_name, schema_name, table_name AS name, 'TABLE' AS kind, estimated_size AS size
+WITH RECURSIVE )" SCHEMAS R"(, named AS (
+	SELECT database_name, database_oid, schema_name, schema_oid, table_name AS name, 'TABLE' AS kind,
+		estimated_size AS size
 	FROM duckdb_tables()
 	UNION ALL
-	SELECT database_name, schema_name, view_name, 'VIEW', NULL FROM duckdb_views()
+	SELECT database_name, database_oid, schema_name, schema_oid, view_name, 'VIEW', NULL FROM duckdb_views()
 ), versions AS (
-	SELECT schema_name, table_name AS name, )" TABLE_VERSION R"( AS version
+	SELECT schema_name, schema_oid, table_name AS name, )" TABLE_VERSION R"( AS version
 	FROM duckdb_columns()
 	WHERE lower(database_name) = lower($database) AND lower(table_name) = lower($table_name)
 	GROUP BY ALL
 ), found AS (
-	SELECT named.*, )"
-                               "CASE WHEN lower(named.schema_name) = lower($dbo) THEN 'dbo' ELSE named.schema_name END"
-                               R"( AS shown,
-		versions.version
-	FROM named LEFT JOIN versions USING (schema_name, name)
-	WHERE lower(database_name) = lower($database) AND lower(name) = lower($table_name)
+	SELECT named.*, )" SHOWN("named") R"( AS shown, versions.version
+	FROM named LEFT JOIN versions USING (schema_name, schema_oid, name)
+	)" SCHEMA_OF("named") R"(
+	WHERE )" NOT_HIDDEN R"( AND lower(database_name) = lower($database) AND lower(name) = lower($table_name)
 )
 SELECT
 	)" NAME("database_name") R"( AS "TABLE_CATALOG",
@@ -278,10 +299,10 @@ ORDER BY kind, shown, name
 )";
 
 constexpr const char *COLUMNS = R"(
-WITH found AS (
-	SELECT *, tsql_wire_type(data_type) AS wire, )" SHOWN_SCHEMA R"( AS shown
-	FROM duckdb_columns()
-	WHERE lower(database_name) = lower($database) AND lower(table_name) = lower($table_name)
+WITH RECURSIVE )" SCHEMAS R"(, found AS (
+	SELECT columns.*, tsql_wire_type(data_type) AS wire, )" SHOWN("columns") R"( AS shown
+	FROM duckdb_columns() AS columns )" SCHEMA_OF("columns") R"(
+	WHERE )" NOT_HIDDEN R"( AND lower(database_name) = lower($database) AND lower(table_name) = lower($table_name)
 )
 SELECT
 	)" NAME("database_name") R"( AS "TABLE_CATALOG",
@@ -401,16 +422,20 @@ WHERE false
 
 //! Nothing is locked, so one handle serves all
 constexpr const char *LOCK = R"(
+WITH RECURSIVE )" SCHEMAS R"(
 SELECT 1::INTEGER AS "handle", )" TABLE_VERSION R"( AS "version"
-FROM duckdb_columns()
-WHERE lower(database_name) = lower($database) AND lower(table_name) = lower($table_name)
-	AND lower()" SHOWN_SCHEMA R"() = lower($table_schema)
+FROM duckdb_columns() AS columns )" SCHEMA_OF("columns") R"(
+WHERE )" NOT_HIDDEN R"( AND lower(database_name) = lower($database) AND lower(table_name) = lower($table_name)
+	AND lower()" SHOWN("columns") R"() = lower($table_schema)
 )";
 
 constexpr const char *UNLOCK = "SELECT 1::INTEGER AS \"handle\"";
 
 #undef TABLE_VERSION
-#undef SHOWN_SCHEMA
+#undef SCHEMAS
+#undef SCHEMA_OF
+#undef SHOWN
+#undef NOT_HIDDEN
 #undef NAME
 #undef NO_NAME
 #undef REQUIRED

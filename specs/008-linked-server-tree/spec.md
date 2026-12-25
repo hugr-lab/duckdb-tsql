@@ -40,7 +40,9 @@ SQL Server has one place for the schema. There the path stands as one name, its 
   leave out what is in `b` of `a`: they never show a name that leads to another table. The nested one is reached as
   `a.b.t` in `OPENQUERY` and `EXEC ... AT`.
 - The dialect looks this up as it looks up `dbo` (spec 006), and only for a name with a dot. **Under a platform the name is always a
-  path**: DuckDB does not know the platform's catalogs.
+  path**: DuckDB does not know the platform's catalogs. So a platform's own schema with a dot in its name is listed and not
+  reached by `[a.b]`, and without a database `[a.b].t` is read by DuckDB as `a.b.t`: a database `a` comes first.
+- A part of the path that has a dot or a quote itself is quoted in it: `[a."x.y"]`.
 - `dbo` is the default schema at the top level only.
 - A path longer than 128 characters is left out of the lists: `sysname` has no room for it.
 
@@ -86,7 +88,7 @@ DuckDB reads SQL Server itself, attached with mssql-extension. The recipe goes t
 
 ### Steps
 
-1. `@@max_precision`, error 137, nested schemas in the metadata and in queries.
+1. `@@max_precision`, error 137, nested schemas in the metadata and in queries. **Built.**
 2. The rowsets of the tree, and the recipe for rows.
 3. Elastic Query against a live Azure SQL Database. Needs paid resources and a door with a trusted certificate on a public
    address: with the owner's go-ahead, and removed afterwards.

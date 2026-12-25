@@ -49,6 +49,10 @@ SqlServerError MapError(const ErrorData &error, StatementType statement) {
 	};
 	switch (error.Type()) {
 	case ExceptionType::PARSER:
+		if (StringUtil::StartsWith(error.RawMessage(), "Must declare the scalar variable")) {
+			return {137, 15};
+		}
+		return {102, 15};
 	case ExceptionType::SYNTAX:
 		return {102, 15};
 	case ExceptionType::CONVERSION:
