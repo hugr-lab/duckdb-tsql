@@ -134,7 +134,7 @@ The door sends a client's batch or RPC as one statement, `TSQL <literal>`, and n
 rule comes from a grammar extension, so acl's grammar works beside it and acl decides the parsed tree.
 
 - RPC parameters (`@P1`) are named parameters of the statement; their values are bound, with the declared types.
-- The door's own statements run in the platform's internal scope, as the node.
+- The door's own statements run in the platform's internal scope, as the node. The login's database is the client's `USE`.
 - Several statements in one batch come as a list. acl refuses it until its spec 235.
 
 ### 4.4 SQL logins: `tsql_login` secrets

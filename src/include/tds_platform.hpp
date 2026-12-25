@@ -14,6 +14,11 @@
 // - No password, token or SQL text crosses it. A platform reads statements where DuckDB parses them: a client's text is
 //   the statement TSQL <literal>, and what runs carries the text that DuckDB parsed. A statement the door made of a
 //   client's own (BEGIN of a batch) carries that one's text.
+// - The login's database is opened by the client's USE, and SELECT DB_NAME() of the client's tells its name. A platform
+// may
+//   keep the database in its session, for all connections of it: the door returns to one by another USE.
+// - A connection reset is no end of a session: new connections are bound to it, and USE returns to the login's
+// database.
 // - The door's own statements, which no client wrote, run between BeginInternal and EndInternal.
 // - Nothing is thrown across it: a call answers false and says why. The reason goes to the log, never to the client.
 // - A call returns promptly: a login, a request or the listening thread waits for it.

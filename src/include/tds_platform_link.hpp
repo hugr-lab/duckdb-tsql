@@ -35,10 +35,11 @@ public:
 	bool Ended();
 	//! `end`: what the door knows. A refusal of the platform before it goes first
 	void Close(TdsSessionEnd end);
+	//! Ends the session: the client is disconnected, and no request runs any more
+	[[noreturn]] void Refuse(const string &what, const string &why);
 
 private:
 	TdsPlatformLink(shared_ptr<TdsPlatformSession> session, log_t log);
-	[[noreturn]] void Refuse(const string &what, const string &why);
 
 private:
 	const shared_ptr<TdsPlatformSession> session;

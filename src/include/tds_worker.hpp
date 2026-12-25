@@ -97,7 +97,8 @@ private:
 	//! Every statement of the text with an answer of its own; the last one's DONE is the result
 	Done Statements(const string &text, const vector<TsqlVariable> &variables, const TdsValues &values, TdsDone token,
 	                TdsAnswer &answer);
-	Done Statement(unique_ptr<SQLStatement> statement, const TdsValues &values, TdsAnswer &answer);
+	Done Statement(unique_ptr<SQLStatement> statement, const TdsWritten &written, const TdsValues &values,
+	               TdsAnswer &answer);
 	using submit_t = std::function<unique_ptr<QueryResult>(Connection &)>;
 	Done Execute(Place &place, StatementType type, bool begins_implicitly, const submit_t &submit, TdsAnswer &answer);
 	Done Rows(Place &place, Running &query, unique_ptr<QueryResult> result, StatementType type, TdsAnswer &answer);

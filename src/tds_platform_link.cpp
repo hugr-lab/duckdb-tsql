@@ -86,8 +86,8 @@ void TdsPlatformLink::Bind(ClientContext &context) {
 }
 
 void TdsPlatformLink::BeginUse() {
-	string why;
-	if (!Ask([&] { return session->BeginUse(why); }, why)) {
+	string why = "it refused before";
+	if (refused || !Ask([&] { return session->BeginUse(why); }, why)) {
 		Refuse("a request", why);
 	}
 }

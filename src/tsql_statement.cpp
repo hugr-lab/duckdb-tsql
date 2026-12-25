@@ -87,6 +87,13 @@ arena_ptr<TransformResultValue> FinalizeStatement(PEGTransformer &transformer, P
 	auto &arguments_pr = list.Child<OptionalParseResult>(2);
 
 	auto statements = ParseText(context, text, TextOffset(transformer, literal));
+	if (auto door = door::TdsConnectionState::Get(context)) {
+		// before a platform's rule around this one puts others in their place
+		door->written.clear();
+		for (auto &statement : statements) {
+			door->written.emplace_back(*statement);
+		}
+	}
 	if (arguments_pr.HasResult()) {
 		auto arguments = Arguments(transformer, arguments_pr.GetResult());
 		for (auto &statement : statements) {

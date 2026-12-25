@@ -458,7 +458,7 @@ void TdsWorker::Reset(bool keep_transaction, TdsAnswer &answer) {
 	auto &shared = *session.shared;
 	if (keep_transaction && shared.InTransaction()) {
 		session.login_environment->Apply(shared.Context());
-		session.NoteDatabase(shared);
+		session.ReturnTo(session.login_database, shared);
 		session.renew_after_rollback = true;
 		if (!shared.Doomed()) {
 			try {
@@ -555,6 +555,7 @@ public:
 		Place place(worker, answer);
 		if (place.duck) {
 			environment = make_uniq<TdsEnvironment>(place.duck->Context());
+			database = worker.session.Database();
 		}
 	}
 	~CallScope() {
@@ -570,13 +571,13 @@ public:
 		}
 		try {
 			auto &duck = worker.mars && !shares ? worker.Own() : *worker.session.shared;
-			TdsInternal internal(duck);
 			for (idx_t i = tables.size(); i > 0 && !duck.Doomed(); i--) {
+				TdsInternal internal(duck);
 				duck.connection->Query("DROP TABLE IF EXISTS temp.main." + SQLIdentifier::ToString(tables[i - 1]));
 			}
 			if (environment) {
 				environment->Apply(duck.Context());
-				worker.session.NoteDatabase(duck);
+				worker.session.ReturnTo(database, duck);
 			}
 		} catch (std::exception &) {
 			// the database is gone
@@ -594,6 +595,7 @@ private:
 	TdsAnswer &answer;
 	const optional_ptr<CallScope> outer;
 	unique_ptr<TdsEnvironment> environment;
+	string database;
 };
 
 TdsWorker::Done TdsWorker::Statements(const string &text, const vector<TsqlVariable> &variables,
@@ -601,6 +603,7 @@ TdsWorker::Done TdsWorker::Statements(const string &text, const vector<TsqlVaria
 	Done done {0, COMMAND_NONE, 0, token};
 	statement_type = StatementType::INVALID_STATEMENT;
 	vector<unique_ptr<SQLStatement>> statements;
+	vector<TdsWritten> written;
 	{
 		// even reading the text takes the turn, and a rollback must not wait for it
 		Place place(*this, answer, [&] { return StartsWithRollback(session.grammars, text); });
@@ -608,11 +611,16 @@ TdsWorker::Done TdsWorker::Statements(const string &text, const vector<TsqlVaria
 			return done;
 		}
 		statements = place.duck->Read(text);
+		written = place.duck->state->written;
+	}
+	if (statements.size() != written.size()) {
+		throw InvalidInputException("tsql: the platform made %llu statements of %llu", statements.size(),
+		                            written.size());
 	}
 	bool sets = false;
-	for (auto &statement : statements) {
-		CheckDeclared(*statement, variables);
-		sets = sets || statement->type == StatementType::SET_STATEMENT;
+	for (idx_t i = 0; i < statements.size(); i++) {
+		CheckDeclared(*statements[i], variables);
+		sets = sets || written[i].type == StatementType::SET_STATEMENT;
 	}
 	unique_ptr<CallScope> scope_of_text;
 	if (token == TdsDone::IN_PROCEDURE) {
@@ -623,15 +631,16 @@ TdsWorker::Done TdsWorker::Statements(const string &text, const vector<TsqlVaria
 			answer.tokens.WriteDone(done.status | TDS_DONE_MORE, done.command, done.rows, done.token);
 			answer.Flush();
 		}
-		statement_type = statements[i]->type;
+		statement_type = written[i].type;
 		session.shared->KeepText(*statements[i], text);
-		if (statement_type == StatementType::CALL_STATEMENT && IsSystemCall(statements[i]->Cast<CallStatement>())) {
+		if (statements[i]->type == StatementType::CALL_STATEMENT &&
+		    IsSystemCall(statements[i]->Cast<CallStatement>())) {
 			done = Call(CallOf(statements[i]->Cast<CallStatement>(), values, answer), answer);
 			if (token == TdsDone::IN_PROCEDURE) {
 				done.token = token;
 			}
 		} else {
-			WithText(text, [&] { done = Statement(std::move(statements[i]), values, answer); });
+			WithText(text, [&] { done = Statement(std::move(statements[i]), written[i], values, answer); });
 			done.token = token;
 		}
 		if (LostTransaction()) {
@@ -641,9 +650,11 @@ TdsWorker::Done TdsWorker::Statements(const string &text, const vector<TsqlVaria
 	return done;
 }
 
-TdsWorker::Done TdsWorker::Statement(unique_ptr<SQLStatement> statement, const TdsValues &values, TdsAnswer &answer) {
-	auto type = statement->type;
-	if (type == StatementType::TRANSACTION_STATEMENT) {
+TdsWorker::Done TdsWorker::Statement(unique_ptr<SQLStatement> statement, const TdsWritten &written,
+                                     const TdsValues &values, TdsAnswer &answer) {
+	const auto type = written.type;
+	const bool uses = written.uses_database;
+	if (statement->type == StatementType::TRANSACTION_STATEMENT) {
 		{
 			Place place(*this, answer, [&] { return IsRollback(*statement); });
 			if (place.duck && OptionIsOn(place.duck->Context(), OPTION_FORMAT_ONLY)) {
@@ -657,8 +668,10 @@ TdsWorker::Done TdsWorker::Statement(unique_ptr<SQLStatement> statement, const T
 		return Done {0, COMMAND_NONE, 0};
 	}
 	auto &duck = *place.duck;
-	if (OptionIsOn(duck.Context(), OPTION_FORMAT_ONLY) &&
-	    (type != StatementType::SET_STATEMENT || statement->Cast<SetStatement>().name == "schema")) {
+	if (OptionIsOn(duck.Context(), OPTION_FORMAT_ONLY) && (type != StatementType::SET_STATEMENT || uses)) {
+		if (uses) {
+			return Done {0, CommandOf(type), 0};
+		}
 		vector<TsqlVariable> variables;
 		for (auto &value : values) {
 			variables.push_back({value.first.GetIdentifierName(), value.second.GetValue().type(), {}});
@@ -666,8 +679,7 @@ TdsWorker::Done TdsWorker::Statement(unique_ptr<SQLStatement> statement, const T
 		DescribeVariables(*statement, variables);
 		return FormatOnly(duck, std::move(statement), answer);
 	}
-	bool uses = type == StatementType::SET_STATEMENT && statement->Cast<SetStatement>().name == "schema";
-	auto database_before = uses ? duck.Database() : string();
+	auto database_before = !uses ? string() : session.platform ? session.Database() : duck.Database();
 	const bool begins_implicitly = BeginsImplicitly(*statement);
 	auto table = scope ? TemporaryTable(*statement) : string();
 	auto done = Execute(
@@ -684,8 +696,8 @@ TdsWorker::Done TdsWorker::Statement(unique_ptr<SQLStatement> statement, const T
 	}
 	if (uses) {
 		done.command = COMMAND_USE;
-		auto database = duck.Database();
 		session.NoteDatabase(duck);
+		auto database = session.Database();
 		if (database != database_before) {
 			answer.tokens.WriteEnvironmentChange(ENVIRONMENT_DATABASE, database, database_before);
 			answer.tokens.WriteInfo(5701, "Changed database context to '" + database + "'.");
@@ -708,6 +720,12 @@ TdsWorker::Done TdsWorker::Execute(Place &place, StatementType type, bool begins
 		return Done();
 	}
 	result->ThrowIfError();
+	if (type == StatementType::SET_STATEMENT) {
+		// what a platform runs in its place may answer with rows
+		result->Complete();
+		result->ThrowIfError();
+		return Done {0, CommandOf(type), 0};
+	}
 	return Rows(place, query, std::move(result), type, answer);
 }
 

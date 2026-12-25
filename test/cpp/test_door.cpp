@@ -17,6 +17,13 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/client_context_state.hpp"
 #include "duckdb/main/connection_manager.hpp"
+#include "duckdb/parser/grammar_extension.hpp"
+#include "duckdb/parser/parser.hpp"
+#include "duckdb/parser/peg/compiled_grammar.hpp"
+#include "duckdb/parser/peg/transformer/parse_result.hpp"
+#include "duckdb/parser/peg/transformer/peg_transformer.hpp"
+#include "duckdb/parser/statement/multi_statement.hpp"
+#include "duckdb/parser/statement/set_statement.hpp"
 #include "tds_login.hpp"
 #include "tds_platform.hpp"
 #include "tds_session.hpp"
@@ -1616,7 +1623,10 @@ static void TestMars() {
 			mars.Transaction(1, 5);
 			mars.SendBatch(0, MANY_ROWS);
 			if (sends_rows) {
-				mars.ReadFrame(0);
+				// the first frame may only say that the request has arrived
+				for (auto received = mars.sessions[0].received; mars.sessions[0].received == received;) {
+					mars.ReadFrame(0);
+				}
 			} else {
 				std::this_thread::sleep_for(std::chrono::microseconds(i * 100));
 			}
@@ -2419,6 +2429,9 @@ struct ToyPlatform : public TdsPlatform {
 	atomic<bool> no_use {false};
 	atomic<bool> no_internal {false};
 	atomic<bool> ended {false};
+	//! With any it answers USE and DB_NAME() itself, as duckdb-acl does for its virtual catalogs. The first is the
+	//! default
+	vector<string> catalogs;
 
 	void Wrong(const string &what) {
 		lock_guard<mutex> guard(lock);
@@ -2449,7 +2462,8 @@ struct ToyPlatform : public TdsPlatform {
 };
 
 struct ToyConnection : public ClientContextState {
-	ToyConnection(ToyPlatform &platform_p, atomic<idx_t> &uses_p) : platform(platform_p), uses(uses_p) {
+	ToyConnection(ToyPlatform &platform_p, atomic<idx_t> &uses_p, shared_ptr<string> catalog_p)
+	    : platform(platform_p), uses(uses_p), catalog(std::move(catalog_p)) {
 	}
 	void StatementBegin(ClientContext &context) override {
 		auto text = context.GetCurrentQuery();
@@ -2474,22 +2488,84 @@ struct ToyConnection : public ClientContextState {
 
 	ToyPlatform &platform;
 	atomic<idx_t> &uses;
+	//! Of the session, not of the connection
+	shared_ptr<string> catalog;
 	atomic<idx_t> internal {0};
 };
 
+//! Puts another statement in the place of a client's, as duckdb-acl does
+static void DecideToy(ToyConnection &toy, unique_ptr<SQLStatement> &statement) {
+	if (statement->type == StatementType::MULTI_STATEMENT) {
+		for (auto &part : statement->Cast<MultiStatement>().statements) {
+			DecideToy(toy, part);
+		}
+		return;
+	}
+	auto replace = [&](const string &sql) {
+		Parser parser(ParserOptions::Builtin());
+		parser.ParseQuery(sql);
+		statement = std::move(parser.statements[0]);
+		statement->query.clear();
+	};
+	auto text = statement->ToString();
+	if (statement->type == StatementType::SET_STATEMENT && statement->Cast<SetStatement>().name == "schema") {
+		auto &catalogs = toy.platform.catalogs;
+		auto found = std::find_if(catalogs.begin(), catalogs.end(),
+		                          [&](const string &name) { return StringUtil::Contains(text, name); });
+		if (found == catalogs.end()) {
+			throw BinderException("toy: no such catalog");
+		}
+		*toy.catalog = *found;
+		replace("SELECT true AS toy_use");
+	} else if (StringUtil::Contains(text, "current_database")) {
+		replace("SELECT '" + *toy.catalog + "' AS x");
+	}
+}
+
+static arena_ptr<TransformResultValue> FinalizeToy(PEGTransformer &transformer, ParseResult &parse_result) {
+	auto statement = transformer.Transform<unique_ptr<SQLStatement>>(parse_result.Cast<ListParseResult>().GetChild(0));
+	DecideToy(*transformer.options.context->registered_state->Get<ToyConnection>("toy"), statement);
+	return transformer.MakeResult<unique_ptr<SQLStatement>>(std::move(statement));
+}
+
+class ToyGrammar : public GrammarExtension {
+public:
+	ToyGrammar() : GrammarExtension("toy", "decides about TSQL statements") {
+	}
+	vector<GrammarChange> GetChanges() const override {
+		vector<GrammarChange> changes;
+		changes.push_back(GrammarChange::AddRule(
+		    "ToyStatement <- TsqlStatement",
+		    [](PEGTransformer &transformer, ParseResult &parse_result) -> arena_ptr<TransformProcess> {
+			    return transformer.MakeProcess<FinalizeTransformProcess>(transformer, parse_result, FinalizeToy);
+		    }));
+		changes.push_back(GrammarChange::PrependChoice("Statement", "ToyStatement"));
+		return changes;
+	}
+};
+
 struct ToySession : public TdsPlatformSession {
-	explicit ToySession(ToyPlatform &platform_p) : platform(platform_p) {
+	explicit ToySession(ToyPlatform &platform_p)
+	    : platform(platform_p),
+	      catalog(make_shared_ptr<string>(platform_p.catalogs.empty() ? "" : platform_p.catalogs[0])) {
 	}
 	bool Bind(ClientContext &context, string &why) override {
 		if (platform.no_bind) {
 			why = "toy: no connection";
 			return false;
 		}
-		auto state = make_shared_ptr<ToyConnection>(platform, uses);
+		auto state = make_shared_ptr<ToyConnection>(platform, uses, catalog);
 		if (context.registered_state->Get<ToyConnection>("toy")) {
 			platform.Wrong("bound twice");
 		}
 		context.registered_state->Insert("toy", state);
+		if (!platform.catalogs.empty()) {
+			auto &config = ClientConfig::GetConfig(context);
+			auto names = config.active_grammar_extensions;
+			names.push_back("toy");
+			config.cached_grammar = CompiledGrammar::Create(context, names);
+			config.active_grammar_extensions = std::move(names);
+		}
 		lock_guard<mutex> guard(platform.lock);
 		platform.bound++;
 		connections.push_back(state);
@@ -2541,6 +2617,7 @@ struct ToySession : public TdsPlatformSession {
 	}
 
 	ToyPlatform &platform;
+	shared_ptr<string> catalog;
 	atomic<idx_t> uses {0};
 	atomic<bool> closed {false};
 	vector<weak_ptr<ToyConnection>> connections;
@@ -2624,7 +2701,7 @@ static void TestPlatform() {
 			          StringUtil::StartsWith(login.address, "127.0.0.1"),
 			      "what the platform learns");
 			Check(login.claims == TdsClaims {{"roles", {"a", "b"}}, {"team", {"x"}}}, "the claims");
-			Check(toy->Has(toy->own, "USE sales"), "the login's database is the door's statement");
+			Check(toy->Has(toy->written, "TSQL $tsql$USE [sales]$tsql$"), "the login's database is the client's USE");
 
 			Check(client.Batch("SELECT x FROM o").values == texts {"7"}, "a batch");
 			Check(toy->Has(toy->written, "TSQL $tsql$SELECT x FROM o$tsql$"), "is the client's");
@@ -2774,6 +2851,64 @@ static void TestPlatform() {
 		Check(!StringUtil::Contains(DoorLog(server), "pass-word"), "no password in the log");
 	}
 	Check(toy->AllWrong().empty(), toy->AllWrong());
+	{
+		// databases that only the platform knows
+		auto platform = make_shared_ptr<ToyPlatform>();
+		platform->catalogs = {"home", "mart", "stock"};
+		Server server("", [&](DuckDB &db) {
+			GrammarExtension::Register(*db.instance, make_shared_ptr<ToyGrammar>());
+			Register(db, platform);
+		});
+		auto listed = [&] {
+			return Run(*server.con, "SELECT database FROM tsql_connections()")->Fetch()->GetValue(0, 0).ToString();
+		};
+		auto sign_in = [&](Client &client, const string &database) {
+			LoginOptions options;
+			options.database = database;
+			return client.SignIn(options);
+		};
+		for (string database : {"mart", "", "master"}) {
+			const string at_login = database == "mart" ? "mart" : "home";
+			Client client(server.port);
+			Check(sign_in(client, database).environment[0] == "1=" + at_login && listed() == at_login,
+			      "the login's catalog: " + listed());
+			auto used = client.Batch("USE stock SELECT DB_NAME()");
+			Check(used.environment == texts {"1=stock"} && used.values == texts {"stock"} && used.rows == 1,
+			      "USE has no rows and says the new catalog: " + used.error_text);
+			Check(listed() == "stock", "and is listed");
+			auto call = client.Call(Rpc("sp_executesql").Add("USE home SELECT DB_NAME()"));
+			Check(call.values == texts {"home"} && client.Batch("SELECT DB_NAME()").values == texts {"stock"},
+			      "USE of a call ends with it");
+			Check(client.Batch("USE sales").errors.size() == 1 && listed() == "stock", "a catalog nobody granted");
+			Check(client.Batch("CREATE TABLE #t (x int)").errors.empty() &&
+			          client.Batch("SET IMPLICIT_TRANSACTIONS ON").errors.empty(),
+			      "a temporary table and an option");
+			client.Batch("INSERT INTO sales.o VALUES (200)");
+			auto reset = client.Batch("SELECT DB_NAME()", TDS_STATUS_LAST | TDS_STATUS_RESET);
+			Check(reset.values == texts {at_login} && listed() == at_login, "a reset goes back to the login's catalog");
+			Check(client.Batch("SELECT x FROM #t").errors == numbers {208}, "drops temporary tables");
+			Check(client.Batch("SELECT count(*)::INTEGER AS x FROM sales.o WHERE x = 200").values == texts {"0"} &&
+			          client.Batch("SELECT @@TRANCOUNT AS x").values == texts {"0"},
+			      "rolls back, and forgets the options");
+			client.Transaction(5);
+			client.Batch("USE stock");
+			auto kept = client.Batch("SELECT DB_NAME()", TDS_STATUS_LAST | 0x10);
+			Check(kept.values == texts {at_login}, "a reset that keeps the transaction");
+			client.Transaction(8);
+			client.Transaction(5);
+			client.Batch("USE stock SELECT nope");
+			bool ends = false;
+			try {
+				ends = client.Batch("SELECT DB_NAME()", TDS_STATUS_LAST | 0x10).values != texts {"stock"};
+			} catch (std::exception &) {
+				ends = true;
+			}
+			Check(ends, "never the catalog of the user before");
+		}
+		Client client(server.port);
+		Check(sign_in(client, "sales").errors == numbers {4060}, "a database the platform does not show");
+		Check(platform->AllWrong().empty(), platform->AllWrong());
+	}
 	{
 		// the database is closed while a client is there
 		auto platform = make_shared_ptr<ToyPlatform>();

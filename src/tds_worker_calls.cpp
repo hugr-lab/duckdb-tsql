@@ -79,11 +79,6 @@ int32_t RequireHandle(const TdsCall &call) {
 	throw TdsError(8179, "Could not find prepared statement with handle " + to_string(handle) + ".");
 }
 
-//! A name of the client as T-SQL reads it back
-string InBrackets(const string &name) {
-	return "[" + StringUtil::Replace(name, "]", "]]") + "]";
-}
-
 //! What DuckDB prepares. The rest runs from its text each time
 bool CanPrepare(const vector<unique_ptr<SQLStatement>> &statements) {
 	if (statements.size() != 1) {

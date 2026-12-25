@@ -47,6 +47,14 @@ private:
 //! A connection's @@SPID: DuckDB's ids only grow, and a SMALLINT is all SQL Server's clients read
 uint16_t TsqlSpid(ClientContext &context);
 
+//! What a client wrote, whatever a platform made of it: acl puts a statement of its own in the place of a USE
+struct TdsWritten {
+	explicit TdsWritten(const SQLStatement &statement);
+
+	StatementType type;
+	bool uses_database;
+};
+
 //! Marks a DuckDB connection that belongs to a door, and keeps what DuckDB does not know of its transaction
 class TdsConnectionState : public ClientContextState {
 public:
@@ -68,6 +76,8 @@ public:
 	string transaction_name;
 	//! DuckDB's last transaction became durable, whatever error came after that
 	bool committed = false;
+	//! The statements of the text read last
+	vector<TdsWritten> written;
 
 public:
 	void TransactionBegin(MetaTransaction &transaction, ClientContext &context) override {
@@ -114,6 +124,10 @@ struct TdsDuckConnection {
 	//! After an error a transaction can only be rolled back
 	bool Doomed() const;
 	string Database() const;
+	//! USE, as the client's own statement: with a platform it decides. False when there is no such database
+	bool Use(const string &database) const;
+	//! Runs one statement of T-SQL to its end as the client's
+	unique_ptr<QueryResult> Ask(const string &text) const;
 
 	shared_ptr<TdsReferences> references;
 	unique_ptr<Connection> connection;
@@ -136,6 +150,9 @@ struct TdsEnvironment {
 	ClientConfig config;
 	vector<CatalogSearchEntry> paths;
 };
+
+//! A name of the client as T-SQL reads it back
+string InBrackets(const string &name);
 
 class TdsWorker;
 
@@ -182,6 +199,8 @@ private:
 	void DropOwn();
 	//! Keeps the connection's database for Describe
 	void NoteDatabase(const TdsDuckConnection &duck);
+	//! After the connection's environment was put back: a platform keeps the database of a USE itself
+	void ReturnTo(const string &database, const TdsDuckConnection &duck);
 
 	//! A handle for the client. All its MARS sessions share them
 	int32_t Keep(shared_ptr<const TdsPrepared> prepared);
@@ -209,7 +228,7 @@ private:
 	string login;
 	shared_ptr<TdsPlatformLink> platform;
 	TsqlGrammars grammars;
-	//! What the client asked for at its login
+	//! What the client asked for at its login; with a platform, where the login brought it
 	string login_database;
 	unique_ptr<TdsEnvironment> login_environment;
 	//! Runs everything of a client without MARS, and with MARS the transaction of the client's library

@@ -101,7 +101,7 @@ an object for the session, which has the other calls.
 | `Close(reason)` | when the client's connection ends, whatever ended it | exactly once for each `Open` that let in |
 
 - `Open` gets the login, the claims of its secret, the address, the program and the database. **Never the password.**
-- The door's own statements are those no client wrote: the login's database, dropping temporary tables of a call or before a reset, a
+- The door's own statements are those no client wrote: dropping temporary tables of a call or before a reset, a
   transaction the client's library or `IMPLICIT_TRANSACTIONS` asks for, and the rollback of one left open. Copying the environment
   between MARS sessions runs no statement. **A `USE`, `SET` or `BEGIN` in a client's text is the
   client's**, and acl decides it.
@@ -109,6 +109,14 @@ an object for the session, which has the other calls.
   text, so with a platform everything of a client runs with the text DuckDB parsed**, `TSQL <literal>`, and what the door makes of it
   (the `BEGIN` of a batch) carries that text too. The price: an error shows no line of the text, since DuckDB would count its place
   from the word `TSQL`.
+- **A database is what the client calls one**: a virtual catalog of acl, or DuckDB's without acl. The login's database is opened as the
+  client's `USE`, so acl decides it, and the door asks for the name with the client's `DB_NAME()`. acl puts a statement of its own in
+  the place of a `USE`; the door notes what the client wrote where it parses `TSQL <literal>`, before acl's rule.
+- **One session of acl for each TDS connection**, its MARS sessions included. Each has a DuckDB connection of its own, bound to
+  that session. acl keeps the database of a `USE` in the session, so MARS sessions share it at once, and the door goes back to the one
+  before with another `USE` when a call or a reset ends it. If it cannot, it disconnects the client.
+- A reset leaves the session of acl open. It rolls back, drops temporary tables and handles, forgets options, and returns to the login's
+  database: new DuckDB connections, bound again, and a `USE`.
 - Nothing throws across the two binaries: a call answers with a status and a text. What is thrown all the same is a refusal.
 - A refusal ends the connection: of `Open` or the first `Bind` as error 18456, later without an answer. The reason goes to the log only.
 - **A session's end is its connection's** (acl's rule, its spec 238): what runs is interrupted, the transaction rolls back, the client is
