@@ -7,6 +7,7 @@
 #include <cstring>
 
 namespace duckdb {
+namespace tsql {
 namespace door {
 
 namespace {
@@ -254,4 +255,5 @@ void TdsChannel::Write(const TdsBytes &bytes) {
 }
 
 } // namespace door
+} // namespace tsql
 } // namespace duckdb

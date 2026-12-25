@@ -19,6 +19,7 @@
 #include <thread>
 
 namespace duckdb {
+namespace tsql {
 namespace door {
 
 namespace {
@@ -527,4 +528,5 @@ void RegisterTsqlDoor(ExtensionLoader &loader) {
 }
 
 } // namespace door
+} // namespace tsql
 } // namespace duckdb

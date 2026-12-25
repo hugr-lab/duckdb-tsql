@@ -43,6 +43,7 @@
 namespace duckdb {
 class ClientContext;
 
+namespace tsql {
 namespace door {
 
 struct TdsPlatformContract {
@@ -158,4 +159,5 @@ private:
 };
 
 } // namespace door
+} // namespace tsql
 } // namespace duckdb

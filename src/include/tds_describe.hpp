@@ -3,6 +3,7 @@
 #include "duckdb.hpp"
 
 namespace duckdb {
+namespace tsql {
 namespace door {
 
 //! A result the door makes itself
@@ -18,4 +19,5 @@ TdsTable DescribeTdsResult(const vector<LogicalType> &types, const vector<string
 TdsTable DescribeTdsParameters(const vector<LogicalType> &types, const vector<string> &names);
 
 } // namespace door
+} // namespace tsql
 } // namespace duckdb

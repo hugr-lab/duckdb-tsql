@@ -6,6 +6,8 @@
 #include "duckdb/parser/sql_statement.hpp"
 
 namespace duckdb {
+namespace tsql {
+namespace parser {
 
 struct TsqlGrammars;
 
@@ -34,4 +36,6 @@ void TsqlReplaceVariables(SQLStatement &statement, const vector<TsqlArgument> &a
 //! Lists the statement's parameters in it, as DuckDB's parser does
 void TsqlNumberParameters(SQLStatement &statement);
 
+} // namespace parser
+} // namespace tsql
 } // namespace duckdb

@@ -102,6 +102,9 @@ statically linked for the tests). CI's `scripts/ci/assert_ran.sh` floor keeps a 
   `unique_ptr`/`optional_ptr`/`reference`, never raw pointers or `const_cast`, braces always, short comments.
   `clang-format` (pin 11.0.1) before committing.
 - Names: files `snake_case`, types and functions `PascalCase`, variables `snake_case`.
+- Our code lives in `namespace duckdb::tsql`, only `TsqlExtension` directly in `duckdb`. Within it `parser` (the tokenizer, the
+  dialect, the rewriter, `TSQL <literal>`, declarations) and `door` (every `tds_*` file and the row stream). Between them a name is
+  written with its namespace, without `using`. DuckDB's classes are declared ahead in `duckdb`, never inside ours.
 - Prefer sqllogictest; every feature lands with tests. A grammar change lands with `tsql_transpile` cases showing
   what the T-SQL becomes.
 - **The door never reads a client's text**: no dividing, searching or rewriting of SQL outside the PEG grammars (the owner,

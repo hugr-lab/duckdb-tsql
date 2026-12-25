@@ -3,6 +3,8 @@
 #include "duckdb.hpp"
 
 namespace duckdb {
+namespace tsql {
+namespace door {
 
 //! A column's type as COLMETADATA says it
 struct TdsWireType {
@@ -43,4 +45,6 @@ private:
 	bool needs_cast = false;
 };
 
+} // namespace door
+} // namespace tsql
 } // namespace duckdb

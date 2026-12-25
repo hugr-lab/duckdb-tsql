@@ -32,6 +32,7 @@
 #endif
 
 namespace duckdb {
+namespace tsql {
 namespace door {
 
 namespace {
@@ -323,4 +324,5 @@ unique_ptr<TdsSocket> TdsListener::Accept(idx_t milliseconds) {
 }
 
 } // namespace door
+} // namespace tsql
 } // namespace duckdb

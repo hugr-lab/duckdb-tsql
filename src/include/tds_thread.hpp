@@ -5,6 +5,7 @@
 #include <functional>
 
 namespace duckdb {
+namespace tsql {
 namespace door {
 
 //! A thread with a stack as large as DuckDB expects: std::thread's 512 KB on macOS overflows on an expression far below
@@ -31,4 +32,5 @@ private:
 };
 
 } // namespace door
+} // namespace tsql
 } // namespace duckdb

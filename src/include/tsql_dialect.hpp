@@ -12,6 +12,9 @@ namespace duckdb {
 class ClientContext;
 struct CompiledGrammar;
 
+namespace tsql {
+namespace parser {
+
 //! T-SQL as a DuckDB PEG dialect: DuckDB's grammar plus the T-SQL syntax, transformed into DuckDB's AST.
 //! The statement `TSQL <literal>` reads its text with it; it is never made the session's dialect.
 class TsqlDialect : public DialectExtension {
@@ -99,4 +102,6 @@ QualifiedName TsqlProcedureName(const shared_ptr<CompiledGrammar> &grammar, cons
 //! Maps the T-SQL meaning of a parsed statement onto DuckDB: variables, functions, collations, TOP's position
 void TsqlRewriteStatement(SQLStatement &statement);
 
+} // namespace parser
+} // namespace tsql
 } // namespace duckdb

@@ -10,6 +10,8 @@
 #include <iostream>
 
 using namespace duckdb;
+using namespace duckdb::tsql;
+using namespace duckdb::tsql::door;
 
 static int failures = 0;
 

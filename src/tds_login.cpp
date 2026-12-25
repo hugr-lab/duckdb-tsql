@@ -14,6 +14,7 @@
 #include <openssl/rand.h>
 
 namespace duckdb {
+namespace tsql {
 namespace door {
 
 namespace {
@@ -190,4 +191,5 @@ void RegisterTsqlLoginSecret(ExtensionLoader &loader) {
 }
 
 } // namespace door
+} // namespace tsql
 } // namespace duckdb

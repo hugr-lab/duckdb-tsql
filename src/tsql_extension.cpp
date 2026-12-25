@@ -15,6 +15,7 @@
 #include "duckdb/main/extension/extension_loader.hpp"
 
 namespace duckdb {
+namespace tsql {
 
 namespace {
 
@@ -26,7 +27,7 @@ namespace {
 void TsqlTranspileFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	auto &context = state.GetContext();
 	UnaryExecutor::Execute<string_t, string_t>(args.data[0], result, args.size(), [&](string_t batch) {
-		auto statements = TsqlParse(context, batch.GetString());
+		auto statements = parser::TsqlParse(context, batch.GetString());
 		string text;
 		for (auto &statement : statements) {
 			if (!text.empty()) {
@@ -105,13 +106,16 @@ void TsqlVersionFunction(DataChunk &args, ExpressionState &state, Vector &result
 	result.Reference(Value(TsqlExtension().Version()), count_t(args.size()));
 }
 
-void LoadInternal(ExtensionLoader &loader) {
-	auto &config = DBConfig::GetConfig(loader.GetDatabaseInstance());
-	DialectExtension::Register(config, make_shared_ptr<TsqlDialect>());
-	DialectExtension::Register(config, make_shared_ptr<TsqlDialect>(TsqlDialect::NAME_QUOTED_IDENTIFIER_OFF, false));
-	DialectExtension::Register(config, make_shared_ptr<TsqlDeclarationsDialect>());
+} // namespace
 
-	RegisterTsqlStatement(loader);
+static void LoadInternal(ExtensionLoader &loader) {
+	auto &config = DBConfig::GetConfig(loader.GetDatabaseInstance());
+	DialectExtension::Register(config, make_shared_ptr<parser::TsqlDialect>());
+	DialectExtension::Register(
+	    config, make_shared_ptr<parser::TsqlDialect>(parser::TsqlDialect::NAME_QUOTED_IDENTIFIER_OFF, false));
+	DialectExtension::Register(config, make_shared_ptr<parser::TsqlDeclarationsDialect>());
+
+	parser::RegisterTsqlStatement(loader);
 
 	RegisterTypes(loader);
 	RegisterTsqlVarchar(loader);
@@ -126,10 +130,10 @@ void LoadInternal(ExtensionLoader &loader) {
 	loader.RegisterFunction(global);
 }
 
-} // namespace
+} // namespace tsql
 
 void TsqlExtension::Load(ExtensionLoader &loader) {
-	LoadInternal(loader);
+	tsql::LoadInternal(loader);
 }
 
 std::string TsqlExtension::Name() {
@@ -149,6 +153,6 @@ std::string TsqlExtension::Version() const {
 extern "C" {
 
 DUCKDB_CPP_EXTENSION_ENTRY(tsql, loader) {
-	duckdb::LoadInternal(loader);
+	duckdb::tsql::LoadInternal(loader);
 }
 }

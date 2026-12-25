@@ -26,6 +26,8 @@
 #include "duckdb/common/operator/cast_operators.hpp"
 
 namespace duckdb {
+namespace tsql {
+namespace parser {
 
 namespace {
 
@@ -862,4 +864,6 @@ vector<unique_ptr<SQLStatement>> TsqlParse(ClientContext &context, const string 
 	return result;
 }
 
+} // namespace parser
+} // namespace tsql
 } // namespace duckdb

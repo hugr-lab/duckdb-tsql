@@ -15,6 +15,7 @@
 #include "duckdb/parser/tableref/emptytableref.hpp"
 
 namespace duckdb {
+namespace tsql {
 namespace door {
 
 namespace {
@@ -61,12 +62,12 @@ string RequireText(const TdsCall &call, idx_t position, const string &name) {
 }
 
 //! The declarations may be missing or NULL
-vector<TsqlVariable> Variables(const TsqlGrammars &grammars, const TdsCall &call, idx_t position) {
+vector<parser::TsqlVariable> Variables(const parser::TsqlGrammars &grammars, const TdsCall &call, idx_t position) {
 	auto argument = FindArgument(call, position, "params");
 	if (!argument || argument->value.IsNull()) {
 		return {};
 	}
-	return ParseTsqlVariables(grammars, argument->value.ToString());
+	return parser::ParseTsqlVariables(grammars, argument->value.ToString());
 }
 
 int32_t RequireHandle(const TdsCall &call) {
@@ -152,7 +153,7 @@ void WithText(const string &text, const std::function<void()> &run) {
 	}
 }
 
-void CheckDeclared(const SQLStatement &statement, const vector<TsqlVariable> &variables) {
+void CheckDeclared(const SQLStatement &statement, const vector<parser::TsqlVariable> &variables) {
 	if (statement.named_param_map.empty()) {
 		return;
 	}
@@ -167,20 +168,20 @@ void CheckDeclared(const SQLStatement &statement, const vector<TsqlVariable> &va
 	}
 }
 
-void DescribeVariables(SQLStatement &statement, const vector<TsqlVariable> &variables,
+void DescribeVariables(SQLStatement &statement, const vector<parser::TsqlVariable> &variables,
                        optional_ptr<vector<string>> undeclared) {
 	if (!undeclared) {
 		CheckDeclared(statement, variables);
 	}
-	vector<TsqlArgument> arguments;
+	vector<parser::TsqlArgument> arguments;
 	for (auto &variable : variables) {
-		TsqlArgument argument;
+		parser::TsqlArgument argument;
 		argument.name = Identifier(variable.name);
 		argument.value = make_uniq<CastExpression>(variable.type, ConstantExpression::FromValue(Value()));
 		arguments.push_back(std::move(argument));
 	}
-	TsqlReplaceVariables(statement, arguments, undeclared);
-	TsqlNumberParameters(statement);
+	parser::TsqlReplaceVariables(statement, arguments, undeclared);
+	parser::TsqlNumberParameters(statement);
 }
 
 TdsValues UsedValues(const identifier_map_t<idx_t> &parameters, const TdsValues &values) {
@@ -257,9 +258,9 @@ uint32_t TdsWorker::Procedure(const TdsCall &call, optional<int32_t> &handle, Td
 			RequireArgument(call, 0, "statement");
 		}
 		auto text = TextOf(call.arguments[0], "statement");
-		vector<TsqlVariable> variables;
+		vector<parser::TsqlVariable> variables;
 		if (call.arguments.size() > 1 && !call.arguments[1].value.IsNull()) {
-			variables = ParseTsqlVariables(session.grammars, call.arguments[1].value.ToString());
+			variables = parser::ParseTsqlVariables(session.grammars, call.arguments[1].value.ToString());
 		}
 		ExecuteText(text, variables, BindTdsArguments(variables, call.arguments, 2), answer);
 	} else if (IsPrepared(name)) {
@@ -314,7 +315,7 @@ uint32_t TdsWorker::PrepareCall(const TdsCall &call, optional<int32_t> &handle, 
 	return error;
 }
 
-void TdsWorker::ExecuteText(const string &text, const vector<TsqlVariable> &variables, const TdsValues &values,
+void TdsWorker::ExecuteText(const string &text, const vector<parser::TsqlVariable> &variables, const TdsValues &values,
                             TdsAnswer &answer) {
 	auto done = Statements(text, variables, values, TdsDone::IN_PROCEDURE, answer);
 	answer.tokens.WriteDone(done.status | TDS_DONE_MORE, done.command, done.rows, done.token);
@@ -331,7 +332,7 @@ void TdsWorker::CallByName(const TdsCall &call, TdsAnswer &answer) {
 		text += qualifier.empty() ? "" : InBrackets(qualifier.GetIdentifierName()) + ".";
 	}
 	text += InBrackets(call.name.Name().GetIdentifierName());
-	vector<TsqlVariable> variables;
+	vector<parser::TsqlVariable> variables;
 	TdsValues values;
 	for (idx_t i = 0; i < call.arguments.size(); i++) {
 		auto &argument = call.arguments[i];
@@ -341,7 +342,7 @@ void TdsWorker::CallByName(const TdsCall &call, TdsAnswer &answer) {
 		if (argument.output) {
 			throw TdsError(50000, "OUTPUT parameters are not supported (@" + argument.name + ").");
 		}
-		TsqlVariable variable;
+		parser::TsqlVariable variable;
 		variable.name = "tsql_argument_" + to_string(i);
 		variable.type = argument.value.type();
 		text += (variables.empty() ? " " : ", ");
@@ -502,7 +503,7 @@ TdsWorker::Done TdsWorker::FormatOnly(TdsDuckConnection &duck, unique_ptr<SQLSta
 	return {TDS_DONE_COUNT, COMMAND_SELECT, 0};
 }
 
-void TdsWorker::DescribeResult(const string &text, const vector<TsqlVariable> &variables, TdsAnswer &answer) {
+void TdsWorker::DescribeResult(const string &text, const vector<parser::TsqlVariable> &variables, TdsAnswer &answer) {
 	vector<LogicalType> types;
 	vector<string> names;
 	{
@@ -522,7 +523,8 @@ void TdsWorker::DescribeResult(const string &text, const vector<TsqlVariable> &v
 	WriteTable(DescribeTdsResult(types, names, utf8), answer);
 }
 
-void TdsWorker::DescribeParameters(const string &text, const vector<TsqlVariable> &variables, TdsAnswer &answer) {
+void TdsWorker::DescribeParameters(const string &text, const vector<parser::TsqlVariable> &variables,
+                                   TdsAnswer &answer) {
 	vector<LogicalType> types;
 	vector<string> names;
 	{
@@ -569,4 +571,5 @@ void TdsWorker::DescribeParameters(const string &text, const vector<TsqlVariable
 }
 
 } // namespace door
+} // namespace tsql
 } // namespace duckdb

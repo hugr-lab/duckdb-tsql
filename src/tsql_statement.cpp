@@ -16,6 +16,8 @@
 #include "duckdb/planner/extension_callback.hpp"
 
 namespace duckdb {
+namespace tsql {
+namespace parser {
 
 namespace {
 
@@ -178,4 +180,6 @@ void RegisterTsqlStatement(ExtensionLoader &loader) {
 	}
 }
 
+} // namespace parser
+} // namespace tsql
 } // namespace duckdb

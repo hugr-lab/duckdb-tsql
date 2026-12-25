@@ -6,6 +6,7 @@ namespace duckdb {
 
 class ExtensionLoader;
 
+namespace tsql {
 namespace door {
 
 //! CREATE SECRET (TYPE tsql_login, USER, PASSWORD | VERIFIER, CLAIMS): who may sign in to a door
@@ -22,4 +23,5 @@ bool CheckTsqlLogin(ClientContext &context, const string &user, const string &pa
                     optional_ptr<TdsClaims> claims = nullptr);
 
 } // namespace door
+} // namespace tsql
 } // namespace duckdb

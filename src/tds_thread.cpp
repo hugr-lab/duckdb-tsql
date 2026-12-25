@@ -24,6 +24,7 @@
 #endif
 
 namespace duckdb {
+namespace tsql {
 namespace door {
 
 namespace {
@@ -125,4 +126,5 @@ void TdsThread::Join() {
 }
 
 } // namespace door
+} // namespace tsql
 } // namespace duckdb

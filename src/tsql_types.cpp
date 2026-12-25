@@ -16,6 +16,7 @@
 #include "duckdb/parser/parsed_data/create_type_info.hpp"
 
 namespace duckdb {
+namespace tsql {
 
 namespace {
 
@@ -319,4 +320,5 @@ void RegisterTsqlVarchar(ExtensionLoader &loader) {
 	RegisterLength(loader);
 }
 
+} // namespace tsql
 } // namespace duckdb

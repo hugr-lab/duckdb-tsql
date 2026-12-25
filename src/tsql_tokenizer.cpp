@@ -3,6 +3,8 @@
 #include "duckdb/common/string_util.hpp"
 
 namespace duckdb {
+namespace tsql {
+namespace parser {
 
 namespace {
 
@@ -353,4 +355,6 @@ bool TsqlTokenizer::TokenizeInput(TokenizerBehavior &behavior) const {
 	return result;
 }
 
+} // namespace parser
+} // namespace tsql
 } // namespace duckdb

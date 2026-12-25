@@ -16,6 +16,7 @@
 #include "duckdb/parser/statement/set_statement.hpp"
 
 namespace duckdb {
+namespace tsql {
 namespace door {
 
 namespace {
@@ -237,9 +238,9 @@ bool IsRollback(const SQLStatement &statement) {
 }
 
 //! ROLLBACK, or IF @@TRANCOUNT > 0 ROLLBACK
-bool StartsWithRollback(const TsqlGrammars &grammars, const string &text) {
+bool StartsWithRollback(const parser::TsqlGrammars &grammars, const string &text) {
 	try {
-		auto statements = TsqlRead(grammars.batch, text);
+		auto statements = parser::TsqlRead(grammars.batch, text);
 		return !statements.empty() && IsRollback(*statements[0]);
 	} catch (std::exception &) {
 		// the error is for the one who runs it
@@ -598,7 +599,7 @@ private:
 	string database;
 };
 
-TdsWorker::Done TdsWorker::Statements(const string &text, const vector<TsqlVariable> &variables,
+TdsWorker::Done TdsWorker::Statements(const string &text, const vector<parser::TsqlVariable> &variables,
                                       const TdsValues &values, TdsDone token, TdsAnswer &answer) {
 	Done done {0, COMMAND_NONE, 0, token};
 	statement_type = StatementType::INVALID_STATEMENT;
@@ -661,7 +662,7 @@ TdsWorker::Done TdsWorker::Statement(unique_ptr<SQLStatement> statement, const T
 				return Done();
 			}
 		}
-		return Transaction(statement->Cast<TsqlTransactionStatement>(), answer);
+		return Transaction(statement->Cast<parser::TsqlTransactionStatement>(), answer);
 	}
 	Place place(*this, answer);
 	if (!place.duck) {
@@ -672,7 +673,7 @@ TdsWorker::Done TdsWorker::Statement(unique_ptr<SQLStatement> statement, const T
 		if (uses) {
 			return Done {0, CommandOf(type), 0};
 		}
-		vector<TsqlVariable> variables;
+		vector<parser::TsqlVariable> variables;
 		for (auto &value : values) {
 			variables.push_back({value.first.GetIdentifierName(), value.second.GetValue().type(), {}});
 		}
@@ -878,7 +879,7 @@ void TdsWorker::Rollback(TdsDuckConnection &duck, const string &name, TdsAnswer 
 	Ended(duck, ENVIRONMENT_ROLLBACK, answer);
 }
 
-TdsWorker::Done TdsWorker::Transaction(TsqlTransactionStatement &statement, TdsAnswer &answer) {
+TdsWorker::Done TdsWorker::Transaction(parser::TsqlTransactionStatement &statement, TdsAnswer &answer) {
 	Place place(*this, answer, [&] { return IsRollback(statement); });
 	if (!place.duck) {
 		return Done {0, COMMAND_NONE, 0};
@@ -956,4 +957,5 @@ TdsWorker::Done TdsWorker::Transaction(const TdsTransactionRequest &request, Tds
 }
 
 } // namespace door
+} // namespace tsql
 } // namespace duckdb
