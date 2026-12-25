@@ -30,16 +30,18 @@ SELECT * FROM tsql_execute('SELECT id FROM orders WHERE id = @id', {'id': 42});
 ```
 
 - A `GrammarExtension` named `tsql` adds the rule to `Statement`: `TsqlStatement <- 'TSQL' StringLiteral
-  Parens(List(NamedParameter))?`. It works with acl's grammar in either order.
+  Parens(List(TsqlArgument))?`, `TsqlArgument <- TypeFuncName ':=' Expression`. The literal is `'...'`, `N'...'` or
+  `$tag$...$tag$`. It works with acl's grammar in either order.
 - The extension adds `tsql` to `active_grammar_extensions` of each connection, those open at load included, and keeps what
   is there. `allow_parser_override_extension` is no longer needed.
 - **Why a literal.** DuckDB gives a composed grammar its default tokenizer, which fails on `[it's]`, `[a;b]` and `#t`.
   Inside the literal the dialect's own tokenizer reads. DuckDB's hook for quoted names (`IsQuotedIdentifierDelimiter`)
   cannot replace it: it closes a name with the character that opened it.
 - **The result.** One statement is returned as it is. Several become one `MultiStatement`, in order; the caller runs its
-  parts. As a plain query DuckDB refuses it when a part before the last returns rows.
+  parts. As a plain query DuckDB refuses it when a part before the last returns rows or a part is a transaction's.
 - `TSQL <batch>` without a literal is gone. `SET current_dialect = 'tsql'` stays for reading T-SQL by hand.
-- An error's position is given within the client's text, also for errors found after parsing.
+- An error's position is that in the whole query, also for errors found after parsing; the door gives it within the client's
+  text. In `'...'` each `''` moves the places after it by one; `$tag$` is exact.
 
 ### Parameters
 
@@ -88,7 +90,7 @@ What is read by hand today and what replaces it:
 
 The checks behind the declarations stay as they are: the errors 131, 134, 1001, 1002, 2715, 2716 and 2717. A probe of the
 rule agreed with today's reader on 43 of 49 types. `double precision` only the rule can read. The other five are the
-dialect's gaps, also in `CAST`, and are closed here:
+dialect's gaps, also in `CAST`, and are closed here, with one found in step 1:
 
 | Type | The dialect today | SQL Server |
 | --- | --- | --- |
@@ -96,6 +98,7 @@ dialect's gaps, also in `CAST`, and are closed here:
 | `binary(n)`, `varbinary(n)` | an error | allowed |
 | `sys.int` | an error | `int` |
 | `timestamp` | a date and time | `rowversion`, 8 bytes |
+| `[float]`, `[bit]`, `[tinyint]`, `[nvarchar](max)`: names in brackets, as SSMS writes them | 4 bytes, a bit string, signed, an error | the same types as without brackets |
 
 ### Assignments
 
@@ -131,12 +134,12 @@ statement of the batch then names the variables its result goes to, and the door
 The literal costs nothing measurable. A plan is made again at each run only when a column's type is unknown without the
 value.
 
-**Not checked yet**: `tsql_execute`, the two dialects for `QUOTED_IDENTIFIER`, and the rules for `;1` and the types above.
+**Not checked yet**: `tsql_execute`, the two dialects for `QUOTED_IDENTIFIER`, and the rule for `;1`.
 The probe with acl gave the same answers on its builds of 2026-12-09, 2026-12-24 and 2026-12-25.
 
 ## Steps
 
-1. The statement, the closed gaps in types; the marker goes, the tests move to the literal.
+1. The statement, the closed gaps in types; the marker goes, the tests move to the literal. **Done.**
 2. The door on the statement; the declarations and names by rules; the hand-written readers go.
 3. `tsql_execute`.
 

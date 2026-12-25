@@ -2,6 +2,7 @@
 
 #include "duckdb/common/optional.hpp"
 #include "duckdb/common/types/value.hpp"
+#include "duckdb/parser/parsed_expression.hpp"
 #include "duckdb/parser/sql_statement.hpp"
 
 namespace duckdb {
@@ -22,5 +23,17 @@ vector<TsqlVariable> ParseTsqlVariables(const string &declarations);
 //! time
 void TsqlDeclareVariables(SQLStatement &statement, const vector<TsqlVariable> &variables,
                           optional_ptr<vector<string>> undeclared = nullptr);
+
+//! name := value beside a TSQL statement
+struct TsqlArgument {
+	Identifier name;
+	unique_ptr<ParsedExpression> value;
+};
+
+//! Puts the values in the place of the variables. One without a value is an error
+void TsqlReplaceVariables(SQLStatement &statement, const vector<TsqlArgument> &arguments);
+
+//! Lists the statement's parameters in it, as DuckDB's parser does
+void TsqlNumberParameters(SQLStatement &statement);
 
 } // namespace duckdb

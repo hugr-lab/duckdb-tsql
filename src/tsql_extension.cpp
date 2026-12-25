@@ -2,6 +2,7 @@
 #include "tds_door.hpp"
 #include "tds_session.hpp"
 #include "tsql_dialect.hpp"
+#include "tsql_statement.hpp"
 #include "tsql_types.hpp"
 
 #include "duckdb/common/string_util.hpp"
@@ -12,43 +13,10 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
-#include "duckdb/parser/parser_extension.hpp"
 
 namespace duckdb {
 
 namespace {
-
-//===--------------------------------------------------------------------===//
-// TSQL <batch>
-//===--------------------------------------------------------------------===//
-
-//! The offset of the batch after a leading `TSQL` word, or no value when the query does not start with it
-optional_idx TsqlPrefix(const string &query) {
-	idx_t i = 0;
-	while (i < query.size() && StringUtil::CharacterIsSpace(query[i])) {
-		i++;
-	}
-	if (i + 4 > query.size() || !StringUtil::CIEquals(query.substr(i, 4), "tsql")) {
-		return optional_idx();
-	}
-	i += 4;
-	if (i < query.size() && !StringUtil::CharacterIsSpace(query[i])) {
-		return optional_idx();
-	}
-	return i;
-}
-
-ParserOverrideResult TsqlParserOverride(ParserExtensionInfo *, const string &query, ParserOptions &options) {
-	auto batch_start = TsqlPrefix(query);
-	if (!batch_start.IsValid() || !options.context) {
-		return ParserOverrideResult();
-	}
-	try {
-		return ParserOverrideResult(TsqlParse(*options.context, options, query.substr(batch_start.GetIndex())));
-	} catch (std::exception &ex) {
-		return ParserOverrideResult(ex);
-	}
-}
 
 //===--------------------------------------------------------------------===//
 // Functions
@@ -141,9 +109,7 @@ void LoadInternal(ExtensionLoader &loader) {
 	auto &config = DBConfig::GetConfig(loader.GetDatabaseInstance());
 	DialectExtension::Register(config, make_shared_ptr<TsqlDialect>());
 
-	ParserExtension parser_extension;
-	parser_extension.parser_override = TsqlParserOverride;
-	ParserExtension::Register(config, parser_extension);
+	RegisterTsqlStatement(loader);
 
 	RegisterTypes(loader);
 	RegisterTsqlVarchar(loader);

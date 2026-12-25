@@ -213,54 +213,117 @@ arena_ptr<TransformResultValue> FinalizeConvert(PEGTransformer &transformer, Par
 }
 
 //===--------------------------------------------------------------------===//
-// Types: bit is boolean, float and tinyint are not DuckDB's, (MAX) is a length
+// Types: bit is boolean, float and tinyint are not DuckDB's, (MAX) is a length. [float] is float
 //===--------------------------------------------------------------------===//
 
+using type_modifiers_t = vector<unique_ptr<ParsedExpression>>;
+
 unique_ptr<ParsedExpression> TypeNamed(const char *name) {
-	return make_uniq<TypeExpression>(Identifier(name), vector<unique_ptr<ParsedExpression>>());
+	return make_uniq<TypeExpression>(Identifier(name), type_modifiers_t());
 }
 
-// BitType <- 'BIT': T-SQL bit is a boolean
-arena_ptr<TransformResultValue> FinalizeBitType(PEGTransformer &transformer, ParseResult &parse_result) {
-	return transformer.MakeResult<unique_ptr<ParsedExpression>>(TypeNamed("BOOLEAN"));
-}
-
-int32_t TypeNumber(PEGTransformer &transformer, ParseResult &number, const char *type, int32_t from, int32_t to) {
-	auto text = transformer.Transform<unique_ptr<ParsedExpression>>(number)->ToString();
+//! The number in brackets after a type's name, `missing` when there is none
+int32_t TypeNumber(const type_modifiers_t &modifiers, const string &type, int32_t from, int32_t to, int32_t missing) {
+	if (modifiers.empty()) {
+		return missing;
+	}
+	auto text = modifiers[0]->ToString();
 	int32_t result;
-	if (!TryCast::Operation<string_t, int32_t>(string_t(text), result, true) || result < from || result > to) {
-		throw ParserException("%s(%s): the number has to be from %d to %d", type, text, from, to);
+	if (modifiers.size() > 1 || !TryCast::Operation<string_t, int32_t>(string_t(text), result, true) || result < from ||
+	    result > to) {
+		throw ParserException("%s(%s): the number has to be from %d to %d", StringUtil::Lower(type), text, from, to);
 	}
 	return result;
 }
 
-// FloatType <- 'FLOAT' Parens(NumberLiteral)?: 8 bytes unless the precision fits in 4
-arena_ptr<TransformResultValue> FinalizeFloatType(PEGTransformer &transformer, ParseResult &parse_result) {
-	vector<reference<ParseResult>> numbers;
-	CollectNamed(parse_result, "NumberLiteral", numbers);
-	int32_t precision = 53;
-	if (!numbers.empty()) {
-		precision = TypeNumber(transformer, numbers[0], "float", 1, 53);
+//! A type of SQL Server by its name, where DuckDB has another type of that name or refuses the number after it
+unique_ptr<ParsedExpression> SystemType(const Identifier &name, type_modifiers_t modifiers) {
+	auto type = StringUtil::Upper(name.GetIdentifierName());
+	if (type == "BIT") {
+		return TypeNamed("BOOLEAN");
 	}
-	return transformer.MakeResult<unique_ptr<ParsedExpression>>(TypeNamed(precision < 25 ? "REAL" : "DOUBLE"));
+	if (type == "TINYINT") {
+		return TypeNamed("UTINYINT");
+	}
+	if (type == "FLOAT") {
+		// 8 bytes unless the precision fits in 4
+		return TypeNamed(TypeNumber(modifiers, type, 1, 53, 53) < 25 ? "REAL" : "DOUBLE");
+	}
+	if (type == "DECIMAL" || type == "DEC" || type == "NUMERIC") {
+		// without a precision (18,0), where DuckDB takes (18,3)
+		if (modifiers.empty()) {
+			modifiers.push_back(ConstantExpression::Integer(18));
+		}
+		return make_uniq<TypeExpression>(Identifier("DECIMAL"), std::move(modifiers));
+	}
+	if (type == "TIME") {
+		// DuckDB keeps microseconds, as for datetime2(n)
+		TypeNumber(modifiers, type, 0, 7, 7);
+		return TypeNamed("TIME");
+	}
+	if (type == "TIMESTAMP") {
+		// rowversion: 8 bytes, no time
+		return TypeNamed("BLOB");
+	}
+	if (type == "BINARY" || type == "VARBINARY") {
+		// the length is dropped, as that of varchar(n)
+		TypeNumber(modifiers, type, 1, 8000, 1);
+		return TypeNamed("BLOB");
+	}
+	return make_uniq<TypeExpression>(name, std::move(modifiers));
 }
 
-// TsqlTimeType <- 'TIME' '(' NumberLiteral ')': DuckDB keeps microseconds, as for datetime2(n)
-arena_ptr<TransformResultValue> FinalizeTimeType(PEGTransformer &transformer, ParseResult &parse_result) {
-	TypeNumber(transformer, parse_result.Cast<ListParseResult>().GetChild(2), "time", 0, 7);
-	return transformer.MakeResult<unique_ptr<ParsedExpression>>(TypeNamed("TIME"));
+type_modifiers_t TypeModifiers(PEGTransformer &transformer, ParseResult &type) {
+	auto modifiers = OptionalChild(type.Cast<ListParseResult>(), 1);
+	return modifiers ? transformer.Transform<type_modifiers_t>(*modifiers) : type_modifiers_t();
 }
 
-// TsqlTinyintType <- 'TINYINT': from 0 to 255
-arena_ptr<TransformResultValue> FinalizeTinyintType(PEGTransformer &transformer, ParseResult &parse_result) {
-	return transformer.MakeResult<unique_ptr<ParsedExpression>>(TypeNamed("UTINYINT"));
+// BitType <- 'BIT'
+arena_ptr<TransformResultValue> FinalizeBitType(PEGTransformer &transformer, ParseResult &parse_result) {
+	return transformer.MakeResult<unique_ptr<ParsedExpression>>(SystemType(Identifier("BIT"), type_modifiers_t()));
 }
 
-// TsqlMaxType <- TsqlMaxTypeName '(' 'MAX' ')'
+// TsqlTimestampType <- 'TIMESTAMP'
+arena_ptr<TransformResultValue> FinalizeTimestampType(PEGTransformer &transformer, ParseResult &parse_result) {
+	return transformer.MakeResult<unique_ptr<ParsedExpression>>(
+	    SystemType(Identifier("TIMESTAMP"), type_modifiers_t()));
+}
+
+// 'FLOAT' TypeModifiers? and others whose names are keywords of DuckDB's grammar
+arena_ptr<TransformResultValue> FinalizeKeywordType(PEGTransformer &transformer, ParseResult &parse_result) {
+	auto name = MatchedKeyword(parse_result.Cast<ListParseResult>().GetChild(0));
+	return transformer.MakeResult<unique_ptr<ParsedExpression>>(
+	    SystemType(Identifier(name), TypeModifiers(transformer, parse_result)));
+}
+
+bool IsSystemType(const QualifiedName &name) {
+	return name.Catalog().empty() && (name.Schema().empty() || name.Schema() == Identifier("sys"));
+}
+
+// QualifiedSimpleType <- QualifiedTypeName TypeModifiers?: tinyint, [float], [sys].[int]
+arena_ptr<TransformResultValue> FinalizeNamedType(PEGTransformer &transformer, ParseResult &parse_result) {
+	auto name = transformer.Transform<QualifiedName>(parse_result.Cast<ListParseResult>().GetChild(0));
+	auto modifiers = TypeModifiers(transformer, parse_result);
+	return transformer.MakeResult<unique_ptr<ParsedExpression>>(
+	    IsSystemType(name) ? SystemType(name.Name(), std::move(modifiers))
+	                       : unique_ptr<ParsedExpression>(make_uniq<TypeExpression>(name, std::move(modifiers))));
+}
+
+// TsqlMaxType <- 'VARCHAR' '(' 'MAX' ')'
 arena_ptr<TransformResultValue> FinalizeMaxType(PEGTransformer &transformer, ParseResult &parse_result) {
-	auto &list = parse_result.Cast<ListParseResult>();
-	auto name = MatchedKeyword(list.GetChild(0));
-	return transformer.MakeResult<unique_ptr<ParsedExpression>>(TypeNamed(name == "VARBINARY" ? "BLOB" : "VARCHAR"));
+	return transformer.MakeResult<unique_ptr<ParsedExpression>>(TypeNamed("VARCHAR"));
+}
+
+// TsqlNamedMaxType <- QualifiedTypeName '(' 'MAX' ')': nvarchar(max), [varbinary](max)
+arena_ptr<TransformResultValue> FinalizeNamedMaxType(PEGTransformer &transformer, ParseResult &parse_result) {
+	auto name = transformer.Transform<QualifiedName>(parse_result.Cast<ListParseResult>().GetChild(0));
+	auto type = StringUtil::Upper(name.Name().GetIdentifierName());
+	bool binary = type == "VARBINARY";
+	if (!IsSystemType(name) || (!binary && type != "VARCHAR" && type != "NVARCHAR")) {
+		throw ParserException("%s(max): only varchar, nvarchar and varbinary have the length max",
+		                      name.Name().GetIdentifierName());
+	}
+	return transformer.MakeResult<unique_ptr<ParsedExpression>>(TypeNamed(binary ? "BLOB" : "VARCHAR"));
 }
 
 //===--------------------------------------------------------------------===//
@@ -539,13 +602,16 @@ void TsqlDialect::ApplyGrammarChanges(GrammarChangesInput &input) {
 
 	// types
 	grammar.ReplaceRule("BitType <- 'BIT'", Start<FinalizeBitType>);
-	grammar.ReplaceRule("FloatType <- 'FLOAT' Parens(NumberLiteral)?", Start<FinalizeFloatType>);
-	grammar.AddRule("TsqlTimeType <- 'TIME' '(' NumberLiteral ')'", Start<FinalizeTimeType>);
-	grammar.PrependChoice("TypeVariations", "TsqlTimeType");
-	grammar.AddRule("TsqlTinyintType <- 'TINYINT'", Start<FinalizeTinyintType>);
-	grammar.PrependChoice("TypeVariations", "TsqlTinyintType");
-	grammar.AddRule("TsqlMaxType <- TsqlMaxTypeName '(' 'MAX' ')'", Start<FinalizeMaxType>);
-	grammar.AddRule("TsqlMaxTypeName <- 'VARCHAR' / 'NVARCHAR' / 'VARBINARY'");
+	for (string name : {"FloatType <- 'FLOAT'", "DecimalType <- 'DECIMAL'", "DecType <- 'DEC'",
+	                    "NumericModType <- 'NUMERIC'", "TimeType <- 'TIME'"}) {
+		grammar.ReplaceRule(name + " TypeModifiers?", Start<FinalizeKeywordType>);
+	}
+	grammar.AddRule("TsqlTimestampType <- 'TIMESTAMP'", Start<FinalizeTimestampType>);
+	grammar.PrependChoice("TypeVariations", "TsqlTimestampType");
+	grammar.SetTransformProcess("QualifiedSimpleType", Start<FinalizeNamedType>);
+	grammar.AddRule("TsqlNamedMaxType <- QualifiedTypeName '(' 'MAX' ')'", Start<FinalizeNamedMaxType>);
+	grammar.PrependChoice("TypeVariations", "TsqlNamedMaxType");
+	grammar.AddRule("TsqlMaxType <- 'VARCHAR' '(' 'MAX' ')'", Start<FinalizeMaxType>);
 	grammar.PrependChoice("TypeVariations", "TsqlMaxType");
 
 	// EXEC[UTE] procedure

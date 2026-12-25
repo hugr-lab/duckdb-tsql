@@ -1,7 +1,7 @@
 # duckdb-tsql - Development Guidelines
 
 **T-SQL for DuckDB.** One extension, `tsql`: a dialect for DuckDB's PEG parser that parses T-SQL into DuckDB's own
-AST (a batch starts with the marker `TSQL`), and a TDS server - the door - so that a SQL Server linked server, SSMS,
+AST (a batch is the statement `TSQL <literal>`), and a TDS server - the door - so that a SQL Server linked server, SSMS,
 sqlcmd, Elastic Query and Power BI talk to DuckDB as to a SQL Server. It serves on its own, as quack does; duckdb-acl
 joins through a C++ contract (spec 002).
 
@@ -36,6 +36,7 @@ the function catalog in `functions/`).
 src/
   tsql_extension.cpp     # entry: the dialect, tsql_transpile, the T-SQL types and functions
   tsql_tokenizer.cpp     # lexical rewrites ([name], @v, #t, 0x..) with offsets mapped back to the source
+  tsql_statement.cpp     # TSQL <literal> [(a := 1)]: the rule in DuckDB's grammar, on every connection (spec 004)
   tsql_dialect.cpp       # the grammar delta on DuckDB's PEG grammar
   tsql_rewriter.cpp      # the AST rewrites: TOP, variables, collations, function mappings
   tsql_types.cpp         # MSSQL_VARCHAR(n): its casts and common type; tsql_length

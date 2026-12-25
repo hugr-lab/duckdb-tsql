@@ -5,10 +5,7 @@
 require tsql
 
 statement ok
-SET allow_parser_override_extension = 'fallback'
-
-statement ok
-TSQL CREATE TABLE types(a float, b float(24), c float(25), d real, e tinyint, f sql_variant)
+TSQL $$CREATE TABLE types(a float, b float(24), c float(25), d real, e tinyint, f sql_variant)$$
 
 query II
 SELECT column_name, column_type FROM (DESCRIBE types)
@@ -21,12 +18,12 @@ e	UTINYINT
 f	sql_variant
 
 query II
-TSQL SELECT CAST(0.1 AS float) + CAST(0.2 AS float), CONVERT(tinyint, 255)
+TSQL $$SELECT CAST(0.1 AS float) + CAST(0.2 AS float), CONVERT(tinyint, 255)$$
 ----
 0.30000000000000004	255
 
 statement error
-TSQL SELECT CAST(-1 AS tinyint)
+TSQL $$SELECT CAST(-1 AS tinyint)$$
 ----
 Conversion Error
 
@@ -36,7 +33,7 @@ SELECT tsql_transpile('SELECT CAST(1 AS float(54))')
 float(54): the number has to be from 1 to 53
 
 query I
-TSQL SELECT CAST('03:04:05.123456' AS time(6))
+TSQL $$SELECT CAST('03:04:05.123456' AS time(6))$$
 ----
 03:04:05.123456
 
@@ -47,13 +44,13 @@ time(8): the number has to be from 0 to 7
 
 # a value keeps its own type
 statement ok
-TSQL INSERT INTO types(f) SELECT CAST(5 AS int) UNION ALL SELECT N'text' UNION ALL SELECT NULL
+TSQL $$INSERT INTO types(f) SELECT CAST(5 AS int) UNION ALL SELECT N'text' UNION ALL SELECT NULL$$
 
 statement ok
-TSQL CREATE TABLE variants(id int, v sql_variant)
+TSQL $$CREATE TABLE variants(id int, v sql_variant)$$
 
 statement ok
-TSQL INSERT INTO variants VALUES (1, 5) INSERT INTO variants VALUES (2, N'text') INSERT INTO variants VALUES (3, CAST(1.50 AS decimal(5,2))) INSERT INTO variants VALUES (4, NULL)
+TSQL $$INSERT INTO variants VALUES (1, 5) INSERT INTO variants VALUES (2, N'text') INSERT INTO variants VALUES (3, CAST(1.50 AS decimal(5,2))) INSERT INTO variants VALUES (4, NULL)$$
 
 query II
 SELECT variant_typeof(v), v FROM variants ORDER BY id
@@ -70,33 +67,33 @@ statement ok
 INSERT INTO ordered VALUES (2), (NULL), (1)
 
 query I
-TSQL SELECT i FROM ordered ORDER BY i
+TSQL $$SELECT i FROM ordered ORDER BY i$$
 ----
 NULL
 1
 2
 
 query I
-TSQL SELECT i FROM ordered ORDER BY i DESC
+TSQL $$SELECT i FROM ordered ORDER BY i DESC$$
 ----
 2
 1
 NULL
 
 query I
-TSQL SELECT TOP 1 i FROM ordered ORDER BY i
+TSQL $$SELECT TOP 1 i FROM ordered ORDER BY i$$
 ----
 NULL
 
 query II
-TSQL SELECT i, ROW_NUMBER() OVER (ORDER BY i) AS n FROM ordered ORDER BY n
+TSQL $$SELECT i, ROW_NUMBER() OVER (ORDER BY i) AS n FROM ordered ORDER BY n$$
 ----
 NULL	1
 1	2
 2	3
 
 query I
-TSQL SELECT (SELECT TOP 1 i FROM ordered ORDER BY i) AS i UNION ALL SELECT i FROM ordered WHERE i = 1 ORDER BY i
+TSQL $$SELECT (SELECT TOP 1 i FROM ordered ORDER BY i) AS i UNION ALL SELECT i FROM ordered WHERE i = 1 ORDER BY i$$
 ----
 NULL
 1
@@ -108,3 +105,64 @@ SELECT i FROM ordered ORDER BY i
 1
 2
 NULL
+
+# the names in brackets and those of the schema sys are the same types
+foreach type decimal numeric dec [decimal] sys.decimal [sys].[numeric]
+
+query I
+SELECT tsql_transpile('SELECT CAST(1 AS {type})')
+----
+SELECT CAST(1 AS DECIMAL(18))
+
+endloop
+
+foreach type float [float] sys.float [sys].[float] [float](53)
+
+query I
+SELECT tsql_transpile('SELECT CAST(1 AS {type})')
+----
+SELECT CAST(1 AS DOUBLE)
+
+endloop
+
+statement ok
+TSQL $$CREATE TABLE names(a [bit], b [tinyint], c [float](24), d [decimal](9, 2), e [nvarchar](max), f [varbinary](max), g sys.int, h [sys].[int],
+  i sys.sysname, j [time](3), k binary(8), l varbinary(16), m binary, n varbinary, o timestamp, p [timestamp], q rowversion, r [int])$$
+
+query II
+SELECT column_name, column_type FROM (DESCRIBE names)
+----
+a	BOOLEAN
+b	UTINYINT
+c	FLOAT
+d	DECIMAL(9,2)
+e	VARCHAR
+f	BLOB
+g	INTEGER
+h	INTEGER
+i	VARCHAR
+j	TIME
+k	BLOB
+l	BLOB
+m	BLOB
+n	BLOB
+o	BLOB
+p	BLOB
+q	BLOB
+r	INTEGER
+
+statement error
+SELECT tsql_transpile('SELECT CAST(1 AS binary(8001))')
+----
+binary(8001): the number has to be from 1 to 8000
+
+statement error
+SELECT tsql_transpile('SELECT CAST(1 AS [int](max))')
+----
+only varchar, nvarchar and varbinary have the length max
+
+# a type of another schema keeps it
+query I
+SELECT tsql_transpile('SELECT CAST(1 AS dbo.[float])')
+----
+SELECT CAST(1 AS dbo.float)

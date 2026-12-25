@@ -24,7 +24,6 @@ repo:
 docs:
   hello_world: |
     LOAD tsql;
-    SET allow_parser_override_extension = 'fallback';
-    TSQL SELECT TOP 2 ISNULL(NULL, i) AS v FROM range(5) t(i) ORDER BY v DESC
+    TSQL 'SELECT TOP 2 ISNULL(NULL, i) AS v FROM range(5) t(i) ORDER BY v DESC'
   extended_description: |
     Runs T-SQL batches in DuckDB: a dialect for DuckDB's parser turns them into DuckDB's own statements. A TDS server, so that SQL Server linked servers, sqlcmd and the SQL Server drivers can query DuckDB, is being built.

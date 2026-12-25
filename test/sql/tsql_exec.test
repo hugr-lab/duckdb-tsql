@@ -1,13 +1,10 @@
 # name: test/sql/tsql_exec.test
-# description: T-SQL batches run through the TSQL prefix
+# description: T-SQL batches run through the TSQL statement
 # group: [sql]
 
 require tsql
 
 require icu
-
-statement ok
-SET allow_parser_override_extension = 'fallback';
 
 statement ok
 CREATE SCHEMA dbo;
@@ -27,101 +24,94 @@ INSERT INTO dbo.orders VALUES (1, 1, 120, now()), (2, 1, 80, now()), (3, 3, 300,
 
 # per customer: Anna 120+80 over 2 orders (vip), Alice 300 over 1, Bob 20 over 1; TOP 2 after ORDER BY
 query TTTI
-TSQL WITH s AS (SELECT cust_id, SUM(amount) AS total, COUNT(*) AS n FROM dbo.orders GROUP BY cust_id)
+TSQL $$WITH s AS (SELECT cust_id, SUM(amount) AS total, COUNT(*) AS n FROM dbo.orders GROUP BY cust_id)
 SELECT TOP 2 c.[name], ISNULL(s.total, 0) AS total, IIF(s.n > 1, 'vip', 'regular') AS tier, LEN(c.name) AS l
-FROM dbo.customers c LEFT JOIN s ON s.cust_id = c.id ORDER BY total DESC
+FROM dbo.customers c LEFT JOIN s ON s.cust_id = c.id ORDER BY total DESC$$
 ----
 Alice	300.00	regular	5
 Anna	200.00	vip	4
 
 query I
-TSQL WITH outer_cte AS (WITH inner_cte AS (SELECT 1 AS n) SELECT n + 1 AS m FROM inner_cte) SELECT m FROM outer_cte
+TSQL $$WITH outer_cte AS (WITH inner_cte AS (SELECT 1 AS n) SELECT n + 1 AS m FROM inner_cte) SELECT m FROM outer_cte$$
 ----
 2
 
 # customers with an order above 100 that are also among the top order holders
 query T
-TSQL SELECT [name] FROM dbo.customers c
+TSQL $$SELECT [name] FROM dbo.customers c
 WHERE EXISTS (SELECT 1 FROM dbo.orders o WHERE o.cust_id = c.id AND o.amount > 100)
   AND c.id IN (SELECT TOP 10 cust_id FROM dbo.orders ORDER BY amount DESC)
-ORDER BY [name]
+ORDER BY [name]$$
 ----
 Alice
 Anna
 
 # last month: Anna 200 (id 1), Alice 300 (id 3); OFFSET 1 skips Anna
 query IT
-TSQL SELECT a.id, x.total
+TSQL $$SELECT a.id, x.total
 FROM dbo.customers a
 JOIN (SELECT cust_id, SUM(amount) total FROM dbo.orders WHERE created >= DATEADD(month, -1, GETDATE()) GROUP BY cust_id) x
   ON x.cust_id = a.id
-ORDER BY a.id OFFSET 1 ROWS FETCH NEXT 5 ROWS ONLY
+ORDER BY a.id OFFSET 1 ROWS FETCH NEXT 5 ROWS ONLY$$
 ----
 3	300.00
 
 # DELETE without FROM, through a CTE: only order 4 (20) is below 50
 statement ok
-TSQL WITH d AS (SELECT id FROM dbo.orders WHERE amount < 50) DELETE dbo.orders WHERE id IN (SELECT id FROM d)
+TSQL $$WITH d AS (SELECT id FROM dbo.orders WHERE amount < 50) DELETE dbo.orders WHERE id IN (SELECT id FROM d)$$
 
 query I
-TSQL SELECT COUNT(*) FROM dbo.orders
+TSQL $$SELECT COUNT(*) FROM dbo.orders$$
 ----
 3
 
 statement ok
-TSQL MERGE dbo.customers AS t USING (SELECT 4 AS id, N'Dan' AS name) AS s ON t.id = s.id
+TSQL $$MERGE dbo.customers AS t USING (SELECT 4 AS id, N'Dan' AS name) AS s ON t.id = s.id
 WHEN MATCHED THEN UPDATE SET name = s.name
-WHEN NOT MATCHED THEN INSERT (id, name, total) VALUES (s.id, s.name, 0);
+WHEN NOT MATCHED THEN INSERT (id, name, total) VALUES (s.id, s.name, 0);$$
 
 query IT
-TSQL SELECT id, [name] FROM dbo.customers WHERE id = 4
+TSQL $$SELECT id, [name] FROM dbo.customers WHERE id = 4$$
 ----
 4	Dan
 
 # INSERT without INTO, bracket identifiers, N-strings
 statement ok
-TSQL INSERT [dbo].[customers] ([id], [name], [total]) VALUES (5, N'Eve', 10)
+TSQL $$INSERT [dbo].[customers] ([id], [name], [total]) VALUES (5, N'Eve', 10)$$
 
 query T
-TSQL SELECT TOP 1 [name] FROM dbo.customers ORDER BY id DESC
+TSQL $$SELECT TOP 1 [name] FROM dbo.customers ORDER BY id DESC$$
 ----
 Eve
 
 # T-SQL date functions over a fixed date
 query IIII
-TSQL SELECT DATEDIFF(day, CAST('2026-01-01' AS date), CAST('2026-03-01' AS date)),
+TSQL $$SELECT DATEDIFF(day, CAST('2026-01-01' AS date), CAST('2026-03-01' AS date)),
             DATEPART(weekday, CAST('2026-11-01' AS date)),
             DATEPART(month, CAST('2026-11-01' AS date)),
-            DAY(EOMONTH(CAST('2026-02-10' AS date)))
+            DAY(EOMONTH(CAST('2026-02-10' AS date)))$$
 ----
 59	1	11	28
 
 # a word that starts a statement is not an alias, in brackets it is a name
 statement ok
-TSQL CREATE TABLE dbo.words (a int, [delete] int); INSERT INTO dbo.words VALUES (1, 2)
+TSQL $$CREATE TABLE dbo.words (a int, [delete] int); INSERT INTO dbo.words VALUES (1, 2)$$
 
 query I
-TSQL SELECT a FROM dbo.words DELETE FROM dbo.words
+SELECT replace(tsql_transpile('SELECT a FROM dbo.words DELETE FROM dbo.words SELECT 1 AS [update] UPDATE dbo.words SET a = 2'), chr(10), ' ')
 ----
-1
+SELECT a FROM dbo.words; DELETE FROM dbo.words; SELECT 1 AS "update"; UPDATE dbo.words SET a = 2
+
+statement ok
+TSQL $$DELETE FROM dbo.words$$
 
 query I
-SELECT count(*) FROM dbo.words
-----
-0
-
-query I
-TSQL SELECT 1 AS [update] UPDATE dbo.words SET a = 2
-----
-1
-
-query I
-TSQL SELECT [set].[delete] FROM dbo.words [set]
+TSQL $$SELECT [set].[delete] FROM dbo.words [set]$$
 ----
 
 # #t is a temporary table of the session, never an ordinary one
 statement ok
-TSQL CREATE TABLE #t (a int); INSERT INTO #t VALUES (3)
+TSQL $$CREATE TABLE #t (a int); INSERT INTO #t VALUES (3)$$
 
 query IT
 SELECT a, (SELECT temporary::VARCHAR FROM duckdb_tables() WHERE table_name = '#t') FROM "#t"
@@ -135,7 +125,7 @@ global temporary tables
 
 # the body of a view is T-SQL too
 statement ok
-TSQL CREATE VIEW dbo.top_one AS SELECT TOP 1 [name] FROM dbo.customers ORDER BY id
+TSQL $$CREATE VIEW dbo.top_one AS SELECT TOP 1 [name] FROM dbo.customers ORDER BY id$$
 
 query I
 SELECT count(*) FROM dbo.top_one
@@ -147,18 +137,18 @@ statement ok
 CREATE SCHEMA IF NOT EXISTS dbo
 
 statement ok
-TSQL CREATE TABLE dbo.#qualified (a int)
+TSQL $$CREATE TABLE dbo.#qualified (a int)$$
 
 statement ok
-TSQL INSERT INTO tempdb..#qualified VALUES (1)
+TSQL $$INSERT INTO tempdb..#qualified VALUES (1)$$
 
 query I
-TSQL SELECT dbo.#qualified.a FROM [tempdb].[dbo].#qualified
+TSQL $$SELECT dbo.#qualified.a FROM [tempdb].[dbo].#qualified$$
 ----
 1
 
 statement ok
-TSQL DROP TABLE tempdb.dbo.#qualified
+TSQL $$DROP TABLE tempdb.dbo.#qualified$$
 
 # a column named like one keeps its table
 query I

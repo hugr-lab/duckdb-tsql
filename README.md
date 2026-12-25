@@ -5,10 +5,9 @@ server so that SQL Server, Power BI, SSMS and Azure SQL Elastic Query talk to Du
 
 ```sql
 LOAD tsql;
-SET allow_parser_override_extension = 'fallback';
 
-TSQL SELECT TOP 2 [name], ISNULL(total, 0) AS total, IIF(total > 100, 'vip', 'regular') AS tier
-FROM dbo.customers ORDER BY total DESC;
+TSQL $$SELECT TOP 2 [name], ISNULL(total, 0) AS total, IIF(total > 100, 'vip', 'regular') AS tier
+FROM dbo.customers WHERE region = @region ORDER BY total DESC$$ (region := 'north');
 
 SELECT tsql_transpile('SELECT TOP 5 * FROM [dbo].[orders] WHERE created >= DATEADD(month, -1, GETDATE())');
 ```
@@ -22,7 +21,7 @@ CALL tsql_stop('tds://127.0.0.1:1433');
 ```
 
 **Every login has all the rights of the DuckDB instance**, its files and its other secrets included. Until the
-authorization hooks exist, serve only people you would give the process itself.
+platform contract exists (spec 002), serve only people you would give the process itself.
 
 **Status**: a prototype (2026-12). The dialect parses most of T-SQL's query and DML surface (CTEs, subqueries, TOP,
 OFFSET/FETCH, MERGE, EXEC). The door is being built ([spec 002](specs/002-tds-door/spec.md)): clients sign in,
@@ -35,7 +34,7 @@ DuckDB v2.0.1.
 | path | what |
 | --- | --- |
 | `src/` | the extension: tokenizer (lexical rewrites), dialect (grammar delta), rewriter (functions, variables, collations), entry point |
-| `test/sql/` | sqllogictests: parsing (`tsql_transpile`) and execution through the `TSQL` marker |
+| `test/sql/` | sqllogictests: parsing (`tsql_transpile`) and execution through the `TSQL` statement |
 | `test/cpp/` | C++ tests of what SQL cannot reach |
 | `docs/design.md` | the design: dialect, door, authentication, acl and hugr integration, SQL Server recipes, what clients send |
 | `specs/` | one spec per feature: [specs/README.md](specs/README.md) |
