@@ -1,6 +1,6 @@
 # 003 - varchar(n): the length of text
 
-Status: implemented (the T-SQL translation to it is not)
+Status: implemented
 
 ## Problem
 
@@ -10,7 +10,7 @@ DuckDB drops n of `VARCHAR(n)`: a result column says only VARCHAR, so the door h
 ## Design
 
 - **`MSSQL_VARCHAR(n)`** carries n (1 to 8000, bytes of UTF-8) in the type; `'MAX'` states no length. The name and the
-  form are mssql-extension's, so the two read each other's types. The dialect will write it for `VARCHAR(n)`.
+  form are mssql-extension's, so the two read each other's types.
 - **Casts** do what SQL Server 2025 does (measured 2026-12-24): text, dates and times are cut, by whole characters;
   tinyint, smallint and int become `*`; the other types fail (TRY_CAST gives NULL).
 - **Common type** (UNION, CASE, COALESCE, comparisons): the longer length; with a plain VARCHAR, VARCHAR. Without the
@@ -35,10 +35,26 @@ The two types of our own state a length that is exact, and are sent as exactly t
   `MSSQL_VARCHAR(n)` it is VARCHAR.
 - A second modifier `'not null'` says how the column is described (spec 006).
 
+## In T-SQL
+
+- **CAST, TRY_CAST, CONVERT, TRY_CONVERT** to `varchar(n)` and `char(n)` give `TSQL_VARCHAR(n)`, to `nvarchar(n)` and `nchar(n)`
+  `TSQL_NVARCHAR(n)`, and to `sysname` `TSQL_NVARCHAR(128)`. Without a length n is 30, as in SQL Server. `max`, `text` and
+  `ntext` give `TSQL_VARCHAR('max')`.
+- To these types `bit` is `1` and `0`, not DuckDB's `true` and `false`. A value of any type that does not fit is cut or an
+  error, never sent longer than its column says.
+- **A parameter** declared `varchar(n)` or `nvarchar(n)` is `TSQL_NVARCHAR(n)`, and its value is cut to that, as SQL Server cuts
+  it. Without a length n is 1. A client counts the n of `varchar(n)` in bytes of its own code page and the value comes to
+  DuckDB as UTF-8: n bytes would cut six Cyrillic letters of a `varchar(6)` to three. Over 4000 it is a plain VARCHAR. A number
+  that does not fit is error 8114; SQL Server gives `*` for an int and `varchar(n)`.
+- **A column of a table** stays VARCHAR: SQL Server refuses a longer text there, and a cast would cut it.
+
 ## Not covered
 
 - An INSERT into `MSSQL_VARCHAR(n)` or a `TSQL_` type cuts silently; SQL Server fails with error 2628. The cast cannot tell
   the two apart.
+- `char(n)` and `nchar(n)` are not padded.
+- A `bit` inside `sql_variant` becomes `true` or `false`.
+- The style of CONVERT is read and not applied: `CONVERT(varchar(8), d, 112)` gives `2026-12-`, not `20261225`.
 - Expressions lose the length (`a || b`, `upper(a)`, literals); SQL Server computes it.
 - `tsql_length` of decimal, time, datetime2 and datetimeoffset.
 - mssql-extension registers the type too. Loaded first, it keeps its own cast from VARCHAR, which does not cut; loaded
@@ -46,4 +62,4 @@ The two types of our own state a length that is exact, and are sent as exactly t
 
 ## Tests
 
-`test/sql/tsql_varchar.test`, `test/sql/tsql_text.test`.
+`test/sql/tsql_varchar.test`, `test/sql/tsql_text.test`, `test/sql/tsql_cast.test`.

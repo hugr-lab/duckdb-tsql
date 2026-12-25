@@ -23,6 +23,8 @@ struct TsqlTextInfo {
 };
 LogicalType TsqlText(const TsqlTextInfo &text);
 LogicalType TsqlNvarchar(int32_t length);
+//! The bytes of the longest prefix of a value the type has room for
+idx_t TsqlTextPrefix(const string &value, const TsqlTextInfo &text);
 //! False for any other type
 bool TryGetTsqlText(const LogicalType &type, TsqlTextInfo &result);
 void RegisterTsqlText(ExtensionLoader &loader);

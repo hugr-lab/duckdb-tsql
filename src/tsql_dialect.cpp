@@ -1,4 +1,5 @@
 #include "tsql_dialect.hpp"
+#include "tsql_types.hpp"
 #include "tds_session.hpp"
 #include "tsql_metadata.hpp"
 #include "tsql_quack.hpp"
@@ -201,6 +202,68 @@ arena_ptr<TransformResultValue> FinalizeSelectClause(PEGTransformer &transformer
 	return transformer.MakeResult<unique_ptr<SelectNode>>(std::move(result));
 }
 
+//! varchar(max), beside varchar, which is varchar(30) in a cast. DuckDB's name of the same type
+constexpr const char *MAX_TEXT = "TEXT";
+
+//! The words of a parse result, in upper case unless they are wanted as written
+void CollectWords(ParseResult &parse_result, vector<string> &out, bool upper = true);
+
+//===--------------------------------------------------------------------===//
+// CAST(x AS varchar(n)): the text is cut to n
+//===--------------------------------------------------------------------===//
+
+//! The number in brackets after a type's name, `missing` when there is none
+int32_t TypeNumber(const vector<unique_ptr<ParsedExpression>> &modifiers, const string &type, int32_t from, int32_t to,
+                   int32_t missing) {
+	if (modifiers.empty()) {
+		return missing;
+	}
+	auto text = modifiers[0]->ToString();
+	int32_t result;
+	if (modifiers.size() > 1 || !TryCast::Operation<string_t, int32_t>(string_t(text), result, true) || result < from ||
+	    result > to) {
+		throw ParserException("%s(%s): the number has to be from %d to %d", StringUtil::Lower(type), text, from, to);
+	}
+	return result;
+}
+
+//! varchar(n) and its like as the target of a cast. A column of a table keeps a text of any length: SQL Server refuses
+//! a longer one there, and the cast would cut it without a word
+LogicalType CastTarget(const LogicalType &type) {
+	if (!type.IsUnbound()) {
+		return type;
+	}
+	auto &expression = *UnboundType::GetTypeExpression(type);
+	if (expression.GetExpressionClass() != ExpressionClass::TYPE) {
+		return type;
+	}
+	auto &named = expression.Cast<TypeExpression>();
+	if (!named.GetSchema().empty()) {
+		return type;
+	}
+	auto name = StringUtil::Upper(named.GetTypeName().GetIdentifierName());
+	TsqlTextInfo text;
+	if (name == MAX_TEXT) {
+		return TsqlText(text);
+	}
+	text.unicode = name == "NVARCHAR" || name == "NCHAR";
+	if (!text.unicode && name != "VARCHAR" && name != "CHAR") {
+		return type;
+	}
+	text.length = TypeNumber(named.GetChildren(), name, 1, text.unicode ? 4000 : 8000, 30);
+	return TsqlText(text);
+}
+
+// CastExpression <- CastOrTryCast '(' Expression 'AS' Type ')'
+arena_ptr<TransformResultValue> FinalizeCast(PEGTransformer &transformer, ParseResult &parse_result) {
+	auto &list = parse_result.Cast<ListParseResult>();
+	auto try_cast = transformer.Transform<bool>(list.GetChild(0));
+	auto expression = transformer.Transform<unique_ptr<ParsedExpression>>(list.GetChild(2));
+	auto type = CastTarget(transformer.Transform<LogicalType>(list.GetChild(4)));
+	return transformer.MakeResult<unique_ptr<ParsedExpression>>(
+	    make_uniq<CastExpression>(type, std::move(expression), try_cast));
+}
+
 //===--------------------------------------------------------------------===//
 // CONVERT / TRY_CONVERT (type, expression [, style])
 //===--------------------------------------------------------------------===//
@@ -209,7 +272,7 @@ arena_ptr<TransformResultValue> FinalizeSelectClause(PEGTransformer &transformer
 arena_ptr<TransformResultValue> FinalizeConvert(PEGTransformer &transformer, ParseResult &parse_result) {
 	auto &list = parse_result.Cast<ListParseResult>();
 	auto try_cast = MatchedKeyword(list.GetChild(0)) == "TRY_CONVERT";
-	auto type = transformer.Transform<LogicalType>(list.GetChild(2));
+	auto type = CastTarget(transformer.Transform<LogicalType>(list.GetChild(2)));
 	auto expression = transformer.Transform<unique_ptr<ParsedExpression>>(list.GetChild(4));
 	unique_ptr<ParsedExpression> result = make_uniq<CastExpression>(type, std::move(expression), try_cast);
 	// the style (list child 5) picks a text format for date and number conversions: parsed, not applied yet
@@ -224,20 +287,6 @@ using type_modifiers_t = vector<unique_ptr<ParsedExpression>>;
 
 unique_ptr<ParsedExpression> TypeNamed(const char *name) {
 	return make_uniq<TypeExpression>(Identifier(name), type_modifiers_t());
-}
-
-//! The number in brackets after a type's name, `missing` when there is none
-int32_t TypeNumber(const type_modifiers_t &modifiers, const string &type, int32_t from, int32_t to, int32_t missing) {
-	if (modifiers.empty()) {
-		return missing;
-	}
-	auto text = modifiers[0]->ToString();
-	int32_t result;
-	if (modifiers.size() > 1 || !TryCast::Operation<string_t, int32_t>(string_t(text), result, true) || result < from ||
-	    result > to) {
-		throw ParserException("%s(%s): the number has to be from %d to %d", StringUtil::Lower(type), text, from, to);
-	}
-	return result;
 }
 
 //! A type of SQL Server by its name, where DuckDB has another type of that name or refuses the number after it
@@ -274,6 +323,13 @@ unique_ptr<ParsedExpression> SystemType(const Identifier &name, type_modifiers_t
 		TypeNumber(modifiers, type, 1, 8000, 1);
 		return TypeNamed("BLOB");
 	}
+	if (type == "SYSNAME") {
+		modifiers.push_back(ConstantExpression::Integer(128));
+		return make_uniq<TypeExpression>(Identifier("NVARCHAR"), std::move(modifiers));
+	}
+	if (type == "NTEXT") {
+		return TypeNamed(MAX_TEXT);
+	}
 	return make_uniq<TypeExpression>(name, std::move(modifiers));
 }
 
@@ -300,6 +356,15 @@ arena_ptr<TransformResultValue> FinalizeKeywordType(PEGTransformer &transformer,
 	    SystemType(Identifier(name), TypeModifiers(transformer, parse_result)));
 }
 
+// CharacterSimpleType <- CharacterType TypeModifiers?: varchar(5), nchar(5), national character varying(5)
+arena_ptr<TransformResultValue> FinalizeCharacterType(PEGTransformer &transformer, ParseResult &parse_result) {
+	vector<string> words;
+	CollectWords(parse_result.Cast<ListParseResult>().GetChild(0), words);
+	const bool unicode = StringUtil::StartsWith(words[0], "N");
+	return transformer.MakeResult<unique_ptr<ParsedExpression>>(make_uniq<TypeExpression>(
+	    Identifier(unicode ? "NVARCHAR" : "VARCHAR"), TypeModifiers(transformer, parse_result)));
+}
+
 bool IsSystemType(const QualifiedName &name) {
 	return name.Catalog().empty() && (name.Schema().empty() || name.Schema() == Identifier("sys"));
 }
@@ -315,7 +380,7 @@ arena_ptr<TransformResultValue> FinalizeNamedType(PEGTransformer &transformer, P
 
 // TsqlMaxType <- 'VARCHAR' '(' 'MAX' ')'
 arena_ptr<TransformResultValue> FinalizeMaxType(PEGTransformer &transformer, ParseResult &parse_result) {
-	return transformer.MakeResult<unique_ptr<ParsedExpression>>(TypeNamed("VARCHAR"));
+	return transformer.MakeResult<unique_ptr<ParsedExpression>>(TypeNamed(MAX_TEXT));
 }
 
 // TsqlNamedMaxType <- QualifiedTypeName '(' 'MAX' ')': nvarchar(max), [varbinary](max)
@@ -327,11 +392,8 @@ arena_ptr<TransformResultValue> FinalizeNamedMaxType(PEGTransformer &transformer
 		throw ParserException("%s(max): only varchar, nvarchar and varbinary have the length max",
 		                      name.Name().GetIdentifierName());
 	}
-	return transformer.MakeResult<unique_ptr<ParsedExpression>>(TypeNamed(binary ? "BLOB" : "VARCHAR"));
+	return transformer.MakeResult<unique_ptr<ParsedExpression>>(TypeNamed(binary ? "BLOB" : MAX_TEXT));
 }
-
-//! The words of a parse result, in upper case unless they are wanted as written
-void CollectWords(ParseResult &parse_result, vector<string> &out, bool upper = true);
 
 //===--------------------------------------------------------------------===//
 // EXEC[UTE] procedure [args] -> CALL procedure(args)
@@ -684,7 +746,11 @@ void TsqlDialect::ApplyGrammarChanges(GrammarChangesInput &input) {
 	grammar.AddRule("TsqlConvertStyle <- ',' Expression");
 	grammar.PrependChoice("SingleExpression", "TsqlConvertExpression");
 
+	// CAST / TRY_CAST
+	grammar.ReplaceRule("CastExpression <- CastOrTryCast '(' Expression 'AS' Type ')'", Start<FinalizeCast>);
+
 	// types
+	grammar.SetTransformProcess("CharacterSimpleType", Start<FinalizeCharacterType>);
 	grammar.ReplaceRule("BitType <- 'BIT'", Start<FinalizeBitType>);
 	for (string name : {"FloatType <- 'FLOAT'", "DecimalType <- 'DECIMAL'", "DecType <- 'DEC'",
 	                    "NumericModType <- 'NUMERIC'", "TimeType <- 'TIME'"}) {

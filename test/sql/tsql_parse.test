@@ -60,7 +60,7 @@ SELECT CAST(tsql_global('spid') AS SMALLINT), $x, from_hex('1F2A') FROM "#tmp"
 query I
 SELECT tsql_transpile($tsql$SELECT CAST(a AS varchar(max)), CAST(b AS nvarchar(20)), CAST(c AS bit), CAST(d AS varbinary(max)) FROM t$tsql$)
 ----
-SELECT CAST(a AS VARCHAR), CAST(b AS nvarchar(20)), CAST(c AS BOOLEAN), CAST(d AS BLOB) FROM t
+SELECT CAST(a AS TSQL_VARCHAR('max')), CAST(b AS TSQL_NVARCHAR(20)), CAST(c AS BOOLEAN), CAST(d AS BLOB) FROM t
 
 # batch without semicolons
 query I

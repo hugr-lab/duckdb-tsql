@@ -62,6 +62,17 @@ void CheckLength(const string &name, const vector<string> &modifiers) {
 	}
 }
 
+//! The type of a parameter of text. A client counts n of varchar(n) in bytes of its own code page, and its value comes
+//! here as UTF-8: n UTF-16 units have room for either
+LogicalType TextType(const string &name, const vector<string> &modifiers) {
+	CheckLength(name, modifiers);
+	if (!modifiers.empty() && StringUtil::CIEquals(modifiers[0], "max")) {
+		return LogicalType::VARCHAR;
+	}
+	auto length = Modifier(modifiers, 0, 1);
+	return length > 4000 ? LogicalType(LogicalType::VARCHAR) : TsqlNvarchar(length);
+}
+
 LogicalType DeclaredType(const string &written, const vector<string> &modifiers) {
 	auto name = StringUtil::Lower(written);
 	if (name == "sql_variant") {
@@ -75,15 +86,18 @@ LogicalType DeclaredType(const string &written, const vector<string> &modifiers)
 	} else if (name == "double precision") {
 		name = "float";
 	} else if (name == "sysname") {
-		name = "nvarchar";
+		return TsqlNvarchar(128);
 	} else if (name == "float" && Modifier(modifiers, 0, 53) < 25) {
 		name = "real";
 	}
 	if (!MSSQLColumnInfo::IsKnownSQLServerType(name)) {
 		throw TdsError(2715, "Column, parameter, or variable: Cannot find data type " + written + ".");
 	}
+	if (StringUtil::EndsWith(name, "char")) {
+		return TextType(name, modifiers);
+	}
 	uint8_t scale = 0;
-	if (StringUtil::EndsWith(name, "char") || StringUtil::EndsWith(name, "binary")) {
+	if (StringUtil::EndsWith(name, "binary")) {
 		CheckLength(name, modifiers);
 	} else if (name == "time" || name == "datetime2" || name == "datetimeoffset") {
 		auto digits = Modifier(modifiers, 0, MAX_TIME_SCALE);

@@ -178,9 +178,13 @@ BoundCastInfo BindVarcharCast(BindCastInput &input, const LogicalType &source, c
 		overflow = info.unicode ? Overflow::FAIL : Overflow::STAR;
 		break;
 	case LogicalTypeId::VARCHAR:
+	case LogicalTypeId::VARIANT:
 	case LogicalTypeId::DATE:
 	case LogicalTypeId::TIME:
 	case LogicalTypeId::TIMESTAMP:
+	case LogicalTypeId::TIMESTAMP_SEC:
+	case LogicalTypeId::TIMESTAMP_MS:
+	case LogicalTypeId::TIMESTAMP_NS:
 	case LogicalTypeId::TIMESTAMP_TZ:
 		overflow = Overflow::CUT;
 		break;
@@ -305,6 +309,21 @@ bool CombineText(LogicalTypeResolver &resolver, const LogicalType &left, const L
 	                          right_is ? LogicalType(LogicalType::VARCHAR) : right, result);
 }
 
+//! bit is 1 and 0 as text, where DuckDB's boolean is true and false
+bool BitToText(Vector &source, Vector &result, idx_t count, CastParameters &) {
+	auto values = source.Values<bool>();
+	auto writer = FlatVector::Writer<string_t>(result, count);
+	for (idx_t i = 0; i < count; i++) {
+		auto entry = values[i];
+		if (entry.IsValid()) {
+			writer.WriteValue(string_t(entry.GetValue() ? "1" : "0", 1));
+		} else {
+			writer.WriteNull();
+		}
+	}
+	return true;
+}
+
 //! The casts to a type that cuts, from everything that has a text
 void RegisterCutting(ExtensionLoader &loader, const LogicalType &type) {
 	loader.RegisterCastFunction(type, LogicalType::VARCHAR, BoundCastInfo(DefaultCasts::ReinterpretCast), 0);
@@ -408,6 +427,11 @@ LogicalType TsqlText(const TsqlTextInfo &text) {
 	return TextBase(text.unicode).WithExtensionInfo(std::move(info));
 }
 
+idx_t TsqlTextPrefix(const string &value, const TsqlTextInfo &text) {
+	return text.length == 0 ? value.size()
+	                        : PrefixLength(string_t(value), NumericCast<idx_t>(text.length), text.unicode);
+}
+
 LogicalType TsqlNvarchar(int32_t length) {
 	TsqlTextInfo info;
 	info.unicode = true;
@@ -440,8 +464,21 @@ void RegisterTsqlText(ExtensionLoader &loader) {
 	auto nvarchar = TextBase(true);
 	loader.RegisterType(TSQL_VARCHAR_NAME, varchar, BindTsqlVarchar);
 	loader.RegisterType(TSQL_NVARCHAR_NAME, nvarchar, BindTsqlNvarchar);
-	RegisterCutting(loader, varchar);
-	RegisterCutting(loader, nvarchar);
+	for (auto &type : {varchar, nvarchar}) {
+		RegisterCutting(loader, type);
+		loader.RegisterCastFunction(LogicalType::BOOLEAN, type, BoundCastInfo(BitToText));
+		// what has no cast of its own must not be longer than the type says either. DuckDB looks a nested type up by
+		// its own kind of ANY, and JSON is a VARCHAR with a name
+		const LogicalType any(LogicalType::ANY);
+		for (auto &source : {any, LogicalType::LIST(any), LogicalType::ARRAY(any, optional_idx()),
+		                     LogicalType::STRUCT({{"any", any}}), LogicalType::TUPLE({any}), LogicalType::MAP(any, any),
+		                     LogicalType::UNION({{"any", any}}), LogicalType(LogicalTypeId::ENUM)}) {
+			loader.RegisterCastFunction(source, type, BindVarcharCast);
+		}
+		loader.RegisterCastFunction(LogicalType::JSON(), type, BindVarcharCast, 0);
+		loader.RegisterCastFunction(LogicalType::VARIANT(), type, BindVarcharCast);
+		loader.RegisterCastFunction(TsqlSqlVariant(), type, BindVarcharCast);
+	}
 	// between two types with names DuckDB would keep the text as it is
 	auto mssql = VarcharBase();
 	auto mssql_nvarchar = LogicalType(LogicalTypeId::VARCHAR).WithAlias("MSSQL_NVARCHAR");
