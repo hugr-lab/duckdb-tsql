@@ -68,18 +68,20 @@ enum class Overflow : uint8_t {
 };
 
 struct VarcharCastData : public BoundCastData {
-	VarcharCastData(BoundCastInfo to_text_p, idx_t length_p, bool unicode_p, Overflow overflow_p)
-	    : to_text(std::move(to_text_p)), length(length_p), unicode(unicode_p), overflow(overflow_p) {
+	VarcharCastData(BoundCastInfo to_text_p, idx_t length_p, bool unicode_p, bool fixed_p, Overflow overflow_p)
+	    : to_text(std::move(to_text_p)), length(length_p), unicode(unicode_p), fixed(fixed_p), overflow(overflow_p) {
 	}
 
 	unique_ptr<BoundCastData> Copy() const override {
-		return make_uniq<VarcharCastData>(to_text.Copy(), length, unicode, overflow);
+		return make_uniq<VarcharCastData>(to_text.Copy(), length, unicode, fixed, overflow);
 	}
 
 	BoundCastInfo to_text;
 	idx_t length;
 	//! The length counts UTF-16 units, 2 bytes each, and not bytes of UTF-8
 	bool unicode;
+	//! Blanks to the length
+	bool fixed;
 	Overflow overflow;
 };
 
@@ -124,6 +126,19 @@ idx_t PrefixLength(const string_t &text, idx_t length, bool unicode) {
 	return size;
 }
 
+//! What is missing to `length`, in blanks
+idx_t Missing(const string_t &text, idx_t length, bool unicode) {
+	idx_t size = text.GetSize();
+	if (unicode) {
+		size = 0;
+		for (idx_t i = 0; i < text.GetSize(); i++) {
+			auto byte = static_cast<uint8_t>(text.GetData()[i]);
+			size += (byte & 0xC0) == 0x80 ? 0 : byte >= 0xF0 ? 2 : 1;
+		}
+	}
+	return size < length ? length - size : 0;
+}
+
 bool VarcharCast(Vector &source, Vector &result, idx_t count, CastParameters &parameters) {
 	auto &data = parameters.cast_data->Cast<VarcharCastData>();
 	Vector text(LogicalType::VARCHAR, count);
@@ -133,6 +148,14 @@ bool VarcharCast(Vector &source, Vector &result, idx_t count, CastParameters &pa
 
 	auto values = text.Values<string_t>();
 	auto writer = FlatVector::Writer<string_t>(result, count);
+	auto write = [&](const string_t &value) {
+		const auto missing = data.fixed ? Missing(value, data.length, data.unicode) : 0;
+		if (missing == 0) {
+			writer.WriteValue(value);
+		} else {
+			writer.WriteValue(string_t(value.GetString() + string(missing, ' ')));
+		}
+	};
 	for (idx_t i = 0; i < count; i++) {
 		auto entry = values[i];
 		if (!entry.IsValid()) {
@@ -142,11 +165,11 @@ bool VarcharCast(Vector &source, Vector &result, idx_t count, CastParameters &pa
 		auto value = entry.GetValue();
 		const auto prefix = PrefixLength(value, data.length, data.unicode);
 		if (prefix == value.GetSize()) {
-			writer.WriteValue(value);
+			write(value);
 		} else if (data.overflow == Overflow::CUT) {
-			writer.WriteValue(string_t(value.GetData(), UnsafeNumericCast<uint32_t>(prefix)));
+			write(string_t(value.GetData(), UnsafeNumericCast<uint32_t>(prefix)));
 		} else if (data.overflow == Overflow::STAR) {
-			writer.WriteValue(string_t("*", 1));
+			write(string_t("*", 1));
 		} else {
 			HandleCastError::AssignError(StringUtil::Format("The value '%s' does not fit %s(%d)", value.GetString(),
 			                                                data.unicode ? "nvarchar" : "varchar", data.length),
@@ -192,9 +215,10 @@ BoundCastInfo BindVarcharCast(BindCastInput &input, const LogicalType &source, c
 		overflow = Overflow::FAIL;
 		break;
 	}
-	return BoundCastInfo(VarcharCast,
-	                     make_uniq<VarcharCastData>(std::move(to_text), length.GetIndex(), info.unicode, overflow),
-	                     InitVarcharCast);
+	return BoundCastInfo(
+	    VarcharCast,
+	    make_uniq<VarcharCastData>(std::move(to_text), length.GetIndex(), info.unicode, info.fixed, overflow),
+	    InitVarcharCast);
 }
 
 //===--------------------------------------------------------------------===//
@@ -230,15 +254,24 @@ bool CombineVarchar(LogicalTypeResolver &resolver, const LogicalType &left, cons
 // not MSSQL_...: those are mssql-extension's, may hold another code page, and two extensions cannot register one name
 constexpr const char *TSQL_VARCHAR_NAME = "TSQL_VARCHAR";
 constexpr const char *TSQL_NVARCHAR_NAME = "TSQL_NVARCHAR";
+constexpr const char *TSQL_CHAR_NAME = "TSQL_CHAR";
+constexpr const char *TSQL_NCHAR_NAME = "TSQL_NCHAR";
 constexpr const char *NOT_NULL = "not null";
 constexpr int32_t MAX_NVARCHAR_LENGTH = 4000;
 
-LogicalType TextBase(bool unicode) {
-	return LogicalType(LogicalTypeId::VARCHAR).WithAlias(unicode ? TSQL_NVARCHAR_NAME : TSQL_VARCHAR_NAME);
+const char *TextName(bool unicode, bool fixed) {
+	if (fixed) {
+		return unicode ? TSQL_NCHAR_NAME : TSQL_CHAR_NAME;
+	}
+	return unicode ? TSQL_NVARCHAR_NAME : TSQL_VARCHAR_NAME;
 }
 
-LogicalType BindText(BindLogicalTypeInput &input, bool unicode) {
-	auto name = unicode ? TSQL_NVARCHAR_NAME : TSQL_VARCHAR_NAME;
+LogicalType TextBase(bool unicode, bool fixed = false) {
+	return LogicalType(LogicalTypeId::VARCHAR).WithAlias(TextName(unicode, fixed));
+}
+
+LogicalType BindText(BindLogicalTypeInput &input, bool unicode, bool fixed = false) {
+	auto name = TextName(unicode, fixed);
 	auto &modifiers = input.modifiers;
 	if (modifiers.empty() || modifiers.size() > 2 || modifiers[0].GetValue().IsNull()) {
 		throw BinderException("%s takes a length and 'not null': %s(n), %s('max'), %s(n, 'not null')", name, name, name,
@@ -249,9 +282,10 @@ LogicalType BindText(BindLogicalTypeInput &input, bool unicode) {
 	}
 	TsqlTextInfo info;
 	info.unicode = unicode;
+	info.fixed = fixed;
 	info.not_null = modifiers.size() == 2;
 	auto &length = modifiers[0].GetValue();
-	if (length.type().id() == LogicalTypeId::VARCHAR && StringUtil::CIEquals(length.ToString(), "max")) {
+	if (!fixed && length.type().id() == LogicalTypeId::VARCHAR && StringUtil::CIEquals(length.ToString(), "max")) {
 		return TsqlText(info);
 	}
 	if (!length.type().IsIntegral()) {
@@ -272,6 +306,14 @@ LogicalType BindTsqlVarchar(BindLogicalTypeInput &input) {
 
 LogicalType BindTsqlNvarchar(BindLogicalTypeInput &input) {
 	return BindText(input, true);
+}
+
+LogicalType BindTsqlChar(BindLogicalTypeInput &input) {
+	return BindText(input, false, true);
+}
+
+LogicalType BindTsqlNchar(BindLogicalTypeInput &input) {
+	return BindText(input, true, true);
 }
 
 bool MatchesText(const LogicalType &left, const LogicalType &right) {
@@ -424,7 +466,7 @@ LogicalType TsqlText(const TsqlTextInfo &text) {
 	if (text.not_null) {
 		info->modifiers.emplace_back(Value(NOT_NULL));
 	}
-	return TextBase(text.unicode).WithExtensionInfo(std::move(info));
+	return TextBase(text.unicode, text.fixed).WithExtensionInfo(std::move(info));
 }
 
 idx_t TsqlTextPrefix(const string &value, const TsqlTextInfo &text) {
@@ -444,11 +486,13 @@ bool TryGetTsqlText(const LogicalType &type, TsqlTextInfo &result) {
 		return false;
 	}
 	auto name = type.GetAlias();
-	if (name != TSQL_VARCHAR_NAME && name != TSQL_NVARCHAR_NAME) {
+	const bool fixed = name == TSQL_CHAR_NAME || name == TSQL_NCHAR_NAME;
+	if (!fixed && name != TSQL_VARCHAR_NAME && name != TSQL_NVARCHAR_NAME) {
 		return false;
 	}
 	result = TsqlTextInfo();
-	result.unicode = name == TSQL_NVARCHAR_NAME;
+	result.fixed = fixed;
+	result.unicode = name == TSQL_NVARCHAR_NAME || name == TSQL_NCHAR_NAME;
 	if (type.HasExtensionInfo()) {
 		auto &modifiers = type.GetExtensionInfo()->modifiers;
 		if (!modifiers.empty() && modifiers[0].value.type().IsIntegral() && !modifiers[0].value.IsNull()) {
@@ -459,12 +503,21 @@ bool TryGetTsqlText(const LogicalType &type, TsqlTextInfo &result) {
 	return true;
 }
 
+vector<LogicalType> TsqlTextTypes() {
+	return {LogicalType::VARCHAR,  TextBase(false),      TextBase(true),
+	        TextBase(false, true), TextBase(true, true), VarcharBase()};
+}
+
 void RegisterTsqlText(ExtensionLoader &loader) {
 	auto varchar = TextBase(false);
 	auto nvarchar = TextBase(true);
+	auto fixed = TextBase(false, true);
+	auto fixed_unicode = TextBase(true, true);
 	loader.RegisterType(TSQL_VARCHAR_NAME, varchar, BindTsqlVarchar);
 	loader.RegisterType(TSQL_NVARCHAR_NAME, nvarchar, BindTsqlNvarchar);
-	for (auto &type : {varchar, nvarchar}) {
+	loader.RegisterType(TSQL_CHAR_NAME, fixed, BindTsqlChar);
+	loader.RegisterType(TSQL_NCHAR_NAME, fixed_unicode, BindTsqlNchar);
+	for (auto &type : {varchar, nvarchar, fixed, fixed_unicode}) {
 		RegisterCutting(loader, type);
 		loader.RegisterCastFunction(LogicalType::BOOLEAN, type, BoundCastInfo(BitToText));
 		// what has no cast of its own must not be longer than the type says either. DuckDB looks a nested type up by
@@ -482,8 +535,8 @@ void RegisterTsqlText(ExtensionLoader &loader) {
 	// between two types with names DuckDB would keep the text as it is
 	auto mssql = VarcharBase();
 	auto mssql_nvarchar = LogicalType(LogicalTypeId::VARCHAR).WithAlias("MSSQL_NVARCHAR");
-	for (auto &source : {varchar, nvarchar, mssql, mssql_nvarchar}) {
-		for (auto &target : {varchar, nvarchar, mssql}) {
+	for (auto &source : {varchar, nvarchar, fixed, fixed_unicode, mssql, mssql_nvarchar}) {
+		for (auto &target : {varchar, nvarchar, fixed, fixed_unicode, mssql}) {
 			if (source != target) {
 				loader.RegisterCastFunction(source, target, BindVarcharCast, 0);
 			}

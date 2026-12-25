@@ -227,9 +227,40 @@ int32_t TypeNumber(const vector<unique_ptr<ParsedExpression>> &modifiers, const 
 	return result;
 }
 
+bool HasWord(const vector<string> &words, std::initializer_list<const char *> wanted) {
+	for (auto &word : words) {
+		for (auto &one : wanted) {
+			if (word == one) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+//! varbinary(n) and binary(n) as the target of a cast, by the words of the type: DuckDB's BLOB has no length
+bool BinaryTarget(const vector<string> &words, LogicalType &result) {
+	TsqlBinaryInfo binary;
+	binary.fixed = HasWord(words, {"BINARY"});
+	if (!binary.fixed && !HasWord(words, {"VARBINARY"})) {
+		return false;
+	}
+	if (!HasWord(words, {"MAX"})) {
+		vector<unique_ptr<ParsedExpression>> length;
+		for (auto &word : words) {
+			if (StringUtil::CharacterIsDigit(word[0])) {
+				length.push_back(ConstantExpression::Number(word));
+			}
+		}
+		binary.length = TypeNumber(length, binary.fixed ? "binary" : "varbinary", 1, 8000, 30);
+	}
+	result = TsqlBinary(binary);
+	return true;
+}
+
 //! varchar(n) and its like as the target of a cast. A column of a table keeps a text of any length: SQL Server refuses
 //! a longer one there, and the cast would cut it without a word
-LogicalType CastTarget(const LogicalType &type) {
+LogicalType CastTarget(const LogicalType &type, ParseResult &written) {
 	if (!type.IsUnbound()) {
 		return type;
 	}
@@ -242,10 +273,18 @@ LogicalType CastTarget(const LogicalType &type) {
 		return type;
 	}
 	auto name = StringUtil::Upper(named.GetTypeName().GetIdentifierName());
+	vector<string> words;
+	CollectWords(written, words);
+	LogicalType binary;
+	if (name == "BLOB" && BinaryTarget(words, binary)) {
+		return binary;
+	}
 	TsqlTextInfo text;
 	if (name == MAX_TEXT) {
+		text.unicode = HasWord(words, {"NVARCHAR", "NTEXT", "NATIONAL"});
 		return TsqlText(text);
 	}
+	text.fixed = HasWord(words, {"CHAR", "CHARACTER", "NCHAR"}) && !HasWord(words, {"VARYING"});
 	text.unicode = name == "NVARCHAR" || name == "NCHAR";
 	if (!text.unicode && name != "VARCHAR" && name != "CHAR") {
 		return type;
@@ -259,7 +298,7 @@ arena_ptr<TransformResultValue> FinalizeCast(PEGTransformer &transformer, ParseR
 	auto &list = parse_result.Cast<ListParseResult>();
 	auto try_cast = transformer.Transform<bool>(list.GetChild(0));
 	auto expression = transformer.Transform<unique_ptr<ParsedExpression>>(list.GetChild(2));
-	auto type = CastTarget(transformer.Transform<LogicalType>(list.GetChild(4)));
+	auto type = CastTarget(transformer.Transform<LogicalType>(list.GetChild(4)), list.GetChild(4));
 	return transformer.MakeResult<unique_ptr<ParsedExpression>>(
 	    make_uniq<CastExpression>(type, std::move(expression), try_cast));
 }
@@ -274,6 +313,10 @@ const char *StyleFunction(const LogicalType &type) {
 	if (TryGetTsqlText(type, text)) {
 		return "tsql_format";
 	}
+	TsqlBinaryInfo binary;
+	if (TryGetTsqlBinary(type, binary)) {
+		return "tsql_bytes";
+	}
 	if (!type.IsUnbound()) {
 		return nullptr;
 	}
@@ -283,7 +326,7 @@ const char *StyleFunction(const LogicalType &type) {
 	}
 	auto name = StringUtil::Upper(expression.Cast<TypeExpression>().GetTypeName().GetIdentifierName());
 	if (name == "BLOB") {
-		return "tsql_bytes";
+		return "tsql_bytes"; // rowversion and image
 	}
 	for (auto known : {"DATE", "TIME", "DATETIME", "DATETIME2", "SMALLDATETIME", "DATETIMEOFFSET"}) {
 		if (name == known) {
@@ -297,7 +340,7 @@ const char *StyleFunction(const LogicalType &type) {
 arena_ptr<TransformResultValue> FinalizeConvert(PEGTransformer &transformer, ParseResult &parse_result) {
 	auto &list = parse_result.Cast<ListParseResult>();
 	auto try_cast = MatchedKeyword(list.GetChild(0)) == "TRY_CONVERT";
-	auto type = CastTarget(transformer.Transform<LogicalType>(list.GetChild(2)));
+	auto type = CastTarget(transformer.Transform<LogicalType>(list.GetChild(2)), list.GetChild(2));
 	auto expression = transformer.Transform<unique_ptr<ParsedExpression>>(list.GetChild(4));
 	if (auto style = OptionalChild(list, 5)) {
 		if (auto function = StyleFunction(type)) {

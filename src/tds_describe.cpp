@@ -42,7 +42,7 @@ SystemType Integer(uint16_t size) {
 SystemType Sized(int32_t id, const string &name, int32_t size, int32_t unit) {
 	bool is_max = size == MAX_SIZE;
 	auto length = is_max ? "max" : to_string(size / unit);
-	return {id, name + "(" + length + ")", is_max ? -1 : size, 0, 0, id, size, id != 165};
+	return {id, name + "(" + length + ")", is_max ? -1 : size, 0, 0, id, size, id != 165 && id != 173};
 }
 
 //! `base` bytes of a date and an offset beside those of the time, `digits` before its fraction
@@ -72,6 +72,12 @@ SystemType SystemTypeOf(const TdsWireType &type) {
 		return DecimalOf(type.precision, type.scale);
 	case 0xA7:
 		return Sized(167, "varchar", type.max_length, 1);
+	case 0xAF:
+		return Sized(175, "char", type.max_length, 1);
+	case 0xEF:
+		return Sized(239, "nchar", type.max_length, 2);
+	case 0xAD:
+		return Sized(173, "binary", type.max_length, 1);
 	case 0xE7:
 		return Sized(231, "nvarchar", type.max_length, 2);
 	case 0xA5:

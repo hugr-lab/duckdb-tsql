@@ -37,9 +37,10 @@ The two types of our own state a length that is exact, and are sent as exactly t
 
 ## In T-SQL
 
-- **CAST, TRY_CAST, CONVERT, TRY_CONVERT** to `varchar(n)` and `char(n)` give `TSQL_VARCHAR(n)`, to `nvarchar(n)` and `nchar(n)`
-  `TSQL_NVARCHAR(n)`, and to `sysname` `TSQL_NVARCHAR(128)`. Without a length n is 30, as in SQL Server. `max`, `text` and
-  `ntext` give `TSQL_VARCHAR('max')`.
+- **CAST, TRY_CAST, CONVERT, TRY_CONVERT** to `varchar(n)` give `TSQL_VARCHAR(n)`, to `nvarchar(n)` `TSQL_NVARCHAR(n)`, and to
+  `sysname` `TSQL_NVARCHAR(128)`. Without a length n is 30, as in SQL Server. `varchar(max)` and `text` give
+  `TSQL_VARCHAR('max')`, `nvarchar(max)` and `ntext` `TSQL_NVARCHAR('max')`. `char(n)`, `nchar(n)`, `varbinary(n)` and
+  `binary(n)` have types of their own (spec 007).
 - To these types `bit` is `1` and `0`, not DuckDB's `true` and `false`. A value of any type that does not fit is cut or an
   error, never sent longer than its column says.
 - **A parameter** declared `varchar(n)` or `nvarchar(n)` is `TSQL_NVARCHAR(n)`, and its value is cut to that, as SQL Server cuts
@@ -62,13 +63,13 @@ The two types of our own state a length that is exact, and are sent as exactly t
 
 - An INSERT into `MSSQL_VARCHAR(n)` or a `TSQL_` type cuts silently; SQL Server fails with error 2628. The cast cannot tell
   the two apart.
-- `char(n)` and `nchar(n)` are not padded.
 - A `bit` inside `sql_variant` becomes `true` or `false`.
 - Styles of CONVERT for float and money are read and not applied, 130 and 131 (Hijri) are an error.
 - `datetime` is DuckDB's TIMESTAMP: its text has six digits of the second, not three, and `.` before them where SQL Server has
   `:` for `datetime`. A `varchar(23)` cuts style 121 to the same text.
 - `CONVERT(varchar(3), 0x0102, 1)` gives `0x0`: SQL Server drops a half byte.
-- Expressions lose the length (`a || b`, `upper(a)`, literals); SQL Server computes it.
+- DuckDB's own expressions lose the length (`a || b`, `upper(a)`, literals). T-SQL's literals, CASE, `+`, UPPER and the like
+  keep it (spec 007); a function that is not listed there does not.
 - `tsql_length` of decimal, time, datetime2 and datetimeoffset.
 - mssql-extension registers the type too. Loaded first, it keeps its own cast from VARCHAR, which does not cut; loaded
   second, it fails to load ("already exists"). Both need a follow-up there: register if absent, cut, the common type.

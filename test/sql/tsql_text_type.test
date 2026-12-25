@@ -1,0 +1,192 @@
+# name: test/sql/tsql_text_type.test
+# description: the type of a text expression, char(n) and binary(n) in a cast
+# group: [sql]
+
+require tsql
+
+# a literal states its length in a select list, and stays a literal where it is compared
+query T
+SELECT tsql_transpile($t$SELECT 'ab' AS a, N'ab', '', 0x01 FROM t WHERE x = 'ab' AND y IN (N'a', 'b') AND f('c') = N'z'$t$)
+----
+SELECT CAST('ab' AS TSQL_VARCHAR(2)) AS a, CAST('ab' AS TSQL_NVARCHAR(2)), CAST('' AS TSQL_VARCHAR(1)), CAST(from_hex('01') AS TSQL_VARBINARY(1)) FROM t WHERE ((x = 'ab') AND (y IN (CAST('a' AS VARCHAR), 'b')) AND (f('c') = CAST('z' AS VARCHAR)))
+
+query T
+SELECT tsql_transpile($t$SELECT CASE WHEN x > 1 THEN 'many' END, CASE WHEN x > 1 THEN 1 ELSE 0 END, COALESCE(a, N'b'), UPPER(a), ISNULL(a, 'c') FROM t$t$)
+----
+SELECT tsql_text(CASE  WHEN ((x > 1)) THEN ('many') ELSE NULL END), CASE  WHEN ((x > 1)) THEN (1) ELSE 0 END, tsql_text(COALESCE(a, CAST('b' AS VARCHAR))), tsql_text(upper(a)), tsql_text(COALESCE(a, 'c')) FROM t
+
+query T
+SELECT tsql_transpile($t$SELECT CAST(a AS nvarchar(max)), CAST(a AS ntext), CAST(a AS varchar(max)), CAST(a AS text), CAST(a AS national character varying(5)), CAST(a AS character(5)), CAST(a AS varbinary(8)), CAST(a AS varbinary), CAST(a AS [binary](3)), CAST(a AS varbinary(max)) FROM t$t$)
+----
+SELECT CAST(a AS TSQL_NVARCHAR('max')), CAST(a AS TSQL_NVARCHAR('max')), CAST(a AS TSQL_VARCHAR('max')), CAST(a AS TSQL_VARCHAR('max')), CAST(a AS TSQL_NVARCHAR(5)), CAST(a AS TSQL_CHAR(5)), CAST(a AS TSQL_VARBINARY(8)), CAST(a AS TSQL_VARBINARY(30)), CAST(a AS TSQL_BINARY(3)), CAST(a AS TSQL_VARBINARY('max')) FROM t
+
+statement ok
+CREATE TABLE t AS SELECT 'row' AS s, 'code'::MSSQL_VARCHAR(10) AS m, 'big'::MSSQL_VARCHAR(8000) AS b, 7 AS i, DATE '2026-12-25' AS d, '\x01\x02'::BLOB AS x, 'e1b2c3d4-0001-0203-0405-060708090a0b'::UUID AS u
+
+# what DuckDB says of each: T-SQL's type where a plain VARCHAR would say another one
+statement ok
+TSQL $$CREATE VIEW v AS SELECT CASE WHEN i>1 THEN 'many' END AS c00, CASE WHEN i>1 THEN 'many' ELSE 'x' END AS c01, CASE WHEN i>1 THEN N'many' ELSE 'x' END AS c02, CASE WHEN i>1 THEN i ELSE '5' END AS c03, CASE WHEN i>1 THEN s ELSE 'x' END AS c04, CASE WHEN i>1 THEN s ELSE N'x' END AS c05, CASE WHEN i>1 THEN m ELSE N'x' END AS c06, CASE WHEN i>1 THEN m ELSE s END AS c07, CASE WHEN i>1 THEN b ELSE N'x' END AS c08, COALESCE(s,N'x') AS c09, COALESCE(d,'2020-01-01') AS c10, ISNULL(CAST(s AS varchar(5)),'abcdefgh') AS c11, UPPER(s) AS c12, UPPER(m) AS c13, UPPER(CAST(s AS varchar(20))) AS c14, LTRIM(REVERSE(CAST(s AS nvarchar(20)))) AS c15, LOWER(CAST(s AS nvarchar(max))) AS c16, IIF(i>1,'a','bcd') AS c17, IIF(i>1,1,2) AS c18, SPACE(3) AS c19, s+N'x' AS c20, s+'x' AS c21, m+N'x' AS c22, CAST(s AS nvarchar(max))+'x' AS c23, CAST(i AS varchar(12))+'-' AS c24, CAST(s AS char(5)) AS c26, CAST(s AS char(5))+'x' AS c27, CAST(i AS varbinary(2))+0x01 AS c28, x+0x01 AS c29 FROM t$$
+
+query IT
+SELECT column_name, data_type FROM duckdb_columns() WHERE table_name = 'v' ORDER BY column_index
+----
+c00	TSQL_VARCHAR(4)
+c01	TSQL_VARCHAR(4)
+c02	TSQL_VARCHAR(4)
+c03	INTEGER
+c04	VARCHAR
+c05	VARCHAR
+c06	VARCHAR
+c07	TSQL_NVARCHAR(max)
+c08	VARCHAR
+c09	VARCHAR
+c10	DATE
+c11	TSQL_VARCHAR(8)
+c12	VARCHAR
+c13	VARCHAR
+c14	TSQL_VARCHAR(20)
+c15	TSQL_NVARCHAR(20)
+c16	TSQL_NVARCHAR(max)
+c17	TSQL_VARCHAR(3)
+c18	INTEGER
+c19	TSQL_VARCHAR(8000)
+c20	VARCHAR
+c21	VARCHAR
+c22	VARCHAR
+c23	TSQL_NVARCHAR(max)
+c24	TSQL_VARCHAR(13)
+c26	TSQL_CHAR(5)
+c27	TSQL_VARCHAR(6)
+c28	TSQL_VARBINARY(3)
+c29	BLOB
+
+# the values are SQL Server's
+query TTTT
+TSQL $$SELECT CASE WHEN i > 1 THEN 'many' ELSE 'x' END, COALESCE(s, N'x'), UPPER(CAST(s AS varchar(2))), s + N'x' FROM t$$
+----
+many	row	RO	rowx
+
+query I
+TSQL $$SELECT COUNT(*) FROM t WHERE UPPER(s) = 'ROW' AND CASE WHEN i > 1 THEN 'many' ELSE 'x' END = 'many' GROUP BY CASE WHEN i > 1 THEN 'many' ELSE 'x' END$$
+----
+1
+
+# a table made of a query keeps a text of any length in a column, and so does a recursive query
+statement ok
+TSQL $$CREATE TABLE made AS SELECT 'a' AS a, CASE WHEN i > 1 THEN 'b' END AS b FROM t$$
+
+query TT
+SELECT typeof(a), typeof(b) FROM made
+----
+VARCHAR	VARCHAR
+
+query T
+TSQL $$WITH RECURSIVE r AS (SELECT 'a' AS x UNION ALL SELECT x + 'b' FROM r WHERE LEN(x) < 4) SELECT MAX(x) FROM r$$
+----
+abbb
+
+query T
+TSQL $$SELECT 'a' AS x UNION ALL SELECT 'bcd' ORDER BY x$$
+----
+a
+bcd
+
+# char(n) and nchar(n) are filled, by bytes and by UTF-16 units
+query TTTT
+TSQL $$SELECT '[' + CAST('ab' AS char(4)) + ']', '[' + CAST('abcde' AS char(4)) + ']', '[' + CONVERT(nchar(4), N'жж') + ']', '[' + CONVERT(char(5), N'жж') + ']'$$
+----
+[ab  ]	[abcd]	[жж  ]	[жж ]
+
+query TTT
+TSQL $$SELECT '[' + CAST(CAST(N'😀' AS nchar(4)) AS nvarchar(9)) + ']', CAST(NULL AS char(3)), '[' + CAST(123456 AS char(3)) + ']'$$
+----
+[😀  ]	NULL	[*  ]
+
+# no column is char or binary
+statement ok
+TSQL $$CREATE TABLE fixed (c char(10), n nchar(5), b binary(4), v varbinary(8))$$
+
+query TT
+SELECT string_agg(data_type, ',' ORDER BY column_index), count(*) FROM duckdb_columns() WHERE table_name = 'fixed'
+----
+VARCHAR,VARCHAR,BLOB,BLOB	4
+
+# a number keeps its low bytes, a text its first ones
+query TTTTT
+TSQL $$SELECT CONVERT(varchar(40), CAST(258 AS varbinary(8)), 1), CONVERT(varchar(40), CAST(258 AS varbinary(1)), 1), CONVERT(varchar(40), CAST(258 AS binary(6)), 1), CONVERT(varchar(40), CAST('abc' AS binary(5)), 1), CONVERT(varchar(40), CAST('abc' AS varbinary(2)), 1)$$
+----
+0x00000102	0x02	0x000000000102	0x6162630000	0x6162
+
+query TTTTT
+TSQL $$SELECT CONVERT(varchar(40), CAST(N'ab' AS varbinary(9)), 1), CONVERT(varchar(40), CAST(CAST(-2 AS bigint) AS varbinary(9)), 1), CONVERT(varchar(40), CAST(CAST(1 AS bit) AS varbinary(9)), 1), CONVERT(varchar(40), CAST(CAST(5 AS tinyint) AS varbinary(9)), 1), CONVERT(varchar(40), CAST(u AS varbinary(16)), 1) FROM t$$
+----
+0x61006200	0xFFFFFFFFFFFFFFFE	0x01	0x05	0xD4C3B2E1010003020405060708090A0B
+
+query TT
+TSQL $$SELECT CONVERT(varchar(40), CAST('\x41' AS varbinary(9)), 1), CAST(NULL AS varbinary(4))$$
+----
+0x5C783431	NULL
+
+statement error
+SELECT 'a'::TSQL_CHAR('max')
+----
+must be an integer
+
+statement error
+SELECT 'a'::TSQL_BINARY(0)
+----
+between 1 and 8000
+
+query T
+SELECT tsql_transpile('SELECT CONVERT(timestamp, s, 1), CAST(s AS binary)')
+----
+SELECT CAST(tsql_bytes(s, 1) AS BLOB), CAST(s AS TSQL_BINARY(30))
+
+statement error
+SELECT tsql_transpile('SELECT CAST(s AS varbinary(0))')
+----
+varbinary(0): the number has to be from 1 to 8000
+
+statement error
+SELECT tsql_transpile('SELECT CAST(s AS binary(9000))')
+----
+binary(9000): the number has to be from 1 to 8000
+
+# with a number, a date or a list beside it, a literal is what it was
+query III
+TSQL $$SELECT (SELECT COUNT(*) FROM t WHERE i = CASE WHEN 1 = 1 THEN '7' END), (SELECT COUNT(*) FROM t WHERE d = CASE WHEN 1 = 1 THEN '2026-12-25' END), (SELECT COUNT(*) FROM t WHERE s IN (SELECT 'row'))$$
+----
+1	1	1
+
+query I
+TSQL $$SELECT d FROM t UNION ALL SELECT '2020-01-01' ORDER BY d$$
+----
+2020-01-01
+2026-12-25
+
+# more than one vector
+query II
+TSQL $$SELECT COUNT(DISTINCT UPPER(CAST(range AS varchar(12)))), MIN(LEN(CAST(range AS char(6)) + '.')) FROM range(5000) r$$
+----
+5000	7
+
+# a macro of the user's does not reach the metadata's own SELECTs
+statement ok
+CREATE MACRO lower(x) AS 'broken'
+
+statement ok
+CREATE MACRO current_database() AS 'broken'
+
+statement ok
+CREATE MACRO duckdb_columns() AS TABLE SELECT 1 AS broken
+
+query T
+SELECT count(*) FROM (SELECT tsql_transpile('EXEC sys.sp_columns_100_rowset N''t''') AS s) WHERE s LIKE '%"system".main.duckdb_columns()%' AND s LIKE '%"system".main.current_database()%'
+----
+1
+
+# no such table, where lower(x) = 'broken' would find any
+query IT
+TSQL $$EXEC sys.sp_getschemalock 1, 1, N'"dbo"."nosuch"'$$
+----
+1	NULL

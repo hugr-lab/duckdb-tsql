@@ -103,7 +103,9 @@ build_extension_library(
   src/tsql_rewriter.cpp
   src/tsql_quack.cpp
   src/tsql_dbo.cpp
+  src/tsql_binary.cpp
   src/tsql_convert.cpp
+  src/tsql_text.cpp
   src/tsql_metadata.cpp
   src/tsql_statement.cpp
   src/tsql_types.cpp

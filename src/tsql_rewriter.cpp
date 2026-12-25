@@ -2,6 +2,8 @@
 #include "tsql_dbo.hpp"
 #include "tsql_dialect.hpp"
 #include "tsql_row_stream.hpp"
+#include "tsql_text.hpp"
+#include "tsql_types.hpp"
 #include "tsql_variables.hpp"
 
 #include "duckdb/common/exception/parser_exception.hpp"
@@ -234,6 +236,129 @@ expr_ptr MapAddition(FunctionExpression &function) {
 	                std::move(arguments[1].GetExpressionMutable()));
 }
 
+//! The text of 'x', and of N'x', which DuckDB's grammar reads as a cast to a plain VARCHAR. False for anything else
+bool ReadLiteral(const ParsedExpression &expr, string &text, bool &unicode) {
+	reference<const ParsedExpression> literal(expr);
+	unicode = false;
+	if (expr.GetExpressionClass() == ExpressionClass::CAST) {
+		auto &cast = expr.Cast<CastExpression>();
+		auto &type = cast.TargetType();
+		if (type.GetTypeName() != "VARCHAR" || !type.GetChildren().empty() || cast.IsTryCast()) {
+			return false;
+		}
+		literal = cast.Child();
+		unicode = true;
+	}
+	if (literal.get().GetExpressionClass() != ExpressionClass::CONSTANT) {
+		return false;
+	}
+	auto &value = literal.get().Cast<ConstantExpression>().GetLiteral();
+	if (value.kind != LiteralKind::STRING) {
+		return false;
+	}
+	text = value.text;
+	return true;
+}
+
+//! N'x' says its type and length. DuckDB has VARCHAR for it, which is a varchar(max) on the wire
+void StateNational(expr_ptr &expr) {
+	string text;
+	bool unicode;
+	if (!ReadLiteral(*expr, text, unicode) || !unicode) {
+		return;
+	}
+	TsqlTextInfo type;
+	type.unicode = true;
+	type.length = 4000;
+	if (TsqlTextPrefix(text, type) < text.size()) {
+		type.length = 0;
+	} else {
+		// a byte of UTF-8 is at most one unit, so this has room
+		type.length = MaxValue(MinValue(UnsafeNumericCast<int32_t>(text.size()), 4000), 1);
+	}
+	auto alias = expr->GetAlias();
+	expr = make_uniq<CastExpression>(TsqlText(type), Constant(Value(text)));
+	expr->SetAlias(alias);
+}
+
+void StateType(expr_ptr &expr, const LogicalType &type) {
+	auto alias = expr->GetAlias();
+	expr->ClearAlias();
+	expr = make_uniq<CastExpression>(type, std::move(expr));
+	expr->SetAlias(alias);
+}
+
+//! 0x01, which the tokenizer writes as from_hex('01')
+void StateBinary(expr_ptr &expr) {
+	if (expr->GetExpressionClass() != ExpressionClass::FUNCTION ||
+	    expr->Cast<FunctionExpression>().FunctionName() != "from_hex") {
+		return;
+	}
+	string text;
+	bool unicode;
+	auto &arguments = expr->Cast<FunctionExpression>().GetArguments();
+	if (arguments.size() != 1 || !ReadLiteral(arguments[0].GetExpression(), text, unicode)) {
+		return;
+	}
+	TsqlBinaryInfo info;
+	auto size = (text.size() + 1) / 2;
+	info.length = size > 8000 ? 0 : MaxValue(UnsafeNumericCast<int32_t>(size), 1);
+	StateType(expr, TsqlBinary(info));
+}
+
+//! 'x', N'x' and 0x01 in a select list
+void StateLiteral(expr_ptr &expr) {
+	StateNational(expr);
+	StateBinary(expr);
+	string text;
+	bool unicode;
+	if (ReadLiteral(*expr, text, unicode)) {
+		TsqlTextInfo info;
+		info.length = text.size() > 8000 ? 0 : MaxValue(UnsafeNumericCast<int32_t>(text.size()), 1);
+		StateType(expr, TsqlText(info));
+	}
+}
+
+//! CASE and COALESCE of a text lose its type, and a function gives a plain VARCHAR
+void WrapText(expr_ptr &expr) {
+	auto alias = expr->GetAlias();
+	expr->ClearAlias();
+	expr = Function("tsql_text", std::move(expr));
+	expr->SetAlias(alias);
+}
+
+//! CASE, COALESCE and the functions that give a text of their argument's type. False when a number written among the
+//! results makes a number of all
+bool MayLoseType(const ParsedExpression &expr) {
+	switch (expr.GetExpressionClass()) {
+	case ExpressionClass::CASE: {
+		auto &branches = expr.Cast<CaseExpression>();
+		for (auto &check : branches.CaseChecks()) {
+			if (IsNumber(*check.then_expr)) {
+				return false;
+			}
+		}
+		return !IsNumber(branches.Else());
+	}
+	case ExpressionClass::OPERATOR:
+		if (expr.GetExpressionType() != ExpressionType::OPERATOR_COALESCE) {
+			return false;
+		}
+		for (auto &child : expr.Cast<OperatorExpression>().GetChildren()) {
+			if (IsNumber(*child)) {
+				return false;
+			}
+		}
+		return true;
+	case ExpressionClass::FUNCTION: {
+		auto &name = expr.Cast<FunctionExpression>().GetQualifiedName();
+		return name.Schema().empty() && TsqlKeepsText(StringUtil::Lower(name.Name().GetIdentifierName()));
+	}
+	default:
+		return false;
+	}
+}
+
 //! The DuckDB expression for a T-SQL builtin function, or nullptr when the call stays as it is
 expr_ptr MapFunction(FunctionExpression &function) {
 	auto &qualified = function.GetQualifiedName();
@@ -321,7 +446,9 @@ expr_ptr MapFunction(FunctionExpression &function) {
 	}
 	if (name == "space") {
 		CheckArity(name, args, 1, 1);
-		return Function("repeat", Constant(Value(" ")), std::move(args[0]));
+		TsqlTextInfo type;
+		type.length = 8000;
+		return make_uniq<CastExpression>(TsqlText(type), Function("repeat", Constant(Value(" ")), std::move(args[0])));
 	}
 	if (name == "stuff") {
 		CheckArity(name, args, 4, 4);
@@ -552,6 +679,9 @@ public:
 protected:
 	//! May replace the expression
 	virtual void Visit(expr_ptr &expr) = 0;
+	//! Before its children are visited
+	virtual void Before(ParsedExpression &expr) {
+	}
 	//! Before the node's expressions
 	virtual void Enter(QueryNode &node) {
 	}
@@ -677,6 +807,7 @@ private:
 		if (!expr) {
 			return;
 		}
+		Before(*expr);
 		ParsedExpressionIterator::EnumerateChildren(*expr, [&](expr_ptr &child) { Expression(child); });
 		if (expr->GetExpressionClass() == ExpressionClass::SUBQUERY) {
 			Node(*expr->Cast<SubqueryExpression>().SubqueryMutable()->node);
@@ -703,6 +834,8 @@ protected:
 		}
 		// otherwise it would be an ordinary table, there for everyone
 		table.temporary = table.temporary || StringUtil::StartsWith(name, "#");
+		// a column of a table keeps a text of any length
+		states_literals = !table.query;
 	}
 
 	void Enter(QueryNode &node) override {
@@ -712,10 +845,17 @@ protected:
 				OrderNulls(modifier->Cast<OrderModifier>().orders);
 			}
 		}
+		if (node.type == QueryNodeType::RECURSIVE_CTE_NODE) {
+			// the first part gives the type, and the longer texts of the next rows would be cut to it
+			states_literals = false;
+		}
 		if (node.type != QueryNodeType::SELECT_NODE) {
 			return;
 		}
 		for (auto &expr : node.Cast<SelectNode>().select_list) {
+			if (states_literals) {
+				StateLiteral(expr);
+			}
 			// T-SQL assigns, DuckDB would compare
 			if (expr->GetExpressionType() == ExpressionType::COMPARE_EQUAL &&
 			    !VariableName(expr->Cast<ComparisonExpression>().Left()).empty()) {
@@ -724,17 +864,47 @@ protected:
 		}
 	}
 
+	void Before(ParsedExpression &expr) override {
+		if (expr.GetExpressionClass() == ExpressionClass::CAST) {
+			auto &type = expr.Cast<CastExpression>().TargetType().GetTypeName();
+			if (type == "TSQL_VARBINARY" || type == "TSQL_BINARY") {
+				// the bytes of N'x' are UTF-16
+				StateNational(expr.Cast<CastExpression>().ChildMutable());
+			}
+		} else if (expr.GetExpressionClass() == ExpressionClass::FUNCTION &&
+		           expr.Cast<FunctionExpression>().FunctionName() == "+") {
+			for (auto &argument : expr.Cast<FunctionExpression>().GetArgumentsMutable()) {
+				StateBinary(argument.GetExpressionMutable());
+			}
+		}
+	}
+
 	void Visit(expr_ptr &expr) override {
+		const bool is_new = Rewrite(expr);
+		// a CASE that stands for CHARINDEX and the like is no text
+		if (states_literals && is_new && MayLoseType(*expr)) {
+			WrapText(expr);
+		}
+	}
+
+private:
+	//! Off where a text longer than the one written may follow in the same column
+	bool states_literals = true;
+
+	//! False for what is made of another function and never a text
+	bool Rewrite(expr_ptr &expr) {
 		switch (expr->GetExpressionClass()) {
 		case ExpressionClass::COLUMN_REF:
 			Variable(expr);
 			break;
 		case ExpressionClass::FUNCTION: {
+			auto name = StringUtil::Lower(expr->Cast<FunctionExpression>().FunctionName().GetIdentifierName());
 			auto mapped = MapAddition(expr->Cast<FunctionExpression>());
 			mapped = mapped ? std::move(mapped) : MapFunction(expr->Cast<FunctionExpression>());
 			if (mapped) {
 				mapped->SetAlias(expr->GetAlias());
 				expr = std::move(mapped);
+				return name == "isnull" || name == "iif";
 			}
 			break;
 		}
@@ -759,6 +929,7 @@ protected:
 		default:
 			break;
 		}
+		return true;
 	}
 
 	//! @name -> parameter $name, @@name -> tsql_global('name')
@@ -869,7 +1040,22 @@ private:
 	TsqlDbo &dbo;
 };
 
+class FunctionNamer : public StatementWalk {
+protected:
+	void Visit(expr_ptr &expr) override {
+		if (expr->GetExpressionClass() == ExpressionClass::FUNCTION && !expr->Cast<FunctionExpression>().IsOperator()) {
+			auto &name = expr->Cast<FunctionExpression>().GetQualifiedNameMutable();
+			name = QualifiedName(Identifier(SYSTEM_CATALOG), Identifier(DEFAULT_SCHEMA), name.Name());
+		}
+	}
+};
+
 } // namespace
+
+void TsqlNameFunctions(SQLStatement &statement) {
+	FunctionNamer namer;
+	namer.Statement(statement);
+}
 
 void TsqlNameSchemas(SQLStatement &statement, TsqlDbo &dbo) {
 	SchemaNamer namer(dbo);

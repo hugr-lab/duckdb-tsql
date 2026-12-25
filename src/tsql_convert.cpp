@@ -1,4 +1,5 @@
 #include "tsql_convert.hpp"
+#include "tsql_text.hpp"
 #include "tsql_types.hpp"
 
 #include "duckdb.hpp"
@@ -13,7 +14,6 @@
 #include "duckdb/function/scalar_function.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
-#include "duckdb/planner/expression/bound_constant_expression.hpp"
 
 namespace duckdb {
 namespace tsql {
@@ -22,7 +22,6 @@ namespace {
 
 const char *const MONTHS[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
 constexpr int32_t MAX_VARCHAR = 8000;
-constexpr int32_t MAX_NVARCHAR = 4000;
 
 bool IsText(const LogicalType &type) {
 	return type.id() == LogicalTypeId::VARCHAR || type.id() == LogicalTypeId::STRING_LITERAL;
@@ -39,12 +38,13 @@ void ResolveStyled(ResolveScalarFunctionTypesInput &input) {
 	}
 }
 
-//! Beside something with a type it has that type
+//! Beside something with a type it has that type, but not the length of a text: its value may be a longer one
 void ResolveAdd(ResolveScalarFunctionTypesInput &input) {
 	for (idx_t i = 0; i < 2; i++) {
 		auto &other = input.GetArgumentType(1 - i);
 		if (IsUntyped(input.GetArgumentType(i)) && !IsUntyped(other) && other.id() != LogicalTypeId::SQLNULL) {
-			input.GetBoundFunction().GetArguments()[i] = LogicalType::NormalizeType(other);
+			input.GetBoundFunction().GetArguments()[i] =
+			    IsText(other) ? LogicalType(LogicalType::VARCHAR) : LogicalType::NormalizeType(other);
 		}
 	}
 }
@@ -737,24 +737,16 @@ unique_ptr<Expression> BindFromText(FunctionBindExpressionInput &input) {
 // tsql_add
 //===--------------------------------------------------------------------===//
 
-//! The length a text can have at most, by its type or as a literal. False when it is not known
-bool StatedLength(const Expression &expression, TsqlTextInfo &result) {
-	if (TryGetTsqlText(expression.GetReturnType(), result)) {
-		return result.length > 0;
-	}
-	if (expression.GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) {
+//! Two binaries of stated lengths
+bool JoinedBinary(const LogicalType &left, const LogicalType &right, TsqlBinaryInfo &result) {
+	TsqlBinaryInfo other;
+	if (!TryGetTsqlBinary(left, result) || !TryGetTsqlBinary(right, other)) {
 		return false;
 	}
-	auto &value = expression.Cast<BoundConstantExpression>().GetValue();
-	if (value.IsNull() || value.type().id() != LogicalTypeId::VARCHAR) {
-		return false;
-	}
-	auto size = StringValue::Get(value).size();
-	if (size > MAX_VARCHAR) {
-		return false;
-	}
-	result.length = MaxValue(UnsafeNumericCast<int32_t>(size), 1);
-	return true;
+	const bool is_max = result.length == 0 || other.length == 0;
+	result.fixed = false;
+	result.length = is_max ? 0 : result.length + other.length;
+	return !is_max && result.length <= MAX_VARCHAR;
 }
 
 unique_ptr<Expression> BindAdd(FunctionBindExpressionInput &input) {
@@ -768,16 +760,14 @@ unique_ptr<Expression> BindAdd(FunctionBindExpressionInput &input) {
 		return (matches(left_type) || left_null) && (matches(right_type) || right_null) && !(left_null && right_null);
 	};
 	const bool joins = are(IsText) || are(IsBinary);
-	TsqlTextInfo length;
-	bool has_length = false;
+	LogicalType joined;
+	TsqlTextInfo text;
+	TsqlBinaryInfo binary;
 	if (joins) {
-		TsqlTextInfo left_length;
-		TsqlTextInfo right_length;
-		if (StatedLength(*left, left_length) && StatedLength(*right, right_length)) {
-			// as SQL Server's, but a text that may be longer than the longest n is max and is not cut
-			length.unicode = left_length.unicode || right_length.unicode;
-			length.length = left_length.length + right_length.length;
-			has_length = length.length <= (length.unicode ? MAX_NVARCHAR : MAX_VARCHAR);
+		if (JoinedBinary(left_type, right_type, binary)) {
+			joined = TsqlBinary(binary);
+		} else if (are(IsText) && TsqlTextOfJoined(*left, *right, text)) {
+			joined = TsqlText(text);
 		}
 	} else if (IsText(left_type) && right_type.IsNumeric()) {
 		left =
@@ -791,8 +781,9 @@ unique_ptr<Expression> BindAdd(FunctionBindExpressionInput &input) {
 	children.push_back(std::move(right));
 	FunctionBinder binder(input.context);
 	auto result = binder.BindScalarFunction(DEFAULT_SCHEMA, joins ? "||" : "+", std::move(children), true);
-	return has_length ? BoundCastExpression::AddCastToType(input.context, std::move(result), TsqlText(length))
-	                  : std::move(result);
+	return joined.id() == LogicalTypeId::INVALID
+	           ? std::move(result)
+	           : BoundCastExpression::AddCastToType(input.context, std::move(result), joined);
 }
 
 void NotReplaced(DataChunk &, ExpressionState &, Vector &) {

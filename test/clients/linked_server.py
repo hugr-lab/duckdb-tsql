@@ -47,11 +47,54 @@ TYPES = [
     ("TSQL_VARCHAR(8000)", "repeat('ж', 5000)", "ж" * 4000),
     ("TSQL_NVARCHAR(5)", "'привет'", "приве"),
     ("TSQL_NVARCHAR(4000)", "repeat('ж', 5000)", "ж" * 4000),
+    # a column is never char or binary: these come from CREATE TABLE AS over a cast
+    ("TSQL_CHAR(4)", "'ж'", "ж  "),
+    ("TSQL_NCHAR(4)", "'ж'", "ж   "),
+    ("TSQL_BINARY(4)", "258::INTEGER", b"\x00\x00\x01\x02"),
+    ("TSQL_VARBINARY(3)", "258::INTEGER", b"\x00\x01\x02"),
+    ("TSQL_VARBINARY('max')", "258::INTEGER", b"\x00\x00\x01\x02"),
     ("INTEGER[]", "[1, 2]", "[1, 2]"),
     # not {'a': 1}: MSOLEDBSQL takes braces in EXEC ... AT for its own escapes
     ("STRUCT(a INTEGER)", "struct_pack(a := 1)", "{'a': 1}"),
     ("ENUM('a', 'b')", "'a'", "a"),
     ("INTERVAL", "INTERVAL 1 DAY", "1 day"),
+]
+# expressions of texts: what the provider takes depends on max and on varchar or nvarchar, so each must have its own type
+EXPRESSIONS = [
+    ("'q'", "q"),
+    ("N'ж'", "ж"),
+    ("0x0102", b"\x01\x02"),
+    ("CASE WHEN id > 0 THEN 'many' ELSE 'x' END", "many"),
+    ("CASE WHEN id > 0 THEN name ELSE N'x' END", "имя"),
+    ("CASE WHEN id > 0 THEN code ELSE N'x' END", "код"),
+    ("CASE WHEN id > 0 THEN code ELSE name END", "код"),
+    ("CASE WHEN id > 0 THEN id ELSE '5' END", 1),
+    ("COALESCE(name, N'none')", "имя"),
+    ("COALESCE(CAST(name AS varchar(9)), 'none')", "имя"),
+    ("UPPER(CAST(name AS varchar(20)))", "ИМЯ"),
+    ("UPPER(CAST(name AS nvarchar(max)))", "ИМЯ"),
+    ("REVERSE(CAST(name AS varchar(max)))", "ями"),
+    ("SPACE(id)", " "),
+    ("name + N'x'", "имяx"),
+    ("name + 'x'", "имяx"),
+    ("code + N'x'", "кодx"),
+    ("CAST(id AS varchar(12)) + '-' + code", "1-код"),
+    ("CAST(name AS nvarchar(max)) + code", "имякод"),
+    ("CAST(name AS nchar(5))", "имя  "),
+    ("CAST(id AS char(3))", "1  "),
+    ("CAST(id AS varbinary(8))", b"\x00\x00\x00\x01"),
+    ("CAST(id AS binary(5))", b"\x00\x00\x00\x00\x01"),
+    ("CAST(id AS varbinary(4)) + 0x05", b"\x00\x00\x00\x01\x05"),
+    ("CAST(name AS nvarchar(max))", "имя"),
+    ("MAX(CAST(name AS nvarchar(max)))", "имя"),
+    ("MAX(UPPER(CAST(name AS varchar(20))))", "ИМЯ"),
+]
+UNIONS = [
+    ("'a'", "'bcd'", ["a", "bcd"]),
+    ("CAST(name AS nvarchar(20))", "N'x'", ["x", "имя"]),
+    ("name", "N'x'", ["x", "имя"]),
+    ("name", "CAST(name AS nvarchar(max)) + N'x'", ["имя", "имяx"]),
+    ("code", "'x'", ["x", "код"]),
 ]
 PUSHED = (
     f"SELECT a.kind, COUNT(*) c FROM {SERVER}.tsql_test.dbo.t a "
@@ -134,6 +177,24 @@ try:
             check(kind + ", NULL", rows[1][0], None)
         except pymssql.Error as ex:
             check(kind, ex.args, expected)
+
+    at_door("CREATE TABLE tsql_test.e AS SELECT 1::INTEGER AS id, 'имя' AS name, 'код'::MSSQL_VARCHAR(10) AS code")
+    for expression, expected in EXPRESSIONS:
+        try:
+            check(expression, run(f"SELECT {expression} AS x FROM {SERVER}.tsql_test.dbo.e"), [(expected,)])
+        except pymssql.Error as ex:
+            check(expression, ex.args, expected)
+    for first, second, expected in UNIONS:
+        source = f"FROM {SERVER}.tsql_test.dbo.e"
+        try:
+            got = run(f"SELECT {first} AS x {source} UNION ALL SELECT {second} {source}")
+            check(f"{first} UNION ALL {second}", sorted(row[0] for row in got), expected)
+        except pymssql.Error as ex:
+            check(f"{first} UNION ALL {second}", ex.args, expected)
+    at_door("CREATE VIEW tsql_test.fixed AS SELECT name::TSQL_NCHAR(5) AS name FROM tsql_test.e")
+    check("a view over a cast to nchar", run(f"SELECT name FROM {SERVER}.tsql_test.dbo.fixed"), [("имя  ",)])
+    at_door("CREATE MACRO tsql_test.lower(x) AS 'broken'")
+    check("a macro named as a function", run(f"SELECT COUNT(*) FROM {SERVER}.tsql_test.dbo.v WHERE id < 3"), [(3,)])
 
     # the compiled plan of the same text is no longer right, and SQL Server compiles it again
     changing = f"EXEC sp_executesql N'SELECT * FROM {SERVER}.tsql_test_other.dbo.u WHERE id = 1'"

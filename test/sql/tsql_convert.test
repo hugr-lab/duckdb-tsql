@@ -8,7 +8,7 @@ require tsql
 query T
 SELECT tsql_transpile($t$SELECT CONVERT(varchar(8), d, 112), TRY_CONVERT(date, s, 103), CONVERT(varbinary(4), s, 1), CONVERT(int, s, 1), a + b, 1 + 2 FROM t$t$)
 ----
-SELECT CAST(tsql_format(d, 112) AS TSQL_VARCHAR(8)), TRY_CAST(tsql_date_text(s, 103, true) AS date), CAST(tsql_bytes(s, 1) AS BLOB), CAST(s AS INTEGER), tsql_add(a, b), (1 + 2) FROM t
+SELECT CAST(tsql_format(d, 112) AS TSQL_VARCHAR(8)), TRY_CAST(tsql_date_text(s, 103, true) AS date), CAST(tsql_bytes(s, 1) AS TSQL_VARBINARY(4)), CAST(s AS INTEGER), tsql_add(a, b), (1 + 2) FROM t
 
 statement ok
 CREATE TABLE styles (style INTEGER, stamp VARCHAR, day VARCHAR, clock VARCHAR);

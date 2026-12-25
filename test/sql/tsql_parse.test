@@ -54,13 +54,13 @@ SELECT "order", "it's", "a--b", "x]y" FROM "my table"
 query I
 SELECT tsql_transpile($tsql$SELECT @@SPID, @x, 0x1F2A FROM #tmp$tsql$)
 ----
-SELECT CAST(tsql_global('spid') AS SMALLINT), $x, from_hex('1F2A') FROM "#tmp"
+SELECT CAST(tsql_global('spid') AS SMALLINT), $x, CAST(from_hex('1F2A') AS TSQL_VARBINARY(2)) FROM "#tmp"
 
 # types
 query I
 SELECT tsql_transpile($tsql$SELECT CAST(a AS varchar(max)), CAST(b AS nvarchar(20)), CAST(c AS bit), CAST(d AS varbinary(max)) FROM t$tsql$)
 ----
-SELECT CAST(a AS TSQL_VARCHAR('max')), CAST(b AS TSQL_NVARCHAR(20)), CAST(c AS BOOLEAN), CAST(d AS BLOB) FROM t
+SELECT CAST(a AS TSQL_VARCHAR('max')), CAST(b AS TSQL_NVARCHAR(20)), CAST(c AS BOOLEAN), CAST(d AS TSQL_VARBINARY('max')) FROM t
 
 # batch without semicolons
 query I
@@ -96,7 +96,7 @@ CALL dbo.p(1, 'two', c := 3);
 query I
 SELECT tsql_transpile($tsql$SELECT ISNULL(a, 0), IIF(b > 1, 'x', 'y'), LEN(c), CHARINDEX('a', c), CHARINDEX('a', c, 3), DATEADD(day, -30, GETDATE()), DATEDIFF(dd, d1, d2), DATEPART(weekday, d1), EOMONTH(d1), LOG(x), REPLICATE('-', 3) FROM t$tsql$)
 ----
-SELECT COALESCE(a, 0), CASE  WHEN ((b > 1)) THEN ('x') ELSE 'y' END, length(rtrim(c)), instr(c, 'a'), CASE  WHEN ((instr(substr(c, 3), 'a') = 0)) THEN (0) ELSE ((instr(substr(c, 3), 'a') + 3) - 1) END, (current_localtimestamp() + to_days(-30)), date_diff('day', d1, d2), (dayofweek(d1) + 1), last_day(d1), ln(x), repeat('-', 3) FROM t
+SELECT COALESCE(a, 0), tsql_text(CASE  WHEN ((b > 1)) THEN ('x') ELSE 'y' END), length(rtrim(c)), instr(c, 'a'), CASE  WHEN ((instr(substr(c, 3), 'a') = 0)) THEN (0) ELSE ((instr(substr(c, 3), 'a') + 3) - 1) END, (current_localtimestamp() + to_days(-30)), date_diff('day', d1, d2), (dayofweek(d1) + 1), last_day(d1), ln(x), repeat('-', 3) FROM t
 
 # nested CTE
 query I

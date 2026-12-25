@@ -5,6 +5,7 @@
 #include "tsql_dialect.hpp"
 #include "tsql_metadata.hpp"
 #include "tsql_statement.hpp"
+#include "tsql_text.hpp"
 #include "tsql_types.hpp"
 
 #include "duckdb/common/string_util.hpp"
@@ -122,6 +123,8 @@ static void LoadInternal(ExtensionLoader &loader) {
 	RegisterTypes(loader);
 	RegisterTsqlVarchar(loader);
 	RegisterTsqlText(loader);
+	RegisterTsqlBinary(loader);
+	RegisterTsqlTextOf(loader);
 	RegisterTsqlConvert(loader);
 	RegisterTsqlMetadata(loader);
 	door::RegisterTsqlDoor(loader);
