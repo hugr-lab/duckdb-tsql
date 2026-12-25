@@ -2870,8 +2870,8 @@ static void TestPlatform() {
 		for (string database : {"mart", "", "master"}) {
 			const string at_login = database == "mart" ? "mart" : "home";
 			Client client(server.port);
-			Check(sign_in(client, database).environment[0] == "1=" + at_login && listed() == at_login,
-			      "the login's catalog: " + listed());
+			auto answer = sign_in(client, database);
+			Check(answer.environment[0] == "1=" + at_login && listed() == at_login, "the login's catalog: " + listed());
 			auto used = client.Batch("USE stock SELECT DB_NAME()");
 			Check(used.environment == texts {"1=stock"} && used.values == texts {"stock"} && used.rows == 1,
 			      "USE has no rows and says the new catalog: " + used.error_text);
