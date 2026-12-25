@@ -1,0 +1,157 @@
+# Spec 007: the queries a linked server pushes
+
+- **Status**: draft
+- **Date**: 2026-12-25
+- **Author**: hugr lab
+
+## Summary
+
+With the metadata of spec 006, SQL Server sends joins, filters and aggregates over DuckDB's tables as one text. This spec closes
+what is still missing for those texts: a few functions and forms, the types of sums and averages, the order of
+`uniqueidentifier`, and the types of text expressions. The measure is a corpus of queries whose answers SQL Server gave itself.
+
+## Problem
+
+Two corpora were run through a linked server of SQL Server 2025 (MSOLEDBSQL19) to the door, and over the same rows in SQL Server's
+own tables (2026-12-25, at `fd70e39`): 329 queries, each function, join and aggregate it can push; and 56 with literals, CASE,
+casts and arithmetic in the select list.
+
+**A wrong answer without an error**
+
+| What | Now | SQL Server |
+| --- | --- | --- |
+| `a ^ b` | a power | XOR |
+| `LIKE 'C[1-3]%'` | brackets are text: no rows | a class of characters |
+| `AVG(ti)`, a `tinyint`, 99.5 | 100: the provider rounds our fraction | 99 |
+| `MIN`, `MAX`, `ORDER BY` of `uniqueidentifier` | DuckDB's order | its own order |
+| a merge join on `uniqueidentifier` | 13 rows of 20000: SQL Server trusts the order it asked for | 20000 |
+| `CONVERT(nvarchar(max), name) + N'x'`, `MAX` of `nvarchar(max)` | UTF-8 read as UTF-16: `潲⁷砵` | `row 5x` |
+
+**An error**: `COUNT_BIG`, `STDEV`, `STDEVP`, `VAR`, `VARP`, `CHECKSUM_AGG`, `SOUNDEX`, `{guid'...'}`, `WITH (NOLOCK)`,
+`CAST(id AS varbinary(8))`, and **a plain text literal in the select list**: `SELECT 'q', id FROM srv.db.dbo.t`, `CASE WHEN ... THEN
+'many' END` and `UPPER(CAST(name AS varchar(20)))` are error 7346.
+
+**Another type**, which only a client that connects itself sees: `SUM(int)` is decimal and not `int`, `COUNT(*)` `bigint` and not `int`,
+`AVG(decimal)` and a division of decimals `float` and not decimal.
+
+## Design
+
+The layers stay those of spec 001: the grammar, a rewrite of the tree where the types do not matter, a `tsql_*` function where they do. Such
+a function is replaced when it is bound wherever DuckDB has the operation, as `tsql_add` is, so filters and the optimizer see plain
+operators.
+
+### The type of a text
+
+The provider converts a short text of any kind to the type SQL Server expects, but passes a `max` text through as it is. Measured,
+with `reverse` replaced by a macro of a chosen type:
+
+| Sent by the door | expected `varchar(n)` | `nvarchar(n)` | `varchar(max)` | `nvarchar(max)` |
+| --- | --- | --- | --- | --- |
+| `varchar(n)` or `nvarchar(n)` | right | right | error 7341 | error 7341 |
+| `varchar(max)` | error 7346 | right | right | error 7347 or garbage |
+| `nvarchar(max)` | right | error 7346 | garbage | right |
+
+So two facts must survive an expression: whether it is `max`, and for `max` whether it is Unicode. A plain VARCHAR stays
+`varchar(max)`, as the metadata tells it.
+
+- **`nvarchar(max)` and `ntext`** become `TSQL_NVARCHAR('max')`, not `TSQL_VARCHAR('max')`.
+- **A literal** in a select list, a branch of CASE or IIF, an argument of COALESCE or an operand of `+` states its length: `'q'` is
+  `TSQL_VARCHAR(1)`, `N'q'` `TSQL_NVARCHAR(1)`. In a comparison, a list of IN or an argument of a function it stays a literal, which DuckDB
+  compares and pushes down best.
+- **The common type** of a plain VARCHAR and a `TSQL_NVARCHAR` is `TSQL_NVARCHAR('max')`, of a plain VARCHAR and a `TSQL_VARCHAR`
+  VARCHAR.
+- **UPPER, LOWER, LTRIM, RTRIM and REVERSE** keep the type of their argument, `SPACE` is `TSQL_VARCHAR(8000)`.
+- **`varbinary(n)`** gets a type of its own, `TSQL_VARBINARY(n)`: bytes follow the same rule, and `CAST(id AS varbinary(8))` gives the
+  bytes of the number, high byte first.
+- **`CAST` to `char(n)` and `nchar(n)`** pads with blanks. This is the one place where padding is repeated: `nchar(10)` without
+  it is error 7347, not a text without blanks. A column never has such a type.
+
+### Aggregates
+
+| T-SQL | Becomes |
+| --- | --- |
+| `COUNT(x)`, `COUNT(*)` | the same with an `int`; more than 2147483647 is error 8115 |
+| `COUNT_BIG` | `count` |
+| `STDEV`, `STDEVP`, `VAR`, `VARP` | `stddev_samp`, `stddev_pop`, `var_samp`, `var_pop` |
+| `SUM` | `int` for `tinyint`, `smallint` and `int`, `bigint` for `bigint`; over it error 8115 |
+| | `decimal(38, s)` for `decimal(p, s)`, `float` for `real` and `float` |
+| `AVG` | the type `SUM` has; whole numbers are cut towards zero |
+| | `decimal(38, max(s, 6))` for `decimal(p, s)` |
+| `CHECKSUM_AGG` | the XOR of the values, NULLs left out |
+| `MIN`, `MAX` of `uniqueidentifier` | by SQL Server's order |
+
+`SUM` and `AVG` run DuckDB's own aggregates and change only how the last value is written. The other types keep DuckDB's: `SUM` of
+HUGEINT is what it was. DISTINCT, FILTER and a window work as before.
+
+The formula of `CHECKSUM_AGG` was compared with SQL Server's on 540 values of both signs.
+
+### Operators, functions and forms
+
+- **`a ^ b`** is `xor(a, b)`; `bit` too.
+- **`a / b`** of decimals is a decimal, by SQL Server's rule: precision `p1 - s1 + s2 + max(6, s1 + p2 + 1)`, scale `max(6, s1 + p2 + 1)`,
+  brought under 38 by giving up scale down to 6; the rest is cut. By zero it is error 8134.
+- **`LIKE`** stays DuckDB's while its pattern is a literal without `[`. Otherwise it is `tsql_like(x, pattern, escape)`, with `[abc]`,
+  `[a-z]`, `[^a]`, by code points. An unclosed `[` and an empty `[]` match nothing, as in SQL Server.
+- **`SOUNDEX`**: four signs, `0000` for a text that does not begin with a Latin letter; it stops at the first sign that is not one.
+- **`{guid'...'}`, `{d'...'}`, `{t'...'}`, `{ts'...'}`** are literals of `uniqueidentifier`, `date`, `time` and `datetime`. `{fn ...}` is
+  the function inside. All of it is read by the grammar.
+- **Table hints**, `WITH (...)`: those about locks (`NOLOCK`, `READUNCOMMITTED`, `HOLDLOCK` and the like) and `INDEX(...)`, `FORCESEEK`,
+  `FORCESCAN` are read and dropped. An unknown one is an error.
+
+### The order of `uniqueidentifier`
+
+SQL Server compares the bytes of its storage from the last group: 10-15, 8-9, 7-6, 5-4, 3-0 of the text's sixteen. This
+formula sorted 20000 values, and one for each group, exactly as SQL Server did. The decision to repeat only the place of NULL (2026-12-24)
+stands for ties and collations; here the difference loses rows.
+
+`ORDER BY x` becomes `ORDER BY tsql_order(x)`, which is `x` itself for every other type once bound. A name in ORDER BY that is an alias
+of the select list is replaced by its expression: inside a function DuckDB would take a column of that name first.
+
+### Metadata templates
+
+The templates of spec 006 call `lower` and `upper` by a bare name, so a macro of that name in the user's database breaks every four-part
+name (found by this measurement). They name `system.main` from now on.
+
+### Steps
+
+1. The type of a text; the templates' functions.
+2. Aggregates; the order of `uniqueidentifier`.
+3. `^`, division, LIKE, SOUNDEX, the escapes and the hints.
+
+Each step is a pull request and turns its part of the corpora green.
+
+## Enforcement & security
+
+Nothing new is let in: the texts are read by the grammar as before, and a platform sees the same statements. Under acl the new
+`tsql_*` functions must be in its list of allowed ones, or a pushed query is refused; this is a note for that repository. An
+unknown hint or escape is an error, never dropped in silence.
+
+## Testing
+
+- Both corpora go to `test/clients`, with SQL Server's answers recorded, and run by hand through a linked server. CI has no SQL Server: there
+  the texts SQL Server pushed (recorded from its plans) run against the door and are compared with the recorded answers.
+- sqllogictests for each rule: transpiled texts, types by `typeof`, overflow, NULL, empty groups, DISTINCT, windows, more rows than a vector.
+- The merge join on `uniqueidentifier` and on a text is part of `linked_server.py`.
+- Speed: `SUM`, `AVG` and `COUNT` within 10% of DuckDB's over 100 million rows, a `LIKE` without `[` with the same plan as DuckDB's. Measured at
+  the step; if a `tsql_*` aggregate is slower, the spec is brought back to the owner.
+
+## Known differences
+
+- `<`, `>` and BETWEEN on `uniqueidentifier` use DuckDB's order. ORDER BY over a UNION does too.
+- `money` is `decimal(19, 4)`: `mo / 3` has six digits after the point, not four.
+- `APPROX_COUNT_DISTINCT` is another estimate. Rows that tie in a `TOP` come in our order.
+- `AVG` and `/` of a HUGEINT or an unsigned type have no counterpart and keep DuckDB's types.
+- A blank at the end of a text counts in LIKE and `=`, as everywhere in the door.
+
+## Alternatives considered
+
+- **Every text as `nvarchar(max)`**: right for `varchar(n)` and `nvarchar(max)`, an error for `nvarchar(n)`, garbage for `varchar(max)`.
+- **Every text as `varchar(8000)`**: cannot carry a longer one, and is an error where `max` is expected.
+- **Deriving the type in the door from the plan**: a subquery has lost it by then.
+- **Telling columns of `uniqueidentifier` as another type**: SQL Server would not join them with its own.
+- **ROUND, DATEADD, SUBSTRING and the rest**: SQL Server computes them itself over four-part names. They matter to OPENQUERY and to clients
+  that connect themselves, and are the next spec.
+
+## Follow-ups
+
+The functions by the catalog, `sys.*` views, then DML.
