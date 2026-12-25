@@ -1,5 +1,6 @@
 #include "tsql_dialect.hpp"
 #include "tds_session.hpp"
+#include "tsql_dbo.hpp"
 #include "tsql_quack.hpp"
 #include "tsql_tokenizer.hpp"
 
@@ -861,6 +862,7 @@ vector<unique_ptr<SQLStatement>> TsqlParse(ClientContext &context, const string 
 	bool quotes_are_text = option != variables.end() && option->second.ToString() == "OFF";
 	auto grammar = Compiled(context, quotes_are_text ? TsqlDialect::NAME_QUOTED_IDENTIFIER_OFF : TsqlDialect::NAME);
 	auto result = Read(options, grammar, batch);
+	TsqlNameSchemas(context, result);
 	if (!door::TdsConnectionState::Get(context)) {
 		for (auto &statement : result) {
 			if (statement->type == StatementType::TRANSACTION_STATEMENT &&

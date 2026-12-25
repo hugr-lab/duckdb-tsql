@@ -108,6 +108,11 @@ void TdsPlatformLink::EndInternal(ClientContext &context) {
 	Tell([&] { session->EndInternal(context); });
 }
 
+bool TdsPlatformLink::DboSchema(ClientContext &context, const string &database, string &schema) {
+	string why;
+	return Ask([&] { return session->DboSchema(context, database, schema); }, why) && !schema.empty();
+}
+
 bool TdsPlatformLink::Ended() {
 	if (refused) {
 		return true;

@@ -2255,6 +2255,35 @@ static void TestQuack() {
 	Check(mars.ReadAnswer(0).rows == 100000, "which goes on");
 }
 
+//! dbo is the default schema of a database that has no dbo of its own
+static void TestDbo() {
+	using numbers = vector<uint32_t>;
+	using texts = vector<string>;
+	Server server;
+	Client client(server.port);
+	client.SignIn();
+	Check(client.Batch("SELECT x FROM sales.dbo.o").values == texts {"7"}, "a named database");
+	Check(client.Batch("USE sales SELECT x FROM dbo.o").values == texts {"7"}, "USE in the same text");
+	Check(client.Call(Rpc("sp_executesql").Add("SELECT x FROM dbo.o WHERE x = @a").Add("@a int").Add(7)).values ==
+	          texts {"7"},
+	      "a call");
+	auto prepared = client.Call(Rpc("sp_prepare").AddNull("", 1).Add("").Add("SELECT x FROM dbo.o"));
+	auto handle = static_cast<int32_t>(prepared.handle.value_or(0));
+	Check(client.Call(Rpc("sp_execute").Add(handle)).values == texts {"7"}, "a handle: " + prepared.error_text);
+
+	// looking for the schema leaves nothing of a transaction behind
+	Check(client.Batch("SELECT @@TRANCOUNT AS x FROM dbo.o").values == texts {"0"}, "no transaction");
+	client.Batch("BEGIN TRANSACTION INSERT dbo.o VALUES (8)");
+	Check(client.Batch("SELECT count(*)::INTEGER AS x FROM dbo.o").values == texts {"2"}, "in a transaction");
+	client.Batch("SELECT 1 / 0 FROM nosuch");
+	client.Batch("SELECT x FROM dbo.o");
+	Check(client.Batch("IF @@TRANCOUNT > 0 ROLLBACK SELECT x FROM dbo.o").values == texts {"7"}, "rolled back");
+
+	client.Batch("CREATE SCHEMA dbo");
+	Check(client.Batch("SELECT x FROM dbo.o").errors == numbers {208}, "its own dbo comes first");
+	Check(client.Batch("SELECT x FROM main.o").values == texts {"7"}, "and main stays");
+}
+
 static void TestMalformed() {
 	Server server;
 	auto drops = [&](const string &what, const TdsBytes &bytes) {
@@ -2494,6 +2523,8 @@ struct ToyPlatform : public TdsPlatform {
 	//! With any it answers USE and DB_NAME() itself, as duckdb-acl does for its virtual catalogs. The first is the
 	//! default
 	vector<string> catalogs;
+	//! The databases it was asked about: which schema is dbo there
+	vector<string> asked;
 
 	void Wrong(const string &what) {
 		lock_guard<mutex> guard(lock);
@@ -2655,6 +2686,20 @@ struct ToySession : public TdsPlatformSession {
 	void EndInternal(ClientContext &context) override {
 		context.registered_state->Get<ToyConnection>("toy")->internal--;
 	}
+	bool DboSchema(ClientContext &context, const string &database, string &schema) override {
+		{
+			lock_guard<mutex> guard(platform.lock);
+			platform.asked.push_back(database);
+		}
+		if (platform.throws) {
+			throw IOException("toy: no answer");
+		}
+		if (platform.catalogs.empty() || database == "mart") {
+			return false;
+		}
+		schema = "dbo_of_" + (database.empty() ? *catalog : database);
+		return true;
+	}
 	bool Ended(string &why) override {
 		if (closed) {
 			platform.Wrong("asked after the end");
@@ -2773,6 +2818,8 @@ static void TestPlatform() {
 			          toy->Has(toy->written, "TSQL $tsql$QUACK FROM o$tsql$"),
 			      "DuckDB's own SQL");
 			Check(client.Batch("QUACK SELECT 1 AS forbidden").errors == numbers {50000}, "is decided too");
+			Check(client.Batch("SELECT x FROM sales.dbo.o").errors.size() == 1 && toy->Has(toy->asked, "sales"),
+			      "dbo stays as written when the platform does not know");
 			Check(client.Batch("USE memory").errors.empty() && client.Batch("SET NOCOUNT ON").errors.empty(),
 			      "USE and SET");
 			auto refused = client.Batch("SELECT 1 AS forbidden");
@@ -2928,6 +2975,8 @@ static void TestPlatform() {
 		auto listed = [&] {
 			return Run(*server.con, "SELECT database FROM tsql_connections()")->Fetch()->GetValue(0, 0).ToString();
 		};
+		Run(*server.con, "CREATE SCHEMA dbo_of_home; CREATE TABLE dbo_of_home.v AS SELECT 11 AS x; "
+		                 "CREATE SCHEMA dbo_of_stock; CREATE TABLE dbo_of_stock.v AS SELECT 12 AS x");
 		auto sign_in = [&](Client &client, const string &database) {
 			LoginOptions options;
 			options.database = database;
@@ -2956,6 +3005,16 @@ static void TestPlatform() {
 			Check(client.Batch("SELECT count(*)::INTEGER AS x FROM sales.o WHERE x = 200").values == texts {"0"} &&
 			          client.Batch("SELECT @@TRANCOUNT AS x").values == texts {"0"},
 			      "rolls back, and forgets the options");
+			if (at_login == "home") {
+				Check(client.Batch("SELECT x FROM dbo.v USE stock SELECT x FROM dbo.v").values == texts {"11", "12"} &&
+				          client.Batch("SELECT x FROM dbo.v").values == texts {"12"} &&
+				          platform->Has(platform->asked, ""),
+				      "the platform says what dbo is, in its default database too");
+				auto unknown = client.Batch("USE mart SELECT x FROM dbo.v");
+				Check(unknown.errors.size() == 1 && StringUtil::Contains(unknown.error_text, "dbo.v"),
+				      "or that it does not know: " + unknown.error_text);
+				client.Batch("USE home");
+			}
 			client.Transaction(5);
 			client.Batch("USE stock");
 			auto kept = client.Batch("SELECT DB_NAME()", TDS_STATUS_LAST | 0x10);
@@ -2997,9 +3056,9 @@ static void TestPlatform() {
 		Check(result->HasError() && StringUtil::Contains(result->GetError(), reason), "no door starts: " + reason);
 	};
 	refuses("does not join the door", [](DuckDB &db) { db.LoadStaticExtension<AclExtension>(); });
-	refuses("version 2 of the tds_platform contract", [](DuckDB &db) {
+	refuses("version 3 of the tds_platform contract", [](DuckDB &db) {
 		string why;
-		TdsPlatformRegistry::Reach(db.instance->GetObjectCache(), why)->contract_version = 2;
+		TdsPlatformRegistry::Reach(db.instance->GetObjectCache(), why)->contract_version = 3;
 	});
 	for (bool joins : {false, true}) {
 		Server server(logging);
@@ -3037,6 +3096,7 @@ int main(int argc, char **argv) {
 	                                                           {"declarations", TestDeclarations},
 	                                                           {"calls", TestCalls},
 	                                                           {"quack", TestQuack},
+	                                                           {"dbo", TestDbo},
 	                                                           {"malformed", TestMalformed},
 	                                                           {"stop", TestStop},
 	                                                           {"close", TestClose}};

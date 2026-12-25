@@ -79,6 +79,8 @@ public:
 	bool committed = false;
 	//! The statements of the text read last
 	vector<TdsWritten> written;
+	//! Empty without a platform, and until the client signed in
+	weak_ptr<TdsPlatformLink> platform;
 
 public:
 	void TransactionBegin(MetaTransaction &transaction, ClientContext &context) override {

@@ -141,12 +141,16 @@ the schema `dbo` is, by the first line that holds:
   `CREATE SCHEMA dbo` and `DROP SCHEMA dbo` mean the name as written.
 - The metadata follows the rule: the default schema is shown as `dbo` when the database has no `dbo` of its own, and under its
   own name when it has.
+- **A text is read before it runs**, so the rule follows the `USE` and `CREATE SCHEMA dbo` that stand earlier in it. A handle
+  (`sp_prepare`) and a view keep the schema they were read with.
+- `dbo.t.x` names a column of that table, in the same schema. A type (`dbo.mytype`) stays as written.
+  `SELECT dbo.t.*` is an error of DuckDB's parser: only one name may stand before the star.
 - **Creating a schema `dbo` changes what `dbo.t` means**: tables of `main` are then reached as `main.t`.
 - After `QUACK` names are DuckDB's.
 
 ### Steps
 
-1. The rule of `dbo`.
+1. The rule of `dbo`, and version 2 of the platform's contract - **done**.
 2. `TSQL_NVARCHAR`, `tsql_wire_type`, the rowsets, the schema lock, `collationname`.
 
 ## Enforcement & security
@@ -174,9 +178,8 @@ the schema `dbo` is, by the first line that holds:
 with GROUP BY pushed as one text, 26 DuckDB types with a value and NULL, a missing table, a refused lock, a wrong and a NULL
 version. UPDATE and DELETE by key arrived as texts and ran, on a key with no row.
 
-**Not checked yet**: `TSQL_NVARCHAR` itself with the provider (the prototype switched the whole answer), the rule of `dbo` in
-code, in particular asking whether a schema exists while a text is parsed, when no transaction may be open, and everything
-under acl. Plans with a large local table and no statistics are not measured.
+**Not checked yet**: `TSQL_NVARCHAR` itself with the provider (the prototype switched the whole answer), and everything under
+acl. Plans with a large local table and no statistics are not measured.
 
 ## Differences and limits
 

@@ -48,7 +48,7 @@ namespace door {
 
 struct TdsPlatformContract {
 	static constexpr int32_t MAGIC = 0x54445350; // "TDSP"
-	static constexpr int32_t VERSION = 1;
+	static constexpr int32_t VERSION = 2;
 };
 
 //! A client whose password the door has checked
@@ -88,6 +88,13 @@ public:
 	//! Around the door's own statements on a connection. After false nothing runs, without EndInternal
 	virtual bool BeginInternal(ClientContext &context, string &why) = 0;
 	virtual void EndInternal(ClientContext &context) = 0;
+
+	//! While a text of the client is parsed: which schema `dbo` is in `database`, a name as the client wrote it, or
+	//! empty for the session's default. False when the platform cannot tell: dbo stays as written. No query may run on
+	//! the context meanwhile
+	virtual bool DboSchema(ClientContext &context, const string &database, string &schema) {
+		return false;
+	}
 
 	//! Several times a second: whether the platform ended the session. Then what runs is interrupted, the transaction
 	//! rolls back and the client is disconnected
