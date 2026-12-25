@@ -13,7 +13,8 @@ class TdsPasswordChecks {
 public:
 	static constexpr idx_t MAX_AT_ONCE = 4;
 
-	//! Waits for a turn. TdsDisconnect when the socket is killed or its deadline passes meanwhile
+	//! Waits for a turn, which come in the order of the calls. TdsDisconnect when the socket is killed or its deadline
+	//! passes meanwhile
 	void Begin(const TdsSocket &socket);
 	void End();
 
@@ -21,6 +22,9 @@ private:
 	mutex lock;
 	std::condition_variable ended;
 	idx_t running = 0;
+	idx_t next_ticket = 0;
+	//! The tickets of those who wait
+	set<idx_t> waiting;
 };
 
 //! What a client's connection needs of its door

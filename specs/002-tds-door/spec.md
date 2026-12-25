@@ -78,8 +78,8 @@ Mux does not know DuckDB and Request does not know SMP, so a front (docs/design.
 - `tsql_login` stores a scrypt verifier (docs/design.md 4.4): `$scrypt$ln=14,r=8,p=5$<salt>$<hash>`. Only these parameters are
   accepted: others would make a known login take another time than an unknown one. An unknown login costs the same work as a known one.
 - At most 100 connections may be before their login: the next ones wait in the listener's queue. At most 4 passwords are checked
-  at once: a check takes about 120 ms of one core (measured on an M4 Max) and 16 MB. The others wait their turn, within the
-  login's time (`tsql_login_timeout`).
+  at once: a check takes about 120 ms of one core (measured on an M4 Max) and 16 MB. The others wait their turn, in the order
+  they came, within the login's time (`tsql_login_timeout`).
 - Every refusal is error 18456 with no reason; an unknown database is 4060. The reason goes to DuckDB's log.
 
 **Guessing passwords** is limited by the price of a check and nothing else: 4 at once are at most some 35 guesses a second for the
