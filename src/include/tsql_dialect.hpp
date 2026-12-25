@@ -98,6 +98,8 @@ vector<unique_ptr<SQLStatement>> TsqlParse(ClientContext &context, const string 
 vector<unique_ptr<SQLStatement>> TsqlRead(const shared_ptr<CompiledGrammar> &grammar, const string &text);
 //! The procedure in "[master].[sys].[sp_executesql];1", as EXEC reads it. An exception when it is no name
 QualifiedName TsqlProcedureName(const shared_ptr<CompiledGrammar> &grammar, const string &written);
+//! The same for a table, which is written the same way
+QualifiedName TsqlTableName(ClientContext &context, const string &written);
 
 //! Maps the T-SQL meaning of a parsed statement onto DuckDB: variables, functions, collations, TOP's position
 void TsqlRewriteStatement(SQLStatement &statement);

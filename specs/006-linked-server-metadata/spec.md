@@ -1,6 +1,6 @@
 # Spec 006: metadata for a linked server
 
-- **Status**: accepted
+- **Status**: implemented
 - **Date**: 2026-12-25
 - **Author**: hugr lab
 
@@ -41,9 +41,9 @@ EXEC [db].[sys].sp_columns_100_rowset @a, @b, @c
   -> SELECT ... FROM duckdb_columns() WHERE database_name = 'db' AND ... ORDER BY 1, 2, 3, 7
 ```
 
-- Each template is a SELECT in our source, parsed once; the database and the arguments are put into the tree. **Nothing is
-  created in a database**: no macros, no schema `sys`.
-- The set of names is closed. Another procedure of `sys` is error 2812.
+- Each template is a SELECT in our source; the database and the arguments are put into its tree. Reading one takes 1 ms.
+  **Nothing is created in a database**: no macros, no schema `sys`.
+- The set of names is closed. Another procedure of `sys` stays a `CALL`, and is error 2812 unless a database has it.
 - **The door knows no table and no column of an answer.** Names, types and lengths come from the SELECT.
 - A missing database is `current_database()`, which a platform answers with its own. Names are compared without case, a NULL argument matches all, as in SQL Server.
 - Any attached catalog answers, that of an attached SQL Server too. Two databases of one linked server join in one text.
@@ -69,7 +69,7 @@ Indexes, checks and statistics are empty in this spec. A generated column is an 
 
 ### The type of a column
 
-**Metadata must say exactly what the door sends later.** With `varchar(8000)` in the metadata and `varchar(max)` in the answer
+**Metadata must say what the door sends later.** With `varchar(8000)` in the metadata and `varchar(max)` in the answer
 SQL Server fails with error 7346. So one function decides both: `tsql_wire_type(data_type)` takes the text of a DuckDB type and
 returns the OLE DB type, length, precision, scale and flags of what the door's row stream makes of it.
 
@@ -78,10 +78,20 @@ returns the OLE DB type, length, precision, scale and flags of what the door's r
 | BOOLEAN; UTINYINT; TINYINT, SMALLINT; USMALLINT, INTEGER; UINTEGER, BIGINT | bit; tinyint; smallint; int; bigint | 11; 17; 2; 3; 20 |
 | UBIGINT; HUGEINT; DECIMAL(p,s) | decimal(20,0); decimal(38,0); decimal(p,s) | 131 |
 | FLOAT; DOUBLE | real; float | 4; 5 |
-| DATE; TIME; TIMESTAMP; TIMESTAMP_NS; TIMESTAMPTZ | date; time(6); datetime2(6); datetime2(7); datetimeoffset(6) | 133; 145; 135; 135; 146 |
+| DATE; TIME; TIMESTAMP; TIMESTAMPTZ | date; time(6); datetime2(6); datetimeoffset(7) | 133; 145; 135; 146 |
+| TIMESTAMP_S; TIMESTAMP_MS; TIMESTAMP_NS | datetime2(0); datetime2(3); datetime2(7) | 135 |
 | UUID; BLOB | uniqueidentifier; varbinary(max) | 72; 128 |
 | VARCHAR, lists, structs, enums, intervals | varchar(max) | 129 |
-| MSSQL_VARCHAR(n) | varchar(n) | 129 |
+| MSSQL_VARCHAR(n), n up to 4000 | varchar(n), or nvarchar(n) from a code page | 130, nvarchar(n) |
+| MSSQL_VARCHAR(n), n over 4000 | varchar(max) | 129 |
+| VARIANT; `sql_variant` | varchar(max); sql_variant | 129; 12 |
+
+**A `varchar(n)` is told as `nvarchar(n)`.** A column of an attached SQL Server may be of a code page. The door sends such a
+column as `nvarchar(n)`, but the text of its type is the same `MSSQL_VARCHAR(n)`. Told `varchar(10)`, SQL Server cut the ten
+letters of a Cyrillic column to five, without an error. n UTF-16 units hold n bytes of a code page and n bytes of UTF-8. Over
+4000 there is no such type, so the door sends every `MSSQL_VARCHAR(n)` over 4000 as `varchar(max)`, to all clients.
+
+A client that did not agree to UTF-8 gets text as `nvarchar`, and is told 130.
 
 `varchar(max)` costs no pushdown: `=`, GROUP BY, ORDER BY, a join and `COUNT(DISTINCT)` on such a column went to DuckDB with
 the same texts as with `varchar(8000)`.
@@ -116,7 +126,8 @@ plan and fails with error 7359 when they differ, NULL included.
   gives an ordinary error, or an answer SQL Server refuses.
 - The dialect turns the call into a SELECT of one row, like the others, so a platform sees it. The door returns that row as
   the OUTPUT values of the call. Other procedures' OUTPUT parameters stay unsupported.
-- The table comes as text, `"db"."schema"."t"`. The dialect's grammar reads it, as it reads a procedure's name today.
+- The table comes as text, `"db"."schema"."t"`. The dialect's grammar reads it, as it reads a procedure's name today. So it
+  has to be a literal in the statement, and the door writes the argument of the call as one.
 
 ### `dbo` is the default schema
 
@@ -151,7 +162,7 @@ the schema `dbo` is, by the first line that holds:
 ### Steps
 
 1. The rule of `dbo`, and version 2 of the platform's contract - **done**.
-2. `TSQL_NVARCHAR`, `tsql_wire_type`, the rowsets, the schema lock, `collationname`.
+2. `TSQL_NVARCHAR`, `tsql_wire_type`, the rowsets, the schema lock, `collationname` - **done**.
 
 ## Enforcement & security
 
@@ -171,15 +182,17 @@ the schema `dbo` is, by the first line that holds:
 - The door's C++ test: the provider's calls in its order with the bytes of its arguments, `nvarchar` for a client that agreed to
   UTF-8, the OUTPUT values, and for every type that `tsql_wire_type` agrees with the header of an answer. The test's platform answers
   what `dbo` is, for a named and for its default database.
-- By hand against SQL Server 2025: a script in `test/clients/` with four-part names, joins, aggregates, every type, two
-  databases. SQL Server in CI's Docker is possible on linux_amd64; its time is not measured.
+- By hand against SQL Server 2025: `test/clients/linked_server.py`, with four-part names, a join with an aggregate over two
+  databases and its plan, 31 types with a value and NULL, a table changed between two runs of one text, an own `dbo`. SQL Server in CI's Docker is possible on linux_amd64; its time is not measured.
 
 **Checked with a throwaway prototype** (SQL Server 2025, MSOLEDBSQL19, macros over DuckDB's live views): a table, a view, a join
 with GROUP BY pushed as one text, 26 DuckDB types with a value and NULL, a missing table, a refused lock, a wrong and a NULL
 version. UPDATE and DELETE by key arrived as texts and ran, on a key with no row.
 
-**Not checked yet**: `TSQL_NVARCHAR` itself with the provider (the prototype switched the whole answer), and everything under
-acl. Plans with a large local table and no statistics are not measured.
+**Checked with the code**, by the same SQL Server: the script above, and the tables of a SQL Server attached to DuckDB, with
+columns of a code page and of UTF-8.
+
+**Not checked**: everything under acl. Plans with a large local table and no statistics are not measured.
 
 ## Differences and limits
 
@@ -188,6 +201,8 @@ acl. Plans with a large local table and no statistics are not measured.
 - `CONVERT(varchar(40), <datetimeoffset>, 121)` pushed to DuckDB failed with error 7346. Conversions and the types of
   expressions belong to the pushdown spec.
 - No statistics: SQL Server guesses.
+- `srv.db..t`, without a schema, is error 7313, as between two SQL Servers.
+- `EXEC ('...') AT srv` with braces in the text (`{'a': 1}`) fails with 7215: `struct_pack(a := 1)` works.
 
 ## Alternatives considered
 

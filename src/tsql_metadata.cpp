@@ -1,0 +1,515 @@
+#include "tsql_metadata.hpp"
+#include "tds_session.hpp"
+#include "tsql_dialect.hpp"
+#include "tsql_row_stream.hpp"
+#include "tsql_types.hpp"
+#include "tsql_variables.hpp"
+
+#include "codec/target_string_type.hpp"
+
+#include "duckdb/common/operator/cast_operators.hpp"
+#include "duckdb/common/string_util.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
+#include "duckdb/function/scalar_function.hpp"
+#include "duckdb/main/extension/extension_loader.hpp"
+#include "duckdb/parser/expression/cast_expression.hpp"
+#include "duckdb/parser/expression/constant_expression.hpp"
+#include "duckdb/parser/expression/function_expression.hpp"
+#include "duckdb/parser/parser.hpp"
+#include "duckdb/parser/statement/call_statement.hpp"
+#include "duckdb/parser/statement/select_statement.hpp"
+
+namespace duckdb {
+namespace tsql {
+
+//===--------------------------------------------------------------------===//
+// tsql_wire_type
+//===--------------------------------------------------------------------===//
+
+namespace {
+
+//! COLUMN_FLAGS of OLE DB, as SQL Server sets them
+constexpr int32_t FLAG_MAY_DEFER = 0x2;
+constexpr int32_t FLAG_WRITE_UNKNOWN = 0x4;
+constexpr int32_t FLAG_FIXED_LENGTH = 0x10;
+constexpr int32_t FLAG_LONG = 0x80;
+constexpr int32_t FLAG_VARIABLE_SCALE = 0x40000000;
+constexpr uint16_t MAX_LENGTH = 0xFFFF;
+
+//! A column's type in the words of OLE DB
+struct OleType {
+	explicit OleType(int16_t type_p, int32_t flags_p = FLAG_FIXED_LENGTH | FLAG_WRITE_UNKNOWN)
+	    : type(type_p), flags(flags_p) {
+	}
+
+	OleType &Number(int16_t digits) {
+		precision = Value::SMALLINT(digits);
+		return *this;
+	}
+	OleType &Number(uint8_t digits, uint8_t decimals) {
+		scale = Value::SMALLINT(decimals);
+		return Number(digits);
+	}
+	OleType &Fraction(uint8_t digits) {
+		fraction = Value::INTEGER(digits);
+		return *this;
+	}
+
+	int16_t type;
+	int32_t flags;
+	Value characters = Value(LogicalType::INTEGER);
+	Value bytes = Value(LogicalType::INTEGER);
+	Value precision = Value(LogicalType::SMALLINT);
+	Value scale = Value(LogicalType::SMALLINT);
+	Value fraction = Value(LogicalType::INTEGER);
+};
+
+OleType Sized(int16_t type, uint16_t size, int32_t character_size) {
+	const bool is_max = size == MAX_LENGTH;
+	OleType result(type, is_max ? FLAG_LONG | FLAG_WRITE_UNKNOWN | FLAG_MAY_DEFER : FLAG_WRITE_UNKNOWN);
+	result.characters = Value::INTEGER(is_max ? 0 : size / character_size);
+	result.bytes = Value::INTEGER(is_max ? 0 : size);
+	return result;
+}
+
+OleType Timed(int16_t type, uint8_t scale) {
+	return OleType(type, FLAG_FIXED_LENGTH | FLAG_WRITE_UNKNOWN | FLAG_VARIABLE_SCALE).Fraction(scale);
+}
+
+OleType OleTypeOf(const door::TdsWireType &type) {
+	switch (type.token) {
+	case 0x26:
+		switch (type.max_length) {
+		case 1:
+			return OleType(17).Number(3);
+		case 2:
+			return OleType(2).Number(5);
+		case 4:
+			return OleType(3).Number(10);
+		default:
+			return OleType(20).Number(19);
+		}
+	case 0x68:
+		return OleType(11);
+	case 0x6D:
+		return type.max_length == 4 ? OleType(4).Number(7) : OleType(5).Number(15);
+	case 0x6A:
+	case 0x6C:
+		return OleType(131).Number(type.precision, type.scale);
+	case 0xA7:
+		return Sized(129, type.max_length, 1);
+	case 0xE7:
+		return Sized(130, type.max_length, 2);
+	case 0xA5:
+		return Sized(128, type.max_length, 1);
+	case 0x28:
+		return OleType(133).Fraction(0);
+	case 0x29:
+		return Timed(145, type.scale);
+	case 0x2A:
+		return Timed(135, type.scale);
+	case 0x2B:
+		return Timed(146, type.scale);
+	case 0x62:
+		return OleType(12);
+	case 0x24:
+		return OleType(72);
+	default:
+		throw InternalException("tsql: a column of the TDS type %d has no OLE DB type", int(type.token));
+	}
+}
+
+//! A column's type from DuckDB's text of it. The modifiers of an extension's type stand there without their quotes, so
+//! DuckDB reads no such text back
+LogicalType ReadType(const string &text, ClientContext &context) {
+	for (string name : {"MSSQL_VARCHAR", "MSSQL_NVARCHAR", "TSQL_NVARCHAR"}) {
+		if (!StringUtil::StartsWith(text, name + "(")) {
+			continue;
+		}
+		auto start = name.size() + 1;
+		// what follows the length changes nothing here
+		auto length = text.substr(start, text.find_first_of(",)", start) - start);
+		mssql::codec::TargetStringType result;
+		result.unicode = name != "MSSQL_VARCHAR";
+		if (!mssql::codec::IsMaxKeyword(length) &&
+		    !TryCast::Operation<string_t, int32_t>(string_t(length), result.length)) {
+			throw InvalidInputException("tsql: %s is no type", text);
+		}
+		return name == "TSQL_NVARCHAR" ? TsqlNvarchar(result.length) : mssql::codec::MakeTargetStringType(result);
+	}
+	return TransformStringToLogicalType(text, context);
+}
+
+LogicalType WireTypeResult() {
+	return LogicalType::STRUCT({{"data_type", LogicalType::SMALLINT},
+	                            {"characters", LogicalType::INTEGER},
+	                            {"bytes", LogicalType::INTEGER},
+	                            {"precision", LogicalType::SMALLINT},
+	                            {"scale", LogicalType::SMALLINT},
+	                            {"fraction", LogicalType::INTEGER},
+	                            {"flags", LogicalType::INTEGER},
+	                            {"collation", LogicalType::VARCHAR},
+	                            {"collation_bytes", LogicalType::BLOB}});
+}
+
+void WireTypeFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+	auto &context = state.GetContext();
+	auto door = door::TdsConnectionState::Get(context);
+	const bool utf8 = !door || door->utf8;
+	auto collation = door::TdsRowStream::Collation();
+	auto texts = args.data[0].Values<string_t>();
+	for (idx_t i = 0; i < args.size(); i++) {
+		auto entry = texts[i];
+		if (!entry.IsValid()) {
+			result.Append(Value(result.GetType()));
+			continue;
+		}
+		auto type = ReadType(entry.GetValue().GetString(), context);
+		auto wire = door::TdsRowStream({type}, {string()}, utf8).WireType(0);
+		if (wire.token == 0xA7 && wire.max_length != MAX_LENGTH) {
+			// The text of a type does not tell a code page, and a varchar(n) of one is sent as nvarchar(n). SQL Server
+			// converts what it gets to what it was told, and cuts without a word. n UTF-16 units hold either
+			wire.token = 0xE7; // the row stream sends one over 4000 as max
+			wire.max_length *= 2;
+		}
+		auto ole = OleTypeOf(wire);
+		const bool is_text = ole.type == 129 || ole.type == 130;
+		result.Append(
+		    Value::STRUCT(result.GetType(),
+		                  {Value::SMALLINT(ole.type), ole.characters, ole.bytes, ole.precision, ole.scale, ole.fraction,
+		                   Value::INTEGER(ole.flags), is_text ? Value(collation.name) : Value(LogicalType::VARCHAR),
+		                   is_text ? Value::BLOB_RAW(collation.Bytes()) : Value(LogicalType::BLOB)}));
+	}
+}
+
+} // namespace
+
+void RegisterTsqlMetadata(ExtensionLoader &loader) {
+	ScalarFunction function("tsql_wire_type", {LogicalType::VARCHAR}, WireTypeResult(), WireTypeFunction);
+	// it depends on the connection and on the types there are
+	function.SetStability(FunctionStability::CONSISTENT_WITHIN_QUERY);
+	function.SetFallible();
+	loader.RegisterFunction(std::move(function));
+}
+
+//===--------------------------------------------------------------------===//
+// The procedures
+//===--------------------------------------------------------------------===//
+
+namespace parser {
+
+namespace {
+
+constexpr idx_t MAX_PARAMETERS = 6;
+//! Has no name in SQL Server's list
+constexpr const char *LOCKED_NAME = "tabname";
+
+struct MetadataProcedure {
+	const char *name;
+	//! In their order. The first one is required
+	const char *parameters[MAX_PARAMETERS];
+	bool by_output;
+	//! $database, $dbo - the schema shown as dbo - and the parameters stand for expressions
+	const char *query;
+};
+
+//! The version of a table: another one makes SQL Server compile its query again. NULL when there are no columns
+#define TABLE_VERSION                                                                                                  \
+	"CASE WHEN count(*) > 0 THEN (hash(list({'name': column_name, 'type': data_type, 'optional': is_nullable} "        \
+	"ORDER BY column_index)) >> 1)::BIGINT END"
+#define SHOWN_SCHEMA   "CASE WHEN lower(schema_name) = lower($dbo) THEN 'dbo' ELSE schema_name END"
+#define NAME(EXPR)     EXPR "::TSQL_NVARCHAR(128)"
+#define NO_NAME        "NULL::TSQL_NVARCHAR(128)"
+#define REQUIRED(EXPR) EXPR "::TSQL_NVARCHAR(128, 'not null')"
+
+constexpr const char *TABLES = R"(
+WITH named AS (
+	SELECT database_name, schema_name, table_name AS name, 'TABLE' AS kind, estimated_size AS size
+	FROM duckdb_tables()
+	UNION ALL
+	SELECT database_name, schema_name, view_name, 'VIEW', NULL FROM duckdb_views()
+), versions AS (
+	SELECT schema_name, table_name AS name, )" TABLE_VERSION R"( AS version
+	FROM duckdb_columns()
+	WHERE lower(database_name) = lower($database) AND lower(table_name) = lower($table_name)
+	GROUP BY ALL
+), found AS (
+	SELECT named.*, )"
+                               "CASE WHEN lower(named.schema_name) = lower($dbo) THEN 'dbo' ELSE named.schema_name END"
+                               R"( AS shown,
+		versions.version
+	FROM named LEFT JOIN versions USING (schema_name, name)
+	WHERE lower(database_name) = lower($database) AND lower(name) = lower($table_name)
+)
+SELECT
+	)" NAME("database_name") R"( AS "TABLE_CATALOG",
+	)" NAME("shown") R"( AS "TABLE_SCHEMA",
+	)" REQUIRED("name") R"( AS "TABLE_NAME",
+	kind::TSQL_NVARCHAR(30) AS "TABLE_TYPE",
+	NULL::UUID AS "TABLE_GUID",
+	false AS "BOOKMARKS",
+	NULL::INTEGER AS "BOOKMARK_TYPE",
+	NULL::SMALLINT AS "BOOKMARK_DATATYPE",
+	NULL::INTEGER AS "BOOKMARK_MAXIMUM_LENGTH",
+	NULL::INTEGER AS "BOOKMARK_INFORMATION",
+	version AS "TABLE_VERSION",
+	CASE WHEN size IS NOT NULL THEN least(size, 2147483647) END::INTEGER AS "CARDINALITY",
+	NULL::TSQL_NVARCHAR(1) AS "DESCRIPTION",
+	NULL::INTEGER AS "TABLE_PROPID",
+	0::INTEGER AS "TABLE_FLAGS"
+FROM found
+WHERE lower(shown) = lower(coalesce($table_schema, shown)) AND kind = upper(coalesce($table_type, kind))
+ORDER BY kind, shown, name
+)";
+
+constexpr const char *COLUMNS = R"(
+WITH found AS (
+	SELECT *, tsql_wire_type(data_type) AS wire, )" SHOWN_SCHEMA R"( AS shown
+	FROM duckdb_columns()
+	WHERE lower(database_name) = lower($database) AND lower(table_name) = lower($table_name)
+)
+SELECT
+	)" NAME("database_name") R"( AS "TABLE_CATALOG",
+	)" NAME("shown") R"( AS "TABLE_SCHEMA",
+	)" REQUIRED("table_name") R"( AS "TABLE_NAME",
+	)" NAME("column_name") R"( AS "COLUMN_NAME",
+	NULL::UUID AS "COLUMN_GUID",
+	NULL::INTEGER AS "COLUMN_PROPID",
+	column_index::INTEGER AS "ORDINAL_POSITION",
+	column_default IS NOT NULL AS "COLUMN_HASDEFAULT",
+	column_default::TSQL_NVARCHAR(2000) AS "COLUMN_DEFAULT",
+	(wire.flags + CASE WHEN is_nullable THEN 96 ELSE 0 END)::INTEGER AS "COLUMN_FLAGS",
+	is_nullable AS "IS_NULLABLE",
+	wire.data_type AS "DATA_TYPE",
+	NULL::UUID AS "TYPE_GUID",
+	wire.characters AS "CHARACTER_MAXIMUM_LENGTH",
+	wire.bytes AS "CHARACTER_OCTET_LENGTH",
+	wire.precision AS "NUMERIC_PRECISION",
+	wire.scale AS "NUMERIC_SCALE",
+	wire.fraction AS "DATETIME_PRECISION",
+	)" NAME("CASE WHEN wire.collation IS NOT NULL THEN 'master' END") R"( AS "CHARACTER_SET_CATALOG",
+	)" NAME("CASE WHEN wire.collation IS NOT NULL THEN 'dbo' END") R"( AS "CHARACTER_SET_SCHEMA",
+	)" NAME("CASE WHEN wire.collation IS NOT NULL THEN 'utf8' END") R"( AS "CHARACTER_SET_NAME",
+	)" NAME("CASE WHEN wire.collation IS NOT NULL THEN 'master' END") R"( AS "COLLATION_CATALOG",
+	)" NAME("CASE WHEN wire.collation IS NOT NULL THEN 'dbo' END") R"( AS "COLLATION_SCHEMA",
+	)" NAME("wire.collation") R"( AS "COLLATION_NAME",
+	)" NO_NAME R"( AS "DOMAIN_CATALOG",
+	)" NO_NAME R"( AS "DOMAIN_SCHEMA",
+	)" NO_NAME R"( AS "DOMAIN_NAME",
+	NULL::TSQL_NVARCHAR(1) AS "DESCRIPTION",
+	CASE WHEN wire.collation IS NOT NULL THEN 1033 END::INTEGER AS "COLUMN_LCID",
+	CASE WHEN wire.collation IS NOT NULL THEN 4194304 END::INTEGER AS "COLUMN_COMPFLAGS",
+	NULL::INTEGER AS "COLUMN_SORTID",
+	wire.collation_bytes AS "COLUMN_TDSCOLLATION",
+	false AS "IS_COMPUTED",
+	)" NO_NAME R"( AS "SS_XML_SCHEMACOLLECTION_CATALOGNAME",
+	)" NO_NAME R"( AS "SS_XML_SCHEMACOLLECTION_SCHEMANAME",
+	)" NO_NAME R"( AS "SS_XML_SCHEMACOLLECTIONNAME",
+	)" NO_NAME R"( AS "SS_UDT_CATALOGNAME",
+	)" NO_NAME R"( AS "SS_UDT_SCHEMANAME",
+	)" NO_NAME R"( AS "SS_UDT_NAME",
+	NULL::TSQL_NVARCHAR(4000) AS "SS_UDT_ASSEMBLY_TYPENAME",
+	false AS "SS_IS_SPARSE",
+	false AS "SS_IS_COLUMN_SET"
+FROM found
+WHERE lower(shown) = lower(coalesce($table_schema, shown))
+	AND lower(column_name) = lower(coalesce($column_name, column_name))
+ORDER BY database_name, shown, table_name, column_index
+)";
+
+constexpr const char *INDEXES = R"(
+SELECT
+	)" NO_NAME R"( AS "TABLE_CATALOG",
+	)" NO_NAME R"( AS "TABLE_SCHEMA",
+	)" REQUIRED("NULL") R"( AS "TABLE_NAME",
+	)" NO_NAME R"( AS "INDEX_CATALOG",
+	)" NO_NAME R"( AS "INDEX_SCHEMA",
+	)" NO_NAME R"( AS "INDEX_NAME",
+	NULL::BOOLEAN AS "PRIMARY_KEY",
+	NULL::BOOLEAN AS "UNIQUE",
+	NULL::BOOLEAN AS "CLUSTERED",
+	NULL::SMALLINT AS "TYPE",
+	NULL::INTEGER AS "FILL_FACTOR",
+	NULL::INTEGER AS "INITIAL_SIZE",
+	NULL::INTEGER AS "NULLS",
+	NULL::BOOLEAN AS "SORT_BOOKMARKS",
+	NULL::BOOLEAN AS "AUTO_UPDATE",
+	NULL::INTEGER AS "NULL_COLLATION",
+	NULL::INTEGER AS "ORDINAL_POSITION",
+	)" NO_NAME R"( AS "COLUMN_NAME",
+	NULL::UUID AS "COLUMN_GUID",
+	NULL::INTEGER AS "COLUMN_PROPID",
+	NULL::SMALLINT AS "COLLATION",
+	NULL::INTEGER AS "CARDINALITY",
+	NULL::INTEGER AS "PAGES",
+	NULL::TSQL_NVARCHAR('max') AS "FILTER_CONDITION",
+	NULL::BOOLEAN AS "INTEGRATED",
+	NULL::INTEGER AS "STATUS"
+WHERE false
+)";
+
+constexpr const char *CHECKS = R"(
+SELECT
+	)" NO_NAME R"( AS "TABLE_CATALOG",
+	)" NO_NAME R"( AS "TABLE_SCHEMA",
+	)" REQUIRED("NULL") R"( AS "TABLE_NAME",
+	)" NO_NAME R"( AS "CONSTRAINT_CATALOG",
+	)" NO_NAME R"( AS "CONSTRAINT_SCHEMA",
+	)" REQUIRED("NULL") R"( AS "CONSTRAINT_NAME",
+	NULL::TSQL_NVARCHAR(4000) AS "CHECK_CLAUSE",
+	NULL::TSQL_NVARCHAR(1) AS "DESCRIPTION"
+WHERE false
+)";
+
+constexpr const char *STATISTICS = R"(
+SELECT
+	)" NO_NAME R"( AS "TABLE_CATALOG",
+	)" NO_NAME R"( AS "TABLE_SCHEMA",
+	)" REQUIRED("NULL") R"( AS "TABLE_NAME",
+	)" NO_NAME R"( AS "STATISTICS_CATALOG",
+	)" NO_NAME R"( AS "STATISTICS_SCHEMA",
+	)" NO_NAME R"( AS "STATISTICS_NAME",
+	NULL::SMALLINT AS "STATISTICS_TYPE",
+	)" NO_NAME R"( AS "COLUMN_NAME",
+	NULL::UUID AS "COLUMN_GUID",
+	NULL::INTEGER AS "COLUMN_PROPID",
+	NULL::INTEGER AS "ORDINAL_POSITION",
+	NULL::SMALLINT AS "SAMPLE_PCT",
+	NULL::TIMESTAMP AS "LAST_UPDATE_TIME",
+	NULL::INTEGER AS "NO_OF_RANGES",
+	NULL::BIGINT AS "COLUMN_CARDINALITY",
+	NULL::BIGINT AS "TUPLE_CARDINALITY",
+	NULL::BIGINT AS "TABLE_CARDINALITY",
+	NULL::FLOAT AS "AVG_COLUMN_LENGTH"
+WHERE false
+)";
+
+//! Nothing is locked, so one handle serves all
+constexpr const char *LOCK = R"(
+SELECT 1::INTEGER AS "handle", )" TABLE_VERSION R"( AS "version"
+FROM duckdb_columns()
+WHERE lower(database_name) = lower($database) AND lower(table_name) = lower($table_name)
+	AND lower()" SHOWN_SCHEMA R"() = lower($table_schema)
+)";
+
+constexpr const char *UNLOCK = "SELECT 1::INTEGER AS \"handle\"";
+
+#undef TABLE_VERSION
+#undef SHOWN_SCHEMA
+#undef NAME
+#undef NO_NAME
+#undef REQUIRED
+
+constexpr MetadataProcedure PROCEDURES[] = {
+    {"sp_tables_info_90_rowset_64", {"table_name", "table_schema", "table_type"}, false, TABLES},
+    {"sp_columns_100_rowset", {"table_name", "table_schema", "column_name"}, false, COLUMNS},
+    {"sp_indexes_100_rowset", {"table_name", "index_name", "table_schema"}, false, INDEXES},
+    {"sp_check_constbytable_rowset",
+     {"table_name", "table_schema", "constraint_name", "constraint_schema"},
+     false,
+     CHECKS},
+    {"sp_table_statistics2_rowset",
+     {"table_name", "table_schema", "table_catalog", "stat_name", "stat_schema", "stat_catalog"},
+     false,
+     STATISTICS},
+    {"sp_getschemalock", {"handle", "version", LOCKED_NAME}, true, LOCK},
+    {"sp_releaseschemalock", {"handle"}, true, UNLOCK}};
+
+optional_ptr<const MetadataProcedure> FindProcedure(const QualifiedName &name) {
+	if (name.Schema() == "sys") {
+		for (auto &procedure : PROCEDURES) {
+			if (name.Name() == procedure.name) {
+				return procedure;
+			}
+		}
+	}
+	return nullptr;
+}
+
+unique_ptr<ParsedExpression> Text(const Identifier &name) {
+	return ConstantExpression::FromValue(Value(name.GetIdentifierName()));
+}
+
+//! The arguments of the call by the names of the parameters, NULL for one that is missing
+vector<TsqlArgument> BindParameters(const MetadataProcedure &procedure, vector<FunctionArgument> &arguments) {
+	vector<TsqlArgument> result;
+	for (auto name : procedure.parameters) {
+		if (name) {
+			result.push_back({Identifier(name), nullptr});
+		}
+	}
+	for (idx_t i = 0; i < arguments.size(); i++) {
+		idx_t index = i;
+		if (arguments[i].HasName()) {
+			index = 0;
+			while (index < result.size() && result[index].name != arguments[i].GetName()) {
+				index++;
+			}
+		}
+		if (index >= result.size() || result[index].value) {
+			throw InvalidInputException("Procedure or function %s has too many arguments specified.", procedure.name);
+		}
+		result[index].value = std::move(arguments[i].GetExpressionMutable());
+	}
+	if (!result[0].value) {
+		throw InvalidInputException("Procedure or function '%s' expects parameter '@%s', which was not supplied.",
+		                            procedure.name, procedure.parameters[0]);
+	}
+	for (auto &argument : result) {
+		if (!argument.value) {
+			argument.value = ConstantExpression::FromValue(Value());
+		}
+	}
+	return result;
+}
+
+} // namespace
+
+bool TsqlAnswersByOutput(const QualifiedName &procedure) {
+	auto found = FindProcedure(procedure);
+	return found && found->by_output;
+}
+
+void TsqlReadMetadata(ClientContext &context, unique_ptr<SQLStatement> &statement, TsqlDbo &dbo) {
+	if (statement->type != StatementType::CALL_STATEMENT) {
+		return;
+	}
+	auto &function = statement->Cast<CallStatement>().function->Cast<FunctionExpression>();
+	auto procedure = FindProcedure(function.GetQualifiedName());
+	if (!procedure) {
+		return;
+	}
+	auto arguments = BindParameters(*procedure, function.GetArgumentsMutable());
+	auto database = function.GetQualifiedName().Catalog();
+	if (procedure->query == LOCK) {
+		// "db"."schema"."t" as one text
+		reference<ParsedExpression> value(*arguments[2].value);
+		if (value.get().GetExpressionClass() == ExpressionClass::CAST) {
+			value = *value.get().Cast<CastExpression>().ChildMutable(); // N'...'
+		}
+		auto &written = value.get();
+		if (written.GetExpressionClass() != ExpressionClass::CONSTANT) {
+			throw InvalidInputException("%s takes the table's name as a literal", procedure->name);
+		}
+		auto name = TsqlTableName(context, written.Cast<ConstantExpression>().GetLiteral().ToValue().ToString());
+		database = name.Catalog().empty() ? database : name.Catalog();
+		arguments.push_back({"table_schema", Text(name.Schema().empty() ? Identifier("dbo") : name.Schema())});
+		arguments.push_back({"table_name", Text(name.Name())});
+	}
+	arguments.push_back({"dbo", Text(dbo.Schema(database))});
+	arguments.push_back({"database", database.empty() ? make_uniq<FunctionExpression>(Identifier("current_database"),
+	                                                                                  vector<FunctionArgument>())
+	                                                  : Text(database)});
+
+	Parser parser(ParserOptions::Builtin());
+	parser.ParseQuery(procedure->query);
+	auto result = std::move(parser.statements[0]);
+	TsqlReplaceVariables(*result, arguments);
+	result->query = statement->query;
+	result->stmt_location = statement->stmt_location;
+	statement = std::move(result);
+}
+
+} // namespace parser
+} // namespace tsql
+} // namespace duckdb

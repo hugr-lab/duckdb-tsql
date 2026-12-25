@@ -43,9 +43,7 @@ private:
 	identifier_map_t<Identifier> known;
 };
 
-//! Puts the schema that dbo is into the names of the statements of one text
-void TsqlNameSchemas(ClientContext &context, vector<unique_ptr<SQLStatement>> &statements);
-//! The same for one statement
+//! Puts the schema that dbo is into the names of a statement
 void TsqlNameSchemas(SQLStatement &statement, TsqlDbo &dbo);
 
 } // namespace parser

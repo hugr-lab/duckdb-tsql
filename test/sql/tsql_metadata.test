@@ -1,0 +1,329 @@
+# name: test/sql/tsql_metadata.test
+# description: What a linked server of SQL Server asks a table's metadata with (spec 006)
+# group: [sql]
+
+require tsql
+
+statement ok
+ATTACH ':memory:' AS shop
+
+statement ok
+CREATE TABLE shop.main.t (id INTEGER NOT NULL, name VARCHAR DEFAULT 'x')
+
+statement ok
+CREATE VIEW shop.main.v AS SELECT id FROM shop.main.t
+
+# the calls become queries over DuckDB's own views, and a platform sees them
+query I
+SELECT s LIKE '%duckdb_tables()%' AND s LIKE '%duckdb_views()%' AND s LIKE '%''shop''%' AND s NOT LIKE '%CALL%'
+FROM (SELECT tsql_transpile('EXEC [shop].[sys].sp_tables_info_90_rowset_64 N''t'', N''dbo'', NULL') AS s)
+----
+true
+
+query I
+SELECT s LIKE '%duckdb_columns()%' AND s LIKE '%current_database()%'
+FROM (SELECT tsql_transpile('EXEC sys.sp_columns_100_rowset @table_name = N''t''') AS s)
+----
+true
+
+# a procedure of that name in another schema is somebody else's
+query I
+SELECT tsql_transpile('EXEC own.sp_columns_100_rowset 1')
+----
+CALL own.sp_columns_100_rowset(1);
+
+# a table and a view, whatever the case of the names
+query TTTTTTTTTTTTTTT
+TSQL 'EXEC [SHOP].[sys].sp_tables_info_90_rowset_64 N''T'', N''DBO'', NULL'
+----
+shop	dbo	t	TABLE	NULL	false	NULL	NULL	NULL	NULL	<REGEX>:\d+	0	NULL	NULL	0
+
+query TTTTTTTTTTTTTTT
+TSQL 'EXEC [shop].[sys].sp_tables_info_90_rowset_64 N''v'''
+----
+shop	dbo	v	VIEW	NULL	false	NULL	NULL	NULL	NULL	<REGEX>:\d+	NULL	NULL	NULL	0
+
+query TTTTTTTTTTTTTTT
+TSQL 'EXEC [shop].[sys].sp_tables_info_90_rowset_64 N''t'', NULL, N''view'''
+----
+
+query TTTTTTTTTTTTTTT
+TSQL 'EXEC [shop].[sys].sp_tables_info_90_rowset_64 N''nosuch'', N''dbo'', NULL'
+----
+
+# without a database it is the current one
+query TTTTTTTTTTTTTTT
+TSQL 'EXEC sys.sp_tables_info_90_rowset_64 N''t'', N''dbo'''
+----
+
+statement ok
+USE shop
+
+query TTTTTTTTTTTTTTT
+TSQL 'EXEC sys.sp_tables_info_90_rowset_64 N''t'', N''dbo'''
+----
+shop	dbo	t	TABLE	NULL	false	NULL	NULL	NULL	NULL	<REGEX>:\d+	0	NULL	NULL	0
+
+# a number and a text
+query TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT
+TSQL 'EXEC sys.sp_columns_100_rowset N''t'', N''dbo'', NULL'
+----
+shop	dbo	t	id	NULL	NULL	1	false	NULL	20	false	3	NULL	NULL	NULL	10	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	false	NULL	NULL	NULL	NULL	NULL	NULL	NULL	false	false
+shop	dbo	t	name	NULL	NULL	2	true	'x'	230	true	129	NULL	0	0	NULL	NULL	NULL	master	dbo	utf8	master	dbo	Latin1_General_100_BIN2_UTF8	NULL	NULL	NULL	NULL	1033	4194304	NULL	\x09\x04\x00&\x00	false	NULL	NULL	NULL	NULL	NULL	NULL	NULL	false	false
+
+query TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT
+TSQL 'EXEC sys.sp_columns_100_rowset @table_name = N''v'', @column_name = N''ID'''
+----
+shop	dbo	v	id	NULL	NULL	1	false	NULL	116	true	3	NULL	NULL	NULL	10	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	false	NULL	NULL	NULL	NULL	NULL	NULL	NULL	false	false
+
+# no indexes, checks or statistics
+query TTTTTTTTTTTTTTTTTTTTTTTTTT
+TSQL 'EXEC sys.sp_indexes_100_rowset N''t'', NULL, N''dbo'''
+----
+
+query TTTTTTTT
+TSQL 'EXEC sys.sp_check_constbytable_rowset N''t'', N''dbo'', NULL, NULL'
+----
+
+query TTTTTTTTTTTTTTTTTT
+TSQL 'EXEC sys.sp_table_statistics2_rowset N''t'', N''dbo'', N''shop'', NULL, NULL, NULL'
+----
+
+# the arguments
+statement error
+TSQL 'EXEC sys.sp_columns_100_rowset'
+----
+expects parameter '@table_name'
+
+statement error
+TSQL 'EXEC sys.sp_columns_100_rowset N''t'', NULL, NULL, NULL'
+----
+too many arguments
+
+statement error
+TSQL 'EXEC sys.sp_columns_100_rowset N''t'', @nosuch = 1'
+----
+too many arguments
+
+statement error
+TSQL 'EXEC sys.sp_columns_90_rowset N''t'''
+----
+sp_columns_90_rowset does not exist
+
+# the type of a column in the words of OLE DB
+query TIIIIIII
+SELECT t, w.data_type, w.characters, w.bytes, w.precision, w.scale, w.fraction, w.flags
+FROM (SELECT t, tsql_wire_type(t) AS w FROM (VALUES ('BOOLEAN'), ('UTINYINT'), ('TINYINT'), ('SMALLINT'), ('USMALLINT'), ('INTEGER'), ('UINTEGER'), ('BIGINT'), ('UBIGINT'), ('HUGEINT'), ('FLOAT'), ('DOUBLE'), ('DECIMAL(10,2)'), ('DATE'), ('TIME'), ('TIMESTAMP'), ('TIMESTAMP_S'), ('TIMESTAMP_MS'), ('TIMESTAMP_NS'), ('TIMESTAMP WITH TIME ZONE'), ('UUID'), ('BLOB'), ('VARCHAR'), ('INTEGER[]'), ('STRUCT(a INTEGER)'), ('ENUM(''a'')'), ('INTERVAL'), ('MSSQL_VARCHAR(20)'), ('MSSQL_VARCHAR(4001)'), ('MSSQL_VARCHAR(MAX)'), ('TSQL_NVARCHAR(50)'), ('TSQL_NVARCHAR(9, not null)'), ('MSSQL_NVARCHAR(50)'), ('sql_variant'), ('VARIANT')) v(t))
+----
+BOOLEAN	11	NULL	NULL	NULL	NULL	NULL	20
+UTINYINT	17	NULL	NULL	3	NULL	NULL	20
+TINYINT	2	NULL	NULL	5	NULL	NULL	20
+SMALLINT	2	NULL	NULL	5	NULL	NULL	20
+USMALLINT	3	NULL	NULL	10	NULL	NULL	20
+INTEGER	3	NULL	NULL	10	NULL	NULL	20
+UINTEGER	20	NULL	NULL	19	NULL	NULL	20
+BIGINT	20	NULL	NULL	19	NULL	NULL	20
+UBIGINT	131	NULL	NULL	20	0	NULL	20
+HUGEINT	131	NULL	NULL	38	0	NULL	20
+FLOAT	4	NULL	NULL	7	NULL	NULL	20
+DOUBLE	5	NULL	NULL	15	NULL	NULL	20
+DECIMAL(10,2)	131	NULL	NULL	10	2	NULL	20
+DATE	133	NULL	NULL	NULL	NULL	0	20
+TIME	145	NULL	NULL	NULL	NULL	6	1073741844
+TIMESTAMP	135	NULL	NULL	NULL	NULL	6	1073741844
+TIMESTAMP_S	135	NULL	NULL	NULL	NULL	0	1073741844
+TIMESTAMP_MS	135	NULL	NULL	NULL	NULL	3	1073741844
+TIMESTAMP_NS	135	NULL	NULL	NULL	NULL	7	1073741844
+TIMESTAMP WITH TIME ZONE	146	NULL	NULL	NULL	NULL	7	1073741844
+UUID	72	NULL	NULL	NULL	NULL	NULL	20
+BLOB	128	0	0	NULL	NULL	NULL	134
+VARCHAR	129	0	0	NULL	NULL	NULL	134
+INTEGER[]	129	0	0	NULL	NULL	NULL	134
+STRUCT(a INTEGER)	129	0	0	NULL	NULL	NULL	134
+ENUM('a')	129	0	0	NULL	NULL	NULL	134
+INTERVAL	129	0	0	NULL	NULL	NULL	134
+MSSQL_VARCHAR(20)	130	20	40	NULL	NULL	NULL	4
+MSSQL_VARCHAR(4001)	129	0	0	NULL	NULL	NULL	134
+MSSQL_VARCHAR(MAX)	129	0	0	NULL	NULL	NULL	134
+TSQL_NVARCHAR(50)	130	50	100	NULL	NULL	NULL	4
+TSQL_NVARCHAR(9, not null)	130	9	18	NULL	NULL	NULL	4
+MSSQL_NVARCHAR(50)	129	0	0	NULL	NULL	NULL	134
+sql_variant	12	NULL	NULL	NULL	NULL	NULL	20
+VARIANT	129	0	0	NULL	NULL	NULL	134
+
+query I
+SELECT tsql_wire_type(NULL) IS NULL
+----
+true
+
+statement error
+SELECT tsql_wire_type('no type')
+----
+can not be converted to a DuckDB Type
+
+# the schema lock: a hash of the columns
+query II nosort lock
+SELECT 1, (hash(list({'name': column_name, 'type': data_type, 'optional': is_nullable} ORDER BY column_index)) >> 1)::BIGINT
+FROM duckdb_columns() WHERE database_name = 'shop' AND table_name = 't'
+----
+
+query II nosort lock
+TSQL 'EXEC sys.sp_getschemalock NULL, NULL, N''"shop"."dbo"."t"'''
+----
+
+query II nosort lock
+TSQL 'EXEC [memory].[sys].sp_getschemalock NULL, NULL, N''[SHOP].[DBO].[T]'''
+----
+
+query II nosort lock
+TSQL 'EXEC sys.sp_getschemalock NULL, NULL, N''"t"'''
+----
+
+# rows do not change it
+statement ok
+INSERT INTO t VALUES (1, 'one')
+
+query II nosort lock
+TSQL 'EXEC sys.sp_getschemalock NULL, NULL, N''"shop"."dbo"."t"'''
+----
+
+query II
+TSQL 'EXEC sys.sp_getschemalock NULL, NULL, N''"shop"."dbo"."gone"'''
+----
+1	NULL
+
+statement error
+TSQL 'EXEC sys.sp_getschemalock NULL, NULL, N''not a name'''
+----
+syntax error
+
+statement error
+TSQL 'EXEC sys.sp_getschemalock NULL, NULL, 1 + 1'
+----
+as a literal
+
+query I
+TSQL 'EXEC sys.sp_releaseschemalock 1'
+----
+1
+
+# NOT NULL, a type and a new column do
+statement ok
+CREATE TABLE memory.main.versions (version BIGINT)
+
+statement ok
+INSERT INTO memory.main.versions SELECT (hash(list({'name': column_name, 'type': data_type, 'optional': is_nullable} ORDER BY column_index)) >> 1)::BIGINT
+FROM duckdb_columns() WHERE database_name = 'shop' AND table_name = 't'
+
+statement ok
+ALTER TABLE t ALTER name SET NOT NULL
+
+statement ok
+INSERT INTO memory.main.versions SELECT (hash(list({'name': column_name, 'type': data_type, 'optional': is_nullable} ORDER BY column_index)) >> 1)::BIGINT
+FROM duckdb_columns() WHERE database_name = 'shop' AND table_name = 't'
+
+statement ok
+ALTER TABLE t ALTER id TYPE BIGINT
+
+statement ok
+INSERT INTO memory.main.versions SELECT (hash(list({'name': column_name, 'type': data_type, 'optional': is_nullable} ORDER BY column_index)) >> 1)::BIGINT
+FROM duckdb_columns() WHERE database_name = 'shop' AND table_name = 't'
+
+statement ok
+ALTER TABLE t ADD COLUMN more INTEGER
+
+statement ok
+INSERT INTO memory.main.versions SELECT (hash(list({'name': column_name, 'type': data_type, 'optional': is_nullable} ORDER BY column_index)) >> 1)::BIGINT
+FROM duckdb_columns() WHERE database_name = 'shop' AND table_name = 't'
+
+query I
+SELECT count(DISTINCT version) FROM memory.main.versions
+----
+4
+
+query II nosort changed
+SELECT 1, (hash(list({'name': column_name, 'type': data_type, 'optional': is_nullable} ORDER BY column_index)) >> 1)::BIGINT
+FROM duckdb_columns() WHERE database_name = 'shop' AND table_name = 't'
+----
+
+query II nosort changed
+TSQL 'EXEC sys.sp_getschemalock NULL, NULL, N''"shop"."dbo"."t"'''
+----
+
+# a dbo of its own: the default schema goes by its name
+statement ok
+CREATE SCHEMA shop.dbo
+
+statement ok
+CREATE TABLE shop.dbo.t (other DATE)
+
+query TTTTTTTTTTTTTTT
+TSQL 'EXEC sys.sp_tables_info_90_rowset_64 N''t'''
+----
+shop	dbo	t	TABLE	NULL	false	NULL	NULL	NULL	NULL	<REGEX>:\d+	0	NULL	NULL	0
+shop	main	t	TABLE	NULL	false	NULL	NULL	NULL	NULL	<REGEX>:\d+	1	NULL	NULL	0
+
+query T
+SELECT count(*) FROM (SELECT tsql_transpile('EXEC sys.sp_columns_100_rowset N''t'', N''dbo''') AS s) WHERE s LIKE '%lower(''dbo'')%'
+----
+1
+
+# TSQL_NVARCHAR(n): how the door sends a text
+query TTTTT
+SELECT typeof(x), typeof(max(x)), typeof(coalesce(x, NULL)), typeof(upper(x)), typeof((SELECT x))
+FROM (SELECT 'ab'::TSQL_NVARCHAR(5) AS x) GROUP BY x
+----
+TSQL_NVARCHAR(5)	TSQL_NVARCHAR(5)	TSQL_NVARCHAR(5)	VARCHAR	TSQL_NVARCHAR(5)
+
+query TTT
+SELECT typeof([a, b][1]), typeof([a, c][1]), typeof([a, 'x'::VARCHAR][1])
+FROM (SELECT 'ab'::TSQL_NVARCHAR(5, 'not null') AS a, 'c'::TSQL_NVARCHAR(9) AS b, 'd'::TSQL_NVARCHAR('MAX', 'NOT NULL') AS c)
+----
+TSQL_NVARCHAR(9)	TSQL_NVARCHAR(max, not null)	VARCHAR
+
+# the value is neither checked nor cut
+query TT
+SELECT 'longer than two'::TSQL_NVARCHAR(2), 42::TSQL_NVARCHAR(1)
+----
+longer than two	42
+
+statement error
+SELECT 'a'::TSQL_NVARCHAR(0)
+----
+TSQL_NVARCHAR
+
+statement error
+SELECT 'a'::TSQL_NVARCHAR(4001)
+----
+TSQL_NVARCHAR
+
+statement error
+SELECT 'a'::TSQL_NVARCHAR('long')
+----
+TSQL_NVARCHAR
+
+statement error
+SELECT 'a'::TSQL_NVARCHAR(5, 'null')
+----
+TSQL_NVARCHAR
+
+statement error
+SELECT 'a'::TSQL_NVARCHAR(NULL)
+----
+TSQL_NVARCHAR
+
+statement error
+SELECT 'a'::TSQL_NVARCHAR(1, 'not null', 3)
+----
+TSQL_NVARCHAR
+
+statement error
+SELECT 'a'::TSQL_NVARCHAR(1.5)
+----
+TSQL_NVARCHAR
+
+# the name of the collation a client was told
+query TTT
+TSQL 'SELECT collationname(0x0904002600), collationname(0x01), COLLATIONNAME(NULL)'
+----
+Latin1_General_100_BIN2_UTF8	NULL	NULL

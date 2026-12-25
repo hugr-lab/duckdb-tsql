@@ -94,14 +94,6 @@ void TsqlDbo::After(const SQLStatement &statement) {
 	}
 }
 
-void TsqlNameSchemas(ClientContext &context, vector<unique_ptr<SQLStatement>> &statements) {
-	TsqlDbo dbo(context);
-	for (auto &statement : statements) {
-		TsqlNameSchemas(*statement, dbo);
-		dbo.After(*statement);
-	}
-}
-
 } // namespace parser
 } // namespace tsql
 } // namespace duckdb

@@ -27,8 +27,8 @@ platform contract exists (spec 002), serve only people you would give the proces
 **Status**: a prototype (2026-12). The dialect parses most of T-SQL's query and DML surface (CTEs, subqueries, TOP,
 OFFSET/FETCH, MERGE, EXEC). The door is being built ([spec 002](specs/002-tds-door/spec.md)): clients sign in,
 send batches and calls with parameters, prepare statements, run transactions and use MARS; a linked server reads by
-`OPENQUERY` and `EXEC ... AT`. Four-part names and SSMS need a system catalog, which is not there yet. Built against
-DuckDB v2.0.1.
+four-part names (`srv.db.dbo.t`), `OPENQUERY` and `EXEC ... AT`. SSMS needs a system catalog, which is not there yet.
+Built against DuckDB v2.0.1.
 
 ## Layout
 

@@ -118,6 +118,8 @@ public:
 	void WriteReturnStatus(int32_t status);
 	//! The handle of a prepared statement, as the call's first output parameter. NULL without one
 	void WriteHandle(optional<int32_t> handle);
+	//! The value of an OUTPUT parameter: the number of it in the call, its name with the @, its size as an integer type
+	void WriteReturnValue(uint16_t position, const string &name, uint8_t size, optional<int64_t> value);
 
 private:
 	void WriteToken(uint8_t token, const TdsWriter &body);

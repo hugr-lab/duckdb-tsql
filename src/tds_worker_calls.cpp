@@ -3,6 +3,7 @@
 #include "tds_describe.hpp"
 #include "tds_worker_scope.hpp"
 #include "tsql_dialect.hpp"
+#include "tsql_metadata.hpp"
 #include "tsql_row_stream.hpp"
 
 #include "duckdb/main/client_context.hpp"
@@ -110,6 +111,14 @@ vector<string> Names(const vector<Identifier> &names) {
 		result.push_back(name.GetIdentifierName());
 	}
 	return result;
+}
+
+string ExecOf(const QualifiedName &procedure) {
+	string text = "EXEC ";
+	for (auto &qualifier : {procedure.Catalog(), procedure.Schema()}) {
+		text += qualifier.empty() ? "" : InBrackets(qualifier.GetIdentifierName()) + ".";
+	}
+	return text + InBrackets(procedure.Name().GetIdentifierName());
 }
 
 //! Its texts are nvarchar(n) as SQL Server's: the clients bind them with that length
@@ -230,25 +239,42 @@ TdsWorker::Done TdsWorker::Call(const TdsCall &call, TdsAnswer &answer) {
 	} depth(call_depth);
 
 	optional<int32_t> handle;
+	vector<Value> outputs;
 	uint32_t status = 0;
 	auto error = Try(answer, [&] {
 		if (call_depth > MAX_CALL_DEPTH) {
 			throw TdsError(217, "Maximum stored procedure nesting level exceeded (limit 32).");
 		}
-		status = Procedure(call, handle, answer);
+		status = Procedure(call, handle, outputs, answer);
 	});
 	error = error == 0 ? status : error;
 	answer.tokens.WriteReturnStatus(UnsafeNumericCast<int32_t>(error));
 	if (IsPrepared(call.system_procedure)) {
 		answer.tokens.WriteHandle(handle);
 	}
+	for (idx_t i = 0; i < outputs.size(); i++) {
+		auto &argument = call.arguments[i];
+		if (argument.output) {
+			auto size = GetTypeIdSize(outputs[i].type().InternalType());
+			optional<int64_t> value;
+			if (!outputs[i].IsNull()) {
+				value = outputs[i].GetValue<int64_t>();
+			}
+			answer.tokens.WriteReturnValue(UnsafeNumericCast<uint16_t>(i),
+			                               argument.name.empty() ? string() : "@" + argument.name,
+			                               UnsafeNumericCast<uint8_t>(size), value);
+		}
+	}
 	return {error == 0 ? uint16_t(0) : TDS_DONE_ERROR, COMMAND_CALL, 0, TdsDone::PROCEDURE};
 }
 
-uint32_t TdsWorker::Procedure(const TdsCall &call, optional<int32_t> &handle, TdsAnswer &answer) {
+uint32_t TdsWorker::Procedure(const TdsCall &call, optional<int32_t> &handle, vector<Value> &outputs,
+                              TdsAnswer &answer) {
 	auto &name = call.system_procedure;
 	statement_type = StatementType::INVALID_STATEMENT;
-	if (name.empty()) {
+	if (name.empty() && parser::TsqlAnswersByOutput(call.name)) {
+		outputs = CallForOutput(call, answer);
+	} else if (name.empty()) {
 		CallByName(call, answer);
 	} else if (name == RESET_PROCEDURE) {
 		Reset(false, answer);
@@ -327,11 +353,7 @@ void TdsWorker::CallByName(const TdsCall &call, TdsAnswer &answer) {
 	if (call.name.Name().empty()) {
 		throw TdsError(2812, "Could not find stored procedure '" + call.procedure + "'.");
 	}
-	string text = "EXEC ";
-	for (auto &qualifier : {call.name.Catalog(), call.name.Schema()}) {
-		text += qualifier.empty() ? "" : InBrackets(qualifier.GetIdentifierName()) + ".";
-	}
-	text += InBrackets(call.name.Name().GetIdentifierName());
+	auto text = ExecOf(call.name);
 	vector<parser::TsqlVariable> variables;
 	TdsValues values;
 	for (idx_t i = 0; i < call.arguments.size(); i++) {
@@ -351,6 +373,54 @@ void TdsWorker::CallByName(const TdsCall &call, TdsAnswer &answer) {
 		variables.push_back(std::move(variable));
 	}
 	ExecuteText(text, variables, values, answer);
+}
+
+vector<Value> TdsWorker::CallForOutput(const TdsCall &call, TdsAnswer &answer) {
+	// literals: the dialect reads a table's name in one of them
+	auto text = ExecOf(call.name);
+	for (idx_t i = 0; i < call.arguments.size(); i++) {
+		auto &argument = call.arguments[i];
+		text += i == 0 ? " " : ", ";
+		text += argument.name.empty() ? "" : InBrackets("@" + argument.name) + " = ";
+		text += argument.value.IsNull() || argument.output || argument.is_default
+		            ? "NULL"
+		            : "N'" + StringUtil::Replace(argument.value.ToString(), "'", "''") + "'";
+	}
+	vector<Value> result;
+	Place place(*this, answer);
+	if (!place.duck) {
+		return result;
+	}
+	auto &duck = *place.duck;
+	CheckDoomed(duck);
+	auto statements = duck.Read(text);
+	statement_type = StatementType::SELECT_STATEMENT;
+	duck.KeepText(*statements[0], text);
+	Running query(*this, *duck.connection);
+	auto rows = duck.connection->Submit(std::move(statements[0]));
+	if (answer.Cancelled()) {
+		return result;
+	}
+	rows->ThrowIfError();
+	rows->Complete();
+	rows->ThrowIfError();
+	auto names = Names(rows->GetNames());
+	auto chunk = rows->Fetch();
+	if (!chunk || chunk->size() == 0) {
+		return result;
+	}
+	for (idx_t i = 0; i < call.arguments.size(); i++) {
+		auto &name = call.arguments[i].name;
+		idx_t column = i;
+		if (!name.empty()) {
+			column = 0;
+			while (column < names.size() && !StringUtil::CIEquals(names[column], name)) {
+				column++;
+			}
+		}
+		result.push_back(column < names.size() ? chunk->GetValue(column, 0) : Value(LogicalType::INTEGER));
+	}
+	return result;
 }
 
 TdsCall TdsWorker::CallOf(CallStatement &statement, const TdsValues &values, TdsAnswer &answer) {

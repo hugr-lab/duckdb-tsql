@@ -110,9 +110,11 @@ private:
 	//! Its results, the return status and the handle; the call's own DONE is the result
 	Done Call(const TdsCall &call, TdsAnswer &answer);
 	//! The return status is the result
-	uint32_t Procedure(const TdsCall &call, optional<int32_t> &handle, TdsAnswer &answer);
+	uint32_t Procedure(const TdsCall &call, optional<int32_t> &handle, vector<Value> &outputs, TdsAnswer &answer);
 	uint32_t PrepareCall(const TdsCall &call, optional<int32_t> &handle, TdsAnswer &answer);
 	void CallByName(const TdsCall &call, TdsAnswer &answer);
+	//! One that answers by its OUTPUT parameters: a value for each argument of the call
+	vector<Value> CallForOutput(const TdsCall &call, TdsAnswer &answer);
 	//! The call behind EXEC of a system procedure
 	TdsCall CallOf(CallStatement &statement, const TdsValues &values, TdsAnswer &answer);
 	void ExecuteText(const string &text, const vector<parser::TsqlVariable> &variables, const TdsValues &values,

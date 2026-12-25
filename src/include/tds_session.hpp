@@ -70,6 +70,8 @@ public:
 	const string login;
 	//! The client's @@SPID when another connection gave it, else 0
 	const uint16_t spid;
+	//! Whether the client takes UTF-8, and so its text as varchar
+	atomic<bool> utf8 {true};
 	//! @@TRANCOUNT: BEGIN TRANSACTION nests, only the last COMMIT is one
 	atomic<idx_t> transactions {0};
 	//! How the client's requests name the open transaction, 0 without one
@@ -171,7 +173,7 @@ public:
 	//! Whether the secrets let the login in, and the claims there
 	bool CheckPassword(const string &login, const string &password, TdsClaims &claims);
 	//! The connections of a client that may come in
-	void Open(shared_ptr<TdsPlatformLink> platform);
+	void Open(shared_ptr<TdsPlatformLink> platform, bool utf8);
 	//! False when there is no such database. Empty or master: the instance's default
 	bool OpenDatabase(const string &database);
 	string Database();
@@ -230,6 +232,7 @@ private:
 	shared_ptr<TdsReferences> references;
 	string login;
 	shared_ptr<TdsPlatformLink> platform;
+	bool utf8 = true;
 	parser::TsqlGrammars grammars;
 	//! What the client asked for at its login; with a platform, where the login brought it
 	string login_database;

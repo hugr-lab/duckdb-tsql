@@ -1,7 +1,5 @@
 #include "tsql_types.hpp"
 
-#include "codec/target_string_type.hpp"
-
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/common/extension_type_info.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
@@ -197,6 +195,72 @@ bool CombineVarchar(LogicalTypeResolver &resolver, const LogicalType &left, cons
 }
 
 //===--------------------------------------------------------------------===//
+// TSQL_NVARCHAR(n [, 'not null']): a VARCHAR that says how the door sends it
+//===--------------------------------------------------------------------===//
+
+// not MSSQL_NVARCHAR: that one is mssql-extension's, and two extensions cannot register one name
+constexpr const char *NVARCHAR_NAME = "TSQL_NVARCHAR";
+constexpr const char *NOT_NULL = "not null";
+constexpr int32_t MAX_NVARCHAR_LENGTH = 4000;
+
+LogicalType NvarcharBase() {
+	return LogicalType(LogicalTypeId::VARCHAR).WithAlias(NVARCHAR_NAME);
+}
+
+bool IsTsqlNvarchar(const LogicalType &type) {
+	return type.id() == LogicalTypeId::VARCHAR && type.HasAlias() && type.GetAlias() == NVARCHAR_NAME;
+}
+
+LogicalType BindNvarchar(BindLogicalTypeInput &input) {
+	auto &modifiers = input.modifiers;
+	if (modifiers.empty() || modifiers.size() > 2 || modifiers[0].GetValue().IsNull()) {
+		throw BinderException("%s takes a length and 'not null': %s(n), %s('max'), %s(n, 'not null')", NVARCHAR_NAME,
+		                      NVARCHAR_NAME, NVARCHAR_NAME, NVARCHAR_NAME);
+	}
+	if (modifiers.size() == 2 && !StringUtil::CIEquals(modifiers[1].GetValue().ToString(), NOT_NULL)) {
+		throw BinderException("%s: the second modifier can only be 'not null'", NVARCHAR_NAME);
+	}
+	const bool not_null = modifiers.size() == 2;
+	auto &length = modifiers[0].GetValue();
+	if (length.type().id() == LogicalTypeId::VARCHAR && StringUtil::CIEquals(length.ToString(), "max")) {
+		return TsqlNvarchar(0, not_null);
+	}
+	if (!length.type().IsIntegral()) {
+		throw BinderException("%s(n): n must be an integer or 'max'", NVARCHAR_NAME);
+	}
+	auto n = length.DefaultCastAs(LogicalType::BIGINT).GetValue<int64_t>();
+	if (n < 1 || n > MAX_NVARCHAR_LENGTH) {
+		throw BinderException("%s(n): n must be between 1 and %d, or 'max'", NVARCHAR_NAME, MAX_NVARCHAR_LENGTH);
+	}
+	return TsqlNvarchar(UnsafeNumericCast<int32_t>(n), not_null);
+}
+
+bool MatchesNvarchar(const LogicalType &left, const LogicalType &right) {
+	return IsTsqlNvarchar(left) || IsTsqlNvarchar(right);
+}
+
+//! The longer of two lengths, or VARCHAR with anything else. NULL may come from either side
+bool CombineNvarchar(LogicalTypeResolver &resolver, const LogicalType &left, const LogicalType &right,
+                     LogicalType &result) {
+	TsqlNvarcharInfo left_info;
+	TsqlNvarcharInfo right_info;
+	const bool left_is = TryGetTsqlNvarchar(left, left_info);
+	const bool right_is = TryGetTsqlNvarchar(right, right_info);
+	if (left.id() == LogicalTypeId::SQLNULL || right.id() == LogicalTypeId::SQLNULL) {
+		result = TsqlNvarchar(left_is ? left_info.length : right_info.length);
+		return true;
+	}
+	if (left_is && right_is) {
+		const bool is_max = left_info.length == 0 || right_info.length == 0;
+		result = TsqlNvarchar(is_max ? 0 : MaxValue(left_info.length, right_info.length),
+		                      left_info.not_null && right_info.not_null);
+		return true;
+	}
+	return resolver.Operation(left_is ? LogicalType(LogicalType::VARCHAR) : left,
+	                          right_is ? LogicalType(LogicalType::VARCHAR) : right, result);
+}
+
+//===--------------------------------------------------------------------===//
 // tsql_length: DATALENGTH, the bytes of a value
 //===--------------------------------------------------------------------===//
 
@@ -272,11 +336,37 @@ optional_idx TsqlVarcharLength(const LogicalType &type) {
 	return optional_idx(NumericCast<idx_t>(length));
 }
 
-LogicalType TsqlNvarchar(int32_t length) {
-	mssql::codec::TargetStringType result;
-	result.unicode = true;
-	result.length = length;
-	return mssql::codec::MakeTargetStringType(result);
+LogicalType TsqlNvarchar(int32_t length, bool not_null) {
+	auto info = make_uniq<ExtensionTypeInfo>();
+	info->modifiers.emplace_back(length == 0 ? Value("max") : Value::INTEGER(length));
+	if (not_null) {
+		info->modifiers.emplace_back(Value(NOT_NULL));
+	}
+	return NvarcharBase().WithExtensionInfo(std::move(info));
+}
+
+bool TryGetTsqlNvarchar(const LogicalType &type, TsqlNvarcharInfo &result) {
+	if (!IsTsqlNvarchar(type)) {
+		return false;
+	}
+	result = TsqlNvarcharInfo();
+	if (type.HasExtensionInfo()) {
+		auto &modifiers = type.GetExtensionInfo()->modifiers;
+		if (!modifiers.empty() && modifiers[0].value.type().IsIntegral() && !modifiers[0].value.IsNull()) {
+			result.length = modifiers[0].value.GetValue<int32_t>();
+		}
+		result.not_null = modifiers.size() > 1;
+	}
+	return true;
+}
+
+void RegisterTsqlNvarchar(ExtensionLoader &loader) {
+	auto type = NvarcharBase();
+	loader.RegisterType(NVARCHAR_NAME, type, BindNvarchar);
+	loader.RegisterCastFunction(type, LogicalType::VARCHAR, BoundCastInfo(DefaultCasts::ReinterpretCast), 0);
+	loader.RegisterCastFunction(LogicalType::VARCHAR, type, BoundCastInfo(DefaultCasts::ReinterpretCast), 0);
+	loader.RegisterCastFunction(type, type, BoundCastInfo(DefaultCasts::ReinterpretCast), 0);
+	loader.RegisterCombineTypesRule({MatchesNvarchar, CombineNvarchar});
 }
 
 LogicalType TsqlSqlVariant() {

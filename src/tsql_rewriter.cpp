@@ -1,6 +1,7 @@
 #include "tds_wire.hpp"
 #include "tsql_dbo.hpp"
 #include "tsql_dialect.hpp"
+#include "tsql_row_stream.hpp"
 #include "tsql_variables.hpp"
 
 #include "duckdb/common/exception/parser_exception.hpp"
@@ -376,6 +377,18 @@ expr_ptr MapFunction(FunctionExpression &function) {
 		check.then_expr = Constant(Value::INTEGER(1));
 		result->CaseChecksMutable().push_back(std::move(check));
 		result->ElseMutable() = Constant(Value::INTEGER(0));
+		return std::move(result);
+	}
+	if (name == "collationname") {
+		CheckArity(name, args, 1, 1);
+		// a linked server asks for the name of the collation in our columns, and there is only one
+		auto collation = door::TdsRowStream::Collation();
+		auto result = make_uniq<CaseExpression>();
+		CaseCheck check;
+		check.when_expr = Operator("=", std::move(args[0]), Constant(Value::BLOB_RAW(collation.Bytes())));
+		check.then_expr = Constant(Value(collation.name));
+		result->CaseChecksMutable().push_back(std::move(check));
+		result->ElseMutable() = Constant(Value());
 		return std::move(result);
 	}
 	if (name == "db_name" && args.empty()) {
