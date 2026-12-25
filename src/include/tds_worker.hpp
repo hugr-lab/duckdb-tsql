@@ -129,9 +129,12 @@ private:
 	//! What a request must not leave behind
 	Done EndRequest(Done done, TdsAnswer &answer);
 
-	void Begin(TdsDuckConnection &duck, const string &name, idx_t levels, TdsAnswer &answer);
-	void Commit(TdsDuckConnection &duck, TdsAnswer &answer);
-	void Rollback(TdsDuckConnection &duck, const string &name, TdsAnswer &answer);
+	//! `written`: the client's statement. Without one the door or the client's library asks for it
+	void Begin(TdsDuckConnection &duck, const string &name, idx_t levels, TdsAnswer &answer,
+	           optional_ptr<const SQLStatement> written = nullptr);
+	void Commit(TdsDuckConnection &duck, TdsAnswer &answer, optional_ptr<const SQLStatement> written = nullptr);
+	void Rollback(TdsDuckConnection &duck, const string &name, TdsAnswer &answer,
+	              optional_ptr<const SQLStatement> written = nullptr);
 	//! DuckDB's transaction is gone: tells the client's library
 	void Ended(TdsDuckConnection &duck, uint8_t change, TdsAnswer &answer);
 	TdsDuckConnection &Own();

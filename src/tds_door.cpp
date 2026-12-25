@@ -12,6 +12,7 @@
 #include "duckdb/storage/object_cache.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <condition_variable>
 #include <cstdlib>
 #include <list>
@@ -36,11 +37,12 @@ constexpr idx_t MAX_PEM_SIZE = 1ULL << 20;
 //! One listening address. Its threads own it, so it outlives the database when that closes on one of them
 class TdsDoor : public enable_shared_from_this<TdsDoor> {
 public:
-	TdsDoor(shared_ptr<TdsReferences> references, TdsTlsContext tls, const string &host, uint16_t port,
-	        idx_t max_connections_p, idx_t login_timeout)
+	TdsDoor(shared_ptr<TdsReferences> references, TdsTlsContext tls, shared_ptr<TdsPlatform> platform,
+	        const string &host, uint16_t port, idx_t max_connections_p, idx_t login_timeout)
 	    : services(std::move(references), std::move(tls)), listener(make_uniq<TdsListener>(host, port)),
 	      port(listener->Port()), max_connections(max_connections_p) {
 		services.login_timeout = login_timeout;
+		services.platform = std::move(platform);
 	}
 
 public:
@@ -92,6 +94,7 @@ private:
 				break;
 			}
 			RemoveLeft();
+			CheckPlatform();
 			try {
 				if (auto socket = listener->Accept(ACCEPT_MILLISECONDS)) {
 					Admit(std::move(socket));
@@ -114,6 +117,17 @@ private:
 		lock_guard<mutex> guard(lock);
 		finished = true;
 		stopped.notify_all();
+	}
+
+	void CheckPlatform() {
+		auto now = std::chrono::steady_clock::now();
+		if (!services.platform || now - platform_checked < std::chrono::milliseconds(ACCEPT_MILLISECONDS)) {
+			return;
+		}
+		platform_checked = now;
+		for (auto &client : clients) {
+			client->connection->CheckPlatform();
+		}
 	}
 
 	void RemoveLeft() {
@@ -161,6 +175,7 @@ private:
 	mutex clients_lock;
 	//! Changed by the listening thread alone
 	std::list<unique_ptr<Client>> clients;
+	std::chrono::steady_clock::time_point platform_checked;
 	atomic<bool> stopping {false};
 
 	mutex lock;
@@ -387,8 +402,8 @@ void ServeFunction(ClientContext &context, TableFunctionInput &input, DataChunk 
 	if (!doors->references) {
 		doors->references = make_shared_ptr<TdsReferences>(weak_ptr<DatabaseInstance>(instance.shared_from_this()));
 	}
-	auto door = make_shared_ptr<TdsDoor>(doors->references, std::move(tls), address.host, address.port,
-	                                     DoorSetting(context, MAX_CONNECTIONS_SETTING),
+	auto door = make_shared_ptr<TdsDoor>(doors->references, std::move(tls), FindTdsPlatform(instance), address.host,
+	                                     address.port, DoorSetting(context, MAX_CONNECTIONS_SETTING),
 	                                     DoorSetting(context, LOGIN_TIMEOUT_SETTING));
 	address.port = door->Port();
 	door->Start();

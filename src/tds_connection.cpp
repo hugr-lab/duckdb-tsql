@@ -114,7 +114,7 @@ void TdsPasswordChecks::End() {
 	ended.notify_one();
 }
 
-bool TdsConnection::CheckPassword(TdsLogin &login) {
+bool TdsConnection::CheckPassword(TdsLogin &login, TdsClaims &claims) {
 	struct Wipe {
 		string &password;
 		~Wipe() {
@@ -129,7 +129,29 @@ bool TdsConnection::CheckPassword(TdsLogin &login) {
 	};
 	services.password_checks.Begin(channel.Socket());
 	Turn turn {services.password_checks};
-	return session.SignIn(login.user, login.password);
+	return session.CheckPassword(login.user, login.password, claims);
+}
+
+shared_ptr<TdsPlatformLink> TdsConnection::OpenPlatform(const TdsLogin &login, TdsClaims claims) {
+	if (!services.platform) {
+		auto instance = services.references->Lock();
+		if (instance && FindTdsPlatform(*instance)) {
+			throw InvalidInputException("a platform came after this door had started: start the door again");
+		}
+		return nullptr;
+	}
+	TdsPlatformLogin client;
+	client.login = login.user;
+	client.claims = std::move(claims);
+	client.database = login.database;
+	client.application = login.application;
+	client.address = address;
+	string why;
+	auto link = TdsPlatformLink::Open(*services.platform, client, lane_context.log, why);
+	if (!link) {
+		throw InvalidInputException("the platform refused it: %s", why);
+	}
+	return link;
 }
 
 void TdsConnection::SignIn() {
@@ -161,8 +183,14 @@ void TdsConnection::SignIn() {
 	if (login.integrated || login.federated) {
 		Refuse(18456, refusal, who + "only SQL logins are supported");
 	}
-	if (!CheckPassword(login)) {
+	TdsClaims claims;
+	if (!CheckPassword(login, claims)) {
 		Refuse(18456, refusal, who + "no such tsql_login secret, or another password");
+	}
+	try {
+		session.Open(OpenPlatform(login, std::move(claims)));
+	} catch (std::exception &ex) {
+		Refuse(18456, refusal, who + ErrorData(ex).RawMessage());
 	}
 	if (!session.OpenDatabase(login.database)) {
 		Refuse(4060, "Cannot open database \"" + login.database + "\" requested by the login. The login failed.",
@@ -227,7 +255,7 @@ void TdsConnection::Serve() {
 		info.reset();
 	}
 	EndLanes();
-	session.Close();
+	session.Close(stopped ? TdsSessionEnd::STOPPED : signed_in ? TdsSessionEnd::CLIENT : TdsSessionEnd::LOGIN);
 	channel.Socket().Kill();
 }
 
@@ -239,7 +267,17 @@ void TdsConnection::Describe(vector<TdsClientInfo> &out) {
 	}
 }
 
+void TdsConnection::CheckPlatform() {
+	// under the lock: the platform hears nothing of a session after its end
+	lock_guard<mutex> guard(info_lock);
+	if (info && session.Ended()) {
+		lane_context.dead = true;
+		channel.Socket().Kill();
+	}
+}
+
 void TdsConnection::Kill() {
+	stopped = true;
 	lane_context.dead = true;
 	channel.Socket().Kill();
 }

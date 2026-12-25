@@ -1,0 +1,85 @@
+#pragma once
+
+#include "tds_platform.hpp"
+
+#include "duckdb.hpp"
+
+namespace duckdb {
+namespace door {
+
+//! The database's platform, or null when there is none. An exception when duckdb-acl is loaded and cannot be one: a
+//! door that ignored it would let its clients do anything
+shared_ptr<TdsPlatform> FindTdsPlatform(DatabaseInstance &instance);
+
+//! A client's session of the platform. Lets nothing thrown through: a call that fails is a refusal
+class TdsPlatformLink {
+public:
+	using log_t = std::function<void(const string &)>;
+
+	//! Null when the platform refuses the login
+	static shared_ptr<TdsPlatformLink> Open(TdsPlatform &platform, const TdsPlatformLogin &login, log_t log,
+	                                        string &why);
+	//! Closes a session that nobody closed
+	~TdsPlatformLink();
+	TdsPlatformLink(const TdsPlatformLink &) = delete;
+	TdsPlatformLink &operator=(const TdsPlatformLink &) = delete;
+
+public:
+	//! These three throw TdsDisconnect on a refusal
+	void Bind(ClientContext &context);
+	void BeginUse();
+	void BeginInternal(ClientContext &context);
+
+	void EndUse();
+	void EndInternal(ClientContext &context);
+	bool Ended();
+	//! `end`: what the door knows. A refusal of the platform before it goes first
+	void Close(TdsSessionEnd end);
+
+private:
+	TdsPlatformLink(shared_ptr<TdsPlatformSession> session, log_t log);
+	[[noreturn]] void Refuse(const string &what, const string &why);
+
+private:
+	const shared_ptr<TdsPlatformSession> session;
+	const log_t log;
+	atomic<bool> refused {false};
+	atomic<bool> closed {false};
+};
+
+//! While it lives the client's session is in use
+class TdsPlatformUse {
+public:
+	explicit TdsPlatformUse(const shared_ptr<TdsPlatformLink> &link_p) : link(link_p) {
+		if (link) {
+			link->BeginUse();
+		}
+	}
+	~TdsPlatformUse() {
+		if (link) {
+			link->EndUse();
+		}
+	}
+	TdsPlatformUse(const TdsPlatformUse &) = delete;
+	TdsPlatformUse &operator=(const TdsPlatformUse &) = delete;
+
+private:
+	const shared_ptr<TdsPlatformLink> link;
+};
+
+struct TdsDuckConnection;
+
+//! While it lives, what runs on the connection is the door's own
+class TdsInternal {
+public:
+	explicit TdsInternal(const TdsDuckConnection &duck);
+	~TdsInternal();
+	TdsInternal(const TdsInternal &) = delete;
+	TdsInternal &operator=(const TdsInternal &) = delete;
+
+private:
+	const TdsDuckConnection &duck;
+};
+
+} // namespace door
+} // namespace duckdb

@@ -109,6 +109,7 @@ build_extension_library(
   src/tds_call.cpp
   src/tds_channel.cpp
   src/tds_connection.cpp
+  src/tds_platform_link.cpp
   src/tds_describe.cpp
   src/tds_door.cpp
   src/tds_lane.cpp

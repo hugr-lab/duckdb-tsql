@@ -387,6 +387,7 @@ TdsCall TdsWorker::CallOf(CallStatement &statement, const TdsValues &values, Tds
 	CheckDoomed(*place.duck);
 	auto used = UsedValues(statement.named_param_map, values);
 	select->named_param_map = statement.named_param_map;
+	place.duck->KeepText(*select, statement);
 	Running query(*this, *place.duck->connection);
 	auto row = place.duck->connection->Submit(std::move(select), used);
 	row->Complete();

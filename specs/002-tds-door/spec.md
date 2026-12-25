@@ -88,23 +88,29 @@ connection and is logged with its login and address, for whoever wants to block 
 ### The platform: how acl joins
 
 acl does not join through functions named in settings. It registers a C++ object, as acl-otel does with acl: a header-only
-contract with a magic and a version, found by name in DuckDB's `ObjectCache`.
+contract with a magic and a version, found by name in DuckDB's `ObjectCache` (`src/include/tds_platform.hpp`). `Open` answers with
+an object for the session, which has the other calls.
 
 | Call | When | What for |
 | --- | --- | --- |
 | `Open(login)` | after the door's own password check | acl opens a session, or refuses with a reason for the log |
 | `Bind(context)` | for each DuckDB connection the door opens for the client, before anything runs on it | acl decides every statement on it |
-| `Use(context)` | around each request | the session counts as active |
-| `Ended()` | several times a second, for each connection | whether acl has ended the session: killed, idle, expired |
-| `Internal(context)` | around the door's own statements | they run as the node |
+| `BeginUse()`, `EndUse()` | around each request | the session counts as active |
+| `Ended()` | several times a second, for each session | whether acl has ended the session: killed, idle, expired |
+| `BeginInternal(context)`, `EndInternal(context)` | around the door's own statements | they run as the node |
 | `Close(reason)` | when the client's connection ends, whatever ended it | exactly once for each `Open` that let in |
 
 - `Open` gets the login, the claims of its secret, the address, the program and the database. **Never the password.**
-- The door's own statements are those no client wrote: the login's database, the environment copied between MARS sessions, dropping a
-  call's temporary tables, a transaction the client's library asks for. **A `USE`, `SET` or `BEGIN` in a client's text is the
+- The door's own statements are those no client wrote: the login's database, dropping temporary tables of a call or before a reset, a
+  transaction the client's library or `IMPLICIT_TRANSACTIONS` asks for, and the rollback of one left open. Copying the environment
+  between MARS sessions runs no statement. **A `USE`, `SET` or `BEGIN` in a client's text is the
   client's**, and acl decides it.
-- The contract passes no SQL text. acl reads statements where DuckDB parses them: spec 004.
-- Nothing throws across the two binaries: a call answers with a status and a text.
+- The contract passes no SQL text. acl reads statements where DuckDB parses them: spec 004. **acl knows a statement it decided by its
+  text, so with a platform everything of a client runs with the text DuckDB parsed**, `TSQL <literal>`, and what the door makes of it
+  (the `BEGIN` of a batch) carries that text too. The price: an error shows no line of the text, since DuckDB would count its place
+  from the word `TSQL`.
+- Nothing throws across the two binaries: a call answers with a status and a text. What is thrown all the same is a refusal.
+- A refusal ends the connection: of `Open` or the first `Bind` as error 18456, later without an answer. The reason goes to the log only.
 - **A session's end is its connection's** (acl's rule, its spec 238): what runs is interrupted, the transaction rolls back, the client is
   disconnected. A prepared handle runs as acl decided it when it was prepared, and ends with the session.
 - **A door takes the platform once, when it starts.** Loaded acl without the contract, or with another version of it: `tsql_serve`
@@ -250,7 +256,7 @@ Each is a pull request that leaves the tree working:
    2. the sanitizer job - **done**;
    3. at most 4 password checks at once - **done**;
    4. `tsql_connections` - **done**;
-   5. the platform contract, with the toy platform;
+   5. the platform contract, with the toy platform - **done**;
    6. real clients in CI against recorded answers, `sqlcmd`, load with many connections; the spec becomes `implemented`.
 
 The door under acl itself is tested in acl's repository, after acl implements the contract. A batch of several statements there also

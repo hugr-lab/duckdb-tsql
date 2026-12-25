@@ -1,0 +1,142 @@
+#include "tds_platform_link.hpp"
+
+#include "tds_session.hpp"
+
+#include "duckdb/main/extension_manager.hpp"
+
+namespace duckdb {
+namespace door {
+
+shared_ptr<TdsPlatform> FindTdsPlatform(DatabaseInstance &instance) {
+	string why;
+	auto registry = TdsPlatformRegistry::Reach(instance.GetObjectCache(), why);
+	if (!registry) {
+		throw InvalidInputException("tsql: %s", why);
+	}
+	auto platform = registry->Platform();
+	if (!platform && ExtensionManager::Get(instance).ExtensionIsLoaded("acl")) {
+		throw InvalidInputException("tsql: the loaded acl extension does not join the door, whose clients it could not "
+		                            "limit. It needs a version that does");
+	}
+	return platform;
+}
+
+namespace {
+
+//! What the platform throws all the same must not pass as a consent
+bool Ask(const std::function<bool()> &call, string &why) {
+	try {
+		return call();
+	} catch (std::exception &ex) {
+		why = ErrorData(ex).RawMessage();
+	} catch (...) {
+		why = "an unknown exception";
+	}
+	return false;
+}
+
+void Tell(const std::function<void()> &call) {
+	string why;
+	Ask(
+	    [&] {
+		    call();
+		    return true;
+	    },
+	    why);
+}
+
+} // namespace
+
+TdsPlatformLink::TdsPlatformLink(shared_ptr<TdsPlatformSession> session_p, log_t log_p)
+    : session(std::move(session_p)), log(std::move(log_p)) {
+}
+
+TdsPlatformLink::~TdsPlatformLink() {
+	Close(TdsSessionEnd::LOGIN);
+}
+
+shared_ptr<TdsPlatformLink> TdsPlatformLink::Open(TdsPlatform &platform, const TdsPlatformLogin &login, log_t log,
+                                                  string &why) {
+	shared_ptr<TdsPlatformSession> session;
+	bool opened = Ask(
+	    [&] {
+		    session = platform.Open(login, why);
+		    return session != nullptr;
+	    },
+	    why);
+	if (!opened) {
+		return nullptr;
+	}
+	return shared_ptr<TdsPlatformLink>(new TdsPlatformLink(std::move(session), std::move(log)));
+}
+
+void TdsPlatformLink::Refuse(const string &what, const string &why) {
+	auto text = "the platform refused " + what + ": " + why;
+	if (!refused.exchange(true)) {
+		log(text);
+	}
+	throw TdsDisconnect(text);
+}
+
+void TdsPlatformLink::Bind(ClientContext &context) {
+	string why;
+	if (!Ask([&] { return session->Bind(context, why); }, why)) {
+		Refuse("a connection", why);
+	}
+}
+
+void TdsPlatformLink::BeginUse() {
+	string why;
+	if (!Ask([&] { return session->BeginUse(why); }, why)) {
+		Refuse("a request", why);
+	}
+}
+
+void TdsPlatformLink::EndUse() {
+	Tell([&] { session->EndUse(); });
+}
+
+void TdsPlatformLink::BeginInternal(ClientContext &context) {
+	string why;
+	if (!Ask([&] { return session->BeginInternal(context, why); }, why)) {
+		Refuse("a statement of the door", why);
+	}
+}
+
+void TdsPlatformLink::EndInternal(ClientContext &context) {
+	Tell([&] { session->EndInternal(context); });
+}
+
+bool TdsPlatformLink::Ended() {
+	if (refused) {
+		return true;
+	}
+	string why;
+	bool lives = Ask([&] { return !session->Ended(why); }, why);
+	if (!lives && !refused.exchange(true)) {
+		log("the platform ended the session: " + why);
+	}
+	return !lives;
+}
+
+void TdsPlatformLink::Close(TdsSessionEnd end) {
+	if (closed.exchange(true)) {
+		return;
+	}
+	Tell([&] { session->Close(refused ? TdsSessionEnd::PLATFORM : end); });
+}
+
+TdsInternal::TdsInternal(const TdsDuckConnection &duck_p) : duck(duck_p) {
+	if (duck.platform) {
+		duck.platform->BeginInternal(duck.Context());
+	}
+}
+
+TdsInternal::~TdsInternal() {
+	if (duck.platform) {
+		duck.platform->EndInternal(duck.Context());
+	}
+}
+
+} // namespace door
+} // namespace duckdb

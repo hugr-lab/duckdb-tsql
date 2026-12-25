@@ -247,10 +247,18 @@ bool StartsWithRollback(const TsqlGrammars &grammars, const string &text) {
 	}
 }
 
-void RunTransactionStatement(TdsDuckConnection &duck, TransactionType type) {
+//! `written`: the client's statement that asks for it. Without one it is the door's own
+void RunTransactionStatement(TdsDuckConnection &duck, TransactionType type, optional_ptr<const SQLStatement> written) {
 	// a table that does not exist does not end a transaction in SQL Server either
 	auto info = make_uniq<TransactionInfo>(type, TransactionInvalidationPolicy::SYNTACTIC_ERRORS_DO_NOT_INVALIDATE);
-	auto result = duck.connection->Submit(make_uniq<TransactionStatement>(std::move(info)));
+	auto statement = make_uniq<TransactionStatement>(std::move(info));
+	unique_ptr<TdsInternal> internal;
+	if (written) {
+		duck.KeepText(*statement, *written);
+	} else {
+		internal = make_uniq<TdsInternal>(duck);
+	}
+	auto result = duck.connection->Submit(std::move(statement));
 	result->Complete();
 	result->ThrowIfError();
 }
@@ -388,6 +396,7 @@ void TdsWorker::Run(TdsRequest &request, bool utf8_p, TdsAnswer &answer) {
 		Exclusive only_this(*this, calls_reset);
 		own_ready = false;
 		descriptor = 0;
+		TdsPlatformUse use(session.platform);
 		try {
 			done = Dispatch(request, answer);
 		} catch (TdsDisconnect &) {
@@ -479,7 +488,7 @@ TdsWorker::Done TdsWorker::EndRequest(Done done, TdsAnswer &answer) {
 		done = {TDS_DONE_ERROR, COMMAND_NONE, 0};
 	};
 	if (own_ready && own->InTransaction()) {
-		RunTransactionStatement(*own, TransactionType::ROLLBACK);
+		RunTransactionStatement(*own, TransactionType::ROLLBACK, nullptr);
 		own->state->transactions = 0;
 		fail(3997, "A transaction that was started in a MARS batch is still active at the end of the batch. The "
 		           "transaction is rolled back.");
@@ -516,6 +525,10 @@ uint32_t TdsWorker::Try(TdsAnswer &answer, const std::function<void()> &run) {
 		ErrorData data(ex);
 		error = MapError(data, statement_type);
 		text = data.Message();
+		if (session.platform) {
+			// DuckDB shows the place in the text it parsed, which is not the client's
+			text = text.substr(0, text.find("\n\nLINE "));
+		}
 	}
 	if (!answer.Cancelled()) {
 		answer.tokens.WriteError(error.number, error.severity, text);
@@ -557,6 +570,7 @@ public:
 		}
 		try {
 			auto &duck = worker.mars && !shares ? worker.Own() : *worker.session.shared;
+			TdsInternal internal(duck);
 			for (idx_t i = tables.size(); i > 0 && !duck.Doomed(); i--) {
 				duck.connection->Query("DROP TABLE IF EXISTS temp.main." + SQLIdentifier::ToString(tables[i - 1]));
 			}
@@ -610,6 +624,7 @@ TdsWorker::Done TdsWorker::Statements(const string &text, const vector<TsqlVaria
 			answer.Flush();
 		}
 		statement_type = statements[i]->type;
+		session.shared->KeepText(*statements[i], text);
 		if (statement_type == StatementType::CALL_STATEMENT && IsSystemCall(statements[i]->Cast<CallStatement>())) {
 			done = Call(CallOf(statements[i]->Cast<CallStatement>(), values, answer), answer);
 			if (token == TdsDone::IN_PROCEDURE) {
@@ -754,10 +769,11 @@ TdsWorker::Done TdsWorker::Rows(Place &place, Running &query, unique_ptr<QueryRe
 // Transactions
 //===--------------------------------------------------------------------===//
 
-void TdsWorker::Begin(TdsDuckConnection &duck, const string &name, idx_t levels, TdsAnswer &answer) {
+void TdsWorker::Begin(TdsDuckConnection &duck, const string &name, idx_t levels, TdsAnswer &answer,
+                      optional_ptr<const SQLStatement> written) {
 	auto &state = *duck.state;
 	if (state.transactions == 0) {
-		RunTransactionStatement(duck, TransactionType::BEGIN_TRANSACTION);
+		RunTransactionStatement(duck, TransactionType::BEGIN_TRANSACTION, written);
 		state.transaction_name = name;
 		if (&duck == session.shared.get()) {
 			// a transaction of a MARS batch ends with it, so the client's library never hears of it
@@ -786,7 +802,7 @@ void TdsWorker::Ended(TdsDuckConnection &duck, uint8_t change, TdsAnswer &answer
 	session.renew_after_rollback = false;
 }
 
-void TdsWorker::Commit(TdsDuckConnection &duck, TdsAnswer &answer) {
+void TdsWorker::Commit(TdsDuckConnection &duck, TdsAnswer &answer, optional_ptr<const SQLStatement> written) {
 	auto &state = *duck.state;
 	if (state.transactions == 0) {
 		throw TdsError(3902, "The COMMIT TRANSACTION request has no corresponding BEGIN TRANSACTION.");
@@ -808,7 +824,7 @@ void TdsWorker::Commit(TdsDuckConnection &duck, TdsAnswer &answer) {
 	}
 	Exclusive only_this(*this, is_shared);
 	try {
-		RunTransactionStatement(duck, TransactionType::COMMIT);
+		RunTransactionStatement(duck, TransactionType::COMMIT, written);
 	} catch (std::exception &ex) {
 		if (!duck.Context().transaction.IsAutoCommit()) {
 			throw;
@@ -823,7 +839,8 @@ void TdsWorker::Commit(TdsDuckConnection &duck, TdsAnswer &answer) {
 	Ended(duck, ENVIRONMENT_COMMIT, answer);
 }
 
-void TdsWorker::Rollback(TdsDuckConnection &duck, const string &name, TdsAnswer &answer) {
+void TdsWorker::Rollback(TdsDuckConnection &duck, const string &name, TdsAnswer &answer,
+                         optional_ptr<const SQLStatement> written) {
 	auto &state = *duck.state;
 	if (state.transactions == 0) {
 		throw TdsError(3903, "The ROLLBACK TRANSACTION request has no corresponding BEGIN TRANSACTION.");
@@ -832,7 +849,7 @@ void TdsWorker::Rollback(TdsDuckConnection &duck, const string &name, TdsAnswer 
 		throw TdsError(6401, "Cannot roll back " + name + ". No transaction or savepoint of that name was found.");
 	}
 	try {
-		RunTransactionStatement(duck, TransactionType::ROLLBACK);
+		RunTransactionStatement(duck, TransactionType::ROLLBACK, written);
 	} catch (std::exception &) {
 		// DuckDB lets go of the transaction before it fails
 		if (duck.Context().transaction.IsAutoCommit()) {
@@ -858,14 +875,14 @@ TdsWorker::Done TdsWorker::Transaction(TsqlTransactionStatement &statement, TdsA
 	switch (statement.info->type) {
 	case TransactionType::BEGIN_TRANSACTION: {
 		bool implicit = !duck.InTransaction() && OptionIsOn(duck.Context(), "implicit_transactions");
-		Begin(duck, statement.name, implicit ? 2 : 1, answer);
+		Begin(duck, statement.name, implicit ? 2 : 1, answer, statement);
 		return Done {0, COMMAND_BEGIN, 0};
 	}
 	case TransactionType::COMMIT:
-		Commit(duck, answer);
+		Commit(duck, answer, statement);
 		return Done {0, COMMAND_COMMIT, 0};
 	default:
-		Rollback(duck, statement.name, answer);
+		Rollback(duck, statement.name, answer, statement);
 		return Done {0, COMMAND_ROLLBACK, 0};
 	}
 }

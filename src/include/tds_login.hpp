@@ -14,8 +14,12 @@ void RegisterTsqlLoginSecret(ExtensionLoader &loader);
 //! A salted scrypt hash that a password can be checked against: $scrypt$ln=14,r=8,p=5$<salt>$<hash>
 string MakeTsqlVerifier(const string &password);
 
+//! CLAIMS of a secret
+using TdsClaims = vector<std::pair<string, vector<string>>>;
+
 //! Whether a tsql_login secret lets this login in. An unknown login costs the same work as a known one
-bool CheckTsqlLogin(ClientContext &context, const string &user, const string &password);
+bool CheckTsqlLogin(ClientContext &context, const string &user, const string &password,
+                    optional_ptr<TdsClaims> claims = nullptr);
 
 } // namespace door
 } // namespace duckdb

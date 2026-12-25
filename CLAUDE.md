@@ -50,6 +50,7 @@ src/
   tds_call.cpp           # a call read from the wire: the procedure and its arguments
   tds_describe.cpp       # the answers of the describe procedures
   tds_session.cpp        # what MARS sessions share: the login, the environment, the transaction, who may run
+  tds_platform_link.cpp  # a client's session of the platform (acl), over the contract in include/tds_platform.hpp
   tds_login.cpp          # the tsql_login secret: a scrypt verifier
   tds_channel.cpp        # TLS, inside PRELOGIN (TDS 7.x) or first (TDS 8)
   tds_socket.cpp         # sockets on Linux, macOS and Windows

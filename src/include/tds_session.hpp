@@ -1,5 +1,7 @@
 #pragma once
 
+#include "tds_login.hpp"
+#include "tds_platform_link.hpp"
 #include "tds_wire.hpp"
 #include "tsql_dialect.hpp"
 #include "tsql_variables.hpp"
@@ -104,6 +106,11 @@ struct TdsDuckConnection {
 	}
 	//! The statements of a client's text
 	vector<unique_ptr<SQLStatement>> Read(const string &text) const;
+	//! With a platform every statement carries the text DuckDB parsed, by which the platform knows that it decided it.
+	//! Only before it runs: all of the text with each of thousands of statements would be too much
+	void KeepText(SQLStatement &statement, const string &text) const;
+	//! The same for a statement the door makes of a client's one
+	void KeepText(SQLStatement &statement, const SQLStatement &written) const;
 	//! After an error a transaction can only be rolled back
 	bool Doomed() const;
 	string Database() const;
@@ -111,6 +118,8 @@ struct TdsDuckConnection {
 	shared_ptr<TdsReferences> references;
 	unique_ptr<Connection> connection;
 	shared_ptr<TdsConnectionState> state;
+	//! Null without a platform, and until the client signed in
+	shared_ptr<TdsPlatformLink> platform;
 	unordered_map<int32_t, TdsPlan> plans;
 	//! Plans of dropped handles are looked for once there are that many
 	idx_t max_plans = 64;
@@ -139,8 +148,10 @@ public:
 	TdsSession &operator=(const TdsSession &) = delete;
 
 public:
-	//! Whether the secrets let the login in
-	bool SignIn(const string &login, const string &password);
+	//! Whether the secrets let the login in, and the claims there
+	bool CheckPassword(const string &login, const string &password, TdsClaims &claims);
+	//! The connections of a client that may come in
+	void Open(shared_ptr<TdsPlatformLink> platform);
 	//! False when there is no such database. Empty or master: the instance's default
 	bool OpenDatabase(const string &database);
 	string Database();
@@ -148,8 +159,12 @@ public:
 	void Describe(string &database, bool &runs);
 	//! The number clients see as @@SPID
 	uint16_t Spid();
+	//! From any thread, once the session is open: whether the platform ended it
+	bool Ended() const {
+		return platform && platform->Ended();
+	}
 	//! Rolls back and drops everything. No request may run
-	void Close();
+	void Close(TdsSessionEnd end);
 
 private:
 	friend class TdsWorker;
@@ -192,6 +207,7 @@ private:
 private:
 	shared_ptr<TdsReferences> references;
 	string login;
+	shared_ptr<TdsPlatformLink> platform;
 	TsqlGrammars grammars;
 	//! What the client asked for at its login
 	string login_database;
