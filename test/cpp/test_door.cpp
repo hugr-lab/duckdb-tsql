@@ -1768,6 +1768,14 @@ static void TestLimits() {
 	}
 	std::this_thread::sleep_for(std::chrono::milliseconds(1200));
 	Check(first.Batch("SELECT 1::INTEGER AS x").rows == 1, "the timeout is only for the login");
+
+	Server busy("SET GLOBAL tsql_login_timeout = 2");
+	vector<unique_ptr<Client>> waiting;
+	for (idx_t i = 0; i < 100; i++) {
+		waiting.push_back(make_uniq<Client>(busy.port));
+	}
+	Client next(busy.port);
+	Check(next.SignIn().login_ack, "a client waits while a hundred are before their login");
 }
 
 //! With no descriptor left the door waits instead of spinning

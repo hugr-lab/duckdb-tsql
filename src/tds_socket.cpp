@@ -289,7 +289,7 @@ TdsListener::TdsListener(const string &host, uint16_t port_p) : handle(0), port(
 	sockaddr_storage bound {};
 	socklen_t length = sizeof(bound);
 	if (::bind(native, chosen->ai_addr, static_cast<socklen_t>(chosen->ai_addrlen)) != 0 ||
-	    ::listen(native, 128) != 0 || !SetNonBlocking(native) ||
+	    ::listen(native, SOMAXCONN) != 0 || !SetNonBlocking(native) ||
 	    getsockname(native, reinterpret_cast<sockaddr *>(&bound), &length) != 0) {
 		CloseNative(native);
 		throw IOException("tsql_serve: cannot listen on %s port %d", host, port);

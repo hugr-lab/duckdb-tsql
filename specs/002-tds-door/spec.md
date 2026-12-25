@@ -77,8 +77,9 @@ Mux does not know DuckDB and Request does not know SMP, so a front (docs/design.
 - The only feature acknowledged is UTF8_SUPPORT. The packet size is the client's, between 512 and 16383 (32767 in TDS 8).
 - `tsql_login` stores a scrypt verifier (docs/design.md 4.4): `$scrypt$ln=14,r=8,p=5$<salt>$<hash>`. Only these parameters are
   accepted: others would make a known login take another time than an unknown one. An unknown login costs the same work as a known one.
-- At most 100 connections may be before their login, and at most 4 passwords are checked at once: a check takes about 120 ms of
-  one core (measured on an M4 Max) and 16 MB. The others wait their turn, within the login's time (`tsql_login_timeout`).
+- At most 100 connections may be before their login: the next ones wait in the listener's queue. At most 4 passwords are checked
+  at once: a check takes about 120 ms of one core (measured on an M4 Max) and 16 MB. The others wait their turn, within the
+  login's time (`tsql_login_timeout`).
 - Every refusal is error 18456 with no reason; an unknown database is 4060. The reason goes to DuckDB's log.
 
 **Guessing passwords** is limited by the price of a check and nothing else: 4 at once are at most some 35 guesses a second for the
@@ -235,20 +236,20 @@ rest are 50000 with DuckDB's message.
 | --- | --- |
 | secrets, `tsql_serve` errors, start and stop, settings | sqllogictest |
 | wire: PRELOGIN, LOGIN7, SMP, call parsing, malformed input | a C++ test with its own small client, on every platform |
-| real clients: ODBC and FreeTDS from Python, go-mssqldb | the Linux CI job, compared with output recorded from SQL Server 2025 |
-| SqlClient, JDBC, `sqlcmd`, a linked server | the bench, needs Docker |
+| real clients: ODBC and FreeTDS from Python, go-mssqldb, `sqlcmd` (the Go one); 250 connections at once | the Linux CI job, compared with output recorded from SQL Server 2025 (`test/clients/run.sh`) |
+| SqlClient, JDBC, a linked server | the bench, needs Docker |
 | ASan with UBSan, and TSan, with the mutation fuzzers | a separate Linux job on every pull request: our code and the door's test, against the release's prebuilt libduckdb (`scripts/ci/sanitize.sh`) |
 | the platform | a C++ test with a toy one: refusals, each connection bound, a session ended during a query, `Close` exactly once, another version |
 
 The clients run **the same program against SQL Server 2025 and against the door** and the outputs are compared line by line. The
 prototype's results: SqlClient 53 of 54 lines equal, go-mssqldb 15 of 15, ODBC 21 of 21; the one difference is `count(*)`, BIGINT in
-DuckDB. 24,000 calls, most of them damaged, gave no ASan or UBSan report.
+DuckDB. `SUM` of integers differs too: DECIMAL(38,0), where SQL Server answers int or bigint. 24,000 calls, most of them damaged,
+gave no ASan or UBSan report.
 
 **Done when**, without acl: OPENQUERY and `EXEC (..., ?) AT` read through the door from a linked server with a SQL login mapping;
 `sqlcmd` connects and queries; the comparisons above hold on the extension; the suites pass on Linux, macOS and Windows.
 
-**Not proven yet**: `sqlcmd`, load with many connections, and the door under acl: one session on several bound connections, their shared
-temporary tables, and `BEGIN` or `USE` from a client's text.
+**Not proven yet**: the door under acl: one session on several bound connections, their shared temporary tables, and `BEGIN` or `USE` from a client's text.
 
 ## Steps
 
@@ -265,7 +266,7 @@ Each is a pull request that leaves the tree working:
    3. at most 4 password checks at once - **done**;
    4. `tsql_connections` - **done**;
    5. the platform contract, with the toy platform - **done**;
-   6. real clients in CI against recorded answers, `sqlcmd`, load with many connections; the spec becomes `implemented`.
+   6. real clients in CI against recorded answers, `sqlcmd`, load with many connections - **done**.
 
 The door under acl itself is tested in acl's repository, after acl implements the contract. A batch of several statements there also
 waits for acl's list of queries (spec 004).

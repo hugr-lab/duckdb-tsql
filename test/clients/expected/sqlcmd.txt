@@ -1,0 +1,36 @@
+t|s|d
+-|-|-
+0|Привет|1.50
+
+id|s
+--|-
+1|раз
+2|NULL
+
+(1 row affected)
+(2 rows affected)
+s
+-
+два
+
+(1 row affected)
+x
+-
+1
+
+(1 row affected)
+y
+-
+2
+
+(1 row affected)
+x
+-
+1
+
+(1 row affected)
+y
+-
+2
+
+(1 row affected)

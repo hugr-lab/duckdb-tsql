@@ -1,0 +1,140 @@
+# CREATE TABLE #o (i int)
+rows: -1
+# INSERT INTO #o VALUES (2), (NULL), (1)
+rows: 3
+# SELECT i FROM #o ORDER BY i
+columns: i
+  NoneType None
+  int 1
+  int 2
+# SELECT i FROM #o ORDER BY i DESC
+columns: i
+  int 2
+  int 1
+  NoneType None
+# SELECT TOP 2 i FROM #o ORDER BY i
+columns: i
+  NoneType None
+  int 1
+# SELECT i, ROW_NUMBER() OVER (ORDER BY i) n FROM #o ORDER BY n
+columns: i, n
+  NoneType None | int 1
+  int 1 | int 2
+  int 2 | int 3
+# SELECT i, LAG(i) OVER (ORDER BY i DESC) n FROM #o ORDER BY i
+columns: i, n
+  NoneType None | int 1
+  int 1 | int 2
+  int 2 | NoneType None
+# SELECT i FROM #o UNION ALL SELECT 5 ORDER BY i
+columns: i
+  NoneType None
+  int 1
+  int 2
+  int 5
+# SELECT ISNULL(i, 0) x, CASE WHEN i IS NULL THEN N'нет' ELSE N'есть' END y FROM #o ORDER BY x
+columns: x, y
+  int 0 | str нет
+  int 1 | str есть
+  int 2 | str есть
+# UPDATE #o SET i = 3 WHERE i = 2
+rows: 1
+# DELETE FROM #o WHERE i IS NULL
+rows: 1
+# SELECT CAST(SUM(i) AS int) x, MIN(i) y, MAX(i) z FROM #o
+columns: x, y, z
+  int 4 | int 1 | int 3
+# CREATE TABLE #t (id int, a bigint, b tinyint, c bit, d decimal(10,2), e float, f real, g nvarchar(20))
+rows: -1
+# INSERT INTO #t VALUES (1, 9000000000, 200, 1, 1.50, 0.1, 2.5, N'Привет')
+rows: 1
+# INSERT INTO #t VALUES (2, NULL, NULL, NULL, NULL, NULL, NULL, NULL)
+rows: 1
+# INSERT INTO #t VALUES (3, -1, 0, 0, -99999999.99, 1e300, -1, N'')
+rows: 1
+# SELECT * FROM #t ORDER BY id
+columns: id, a, b, c, d, e, f, g
+  int 1 | int 9000000000 | int 200 | bool True | Decimal 1.50 | float 0.1 | float 2.5 | str Привет
+  int 2 | NoneType None | NoneType None | NoneType None | NoneType None | NoneType None | NoneType None | NoneType None
+  int 3 | int -1 | int 0 | bool False | Decimal -99999999.99 | float 1e+300 | float -1.0 | str 
+# CREATE TABLE #d (id int, a date, b datetime2(6), c time(6), d uniqueidentifier, e varbinary(10))
+rows: -1
+# INSERT INTO #d VALUES (1, '2026-01-02', '2026-01-02 03:04:05.123456', '03:04:05', '6f9619ff-8b86-d011-b42d-00c04fc964ff', 0x00FF)
+rows: 1
+# INSERT INTO #d VALUES (2, '0001-01-01', '9999-12-31 23:59:59.999999', '00:00:00', NULL, 0x)
+rows: 1
+# SELECT * FROM #d ORDER BY id
+columns: id, a, b, c, d, e
+  int 1 | date 2026-01-02 | datetime 2026-01-02 03:04:05.123456 | time 03:04:05 | UUID 6f9619ff-8b86-d011-b42d-00c04fc964ff | bytes b'\x00\xff'
+  int 2 | date 0001-01-01 | datetime 9999-12-31 23:59:59.999999 | time 00:00:00 | NoneType None | bytes b''
+# CREATE TABLE #v (id int, v sql_variant)
+rows: -1
+# INSERT INTO #v VALUES (1, CAST(5 AS int)), (2, NULL)
+rows: 2
+# INSERT INTO #v VALUES (3, CAST(1.50 AS decimal(5,2)))
+rows: 1
+# INSERT INTO #v VALUES (4, CAST('2026-01-02' AS date))
+rows: 1
+# INSERT INTO #v VALUES (5, N'Привет')
+rows: 1
+# SELECT id, v FROM #v ORDER BY id
+columns: id, v
+  int 1 | int 5
+  int 2 | NoneType None
+  int 3 | Decimal 1.50
+  int 4 | date 2026-01-02
+  int 5 | str т
+# SELECT REPLICATE(CAST(N'ж' AS nvarchar(max)), 20000) x
+columns: x
+  str жжжжжжжжжжжжжжжжжжжж... of 20000
+# SELECT 1 x SELECT N'два' y
+columns: x
+  int 1
+columns: y
+  str два
+# SELECT * FROM nosuch
+error ProgrammingError
+# SELECT nosuch FROM #o
+error ProgrammingError
+# SELECT 1 / 0 x
+error DataError
+# SELECT 1 FROM
+error ProgrammingError
+# SELECT 1 alive
+columns: alive
+  int 1
+# parameters
+int: int 5
+bigint: int 1152921504606846976
+float: float 1.25
+bit: bool True
+nvarchar: str Привет 🦆
+varchar: str abc
+nvarchar(max): str жжжжжжжжжжжжжжжжжжжж... of 9000
+varbinary: bytes b'\x00\x01'
+decimal: Decimal -12.340
+date: date 2026-12-24
+datetime2: datetime 2026-12-24 01:02:03.456000
+time: time 01:02:03
+uniqueidentifier: UUID 6f9619ff-8b86-d011-b42d-00c04fc964ff
+insert: int 1
+insert NULLs: int 1
+executemany: int 100, str s10
+one statement again and again: int 1725
+= NULL: int 0
+TOP: int 1
+OFFSET: int 2
+LIKE: int 20
+IN: int 2
+UPDATE: int 1
+DELETE: int 9
+a table that is not there: error ProgrammingError
+after the error: int 1
+# transactions
+open: int 1, int 1
+after a rollback: int 0, int 1
+after a commit: int 2, int 1
+# a pooled connection starts anew
+create: int -1
+create: int -1
+the same session: True

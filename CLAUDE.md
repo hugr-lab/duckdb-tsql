@@ -59,6 +59,7 @@ src/
   mssql_codec_stubs.cpp  # names the codec files mention and never call (spec 002)
   include/
 test/cpp/                # what SQL cannot reach (make test-cpp)
+test/clients/            # ODBC, FreeTDS, go-mssqldb and sqlcmd against the door, compared with SQL Server's recorded answers; load
 test/sanitizers/         # a CMake project that builds it with a sanitizer (scripts/ci/sanitize.sh)
 test/sql/                # sqllogictests: parsing (tsql_transpile) and execution through TSQL
 bench/                   # a logging TDS proxy in front of SQL Server 2025, scenarios, Entra and Azure recipes,
@@ -79,6 +80,7 @@ GEN=ninja make debug
 
 build/release/test/unittest 'test/sql/*'    # the sqllogictest suite (what CI runs)
 make test-cpp                               # the C++ tests
+test/clients/run.sh                         # the real clients (python3, go 1.26); a changed program: record it again
 scripts/ci/smoke_load.sh                    # the loadable, out of tree: tsql_transpile and a TSQL batch
 find src \( -name '*.cpp' -o -name '*.hpp' \) | xargs clang-format -i   # pin: clang_format==11.0.1 (pip)
 scripts/ci/sanitize.sh address|thread       # Linux: the C++ tests under ASan+UBSan or TSan, against the release's DuckDB
