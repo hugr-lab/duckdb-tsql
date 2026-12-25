@@ -121,6 +121,17 @@ jobs:
       - name: C++ tests
         run: make test-cpp
 
+      # ODBC, FreeTDS, go-mssqldb and sqlcmd against the door, compared with what SQL Server 2025 answered them
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26'
+          cache-dependency-path: test/clients/go/go.sum
+
+      - name: Real clients
+        run: |
+          sudo apt-get install -y libltdl7 libkrb5-3 libgssapi-krb5-2
+          test/clients/run.sh
+
       - name: Upload extension artifact
         if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v7

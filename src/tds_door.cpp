@@ -27,6 +27,7 @@ namespace {
 const char *const MAX_CONNECTIONS_SETTING = "tsql_max_connections";
 const char *const LOGIN_TIMEOUT_SETTING = "tsql_login_timeout";
 constexpr idx_t MAX_BEFORE_LOGIN = 100;
+constexpr idx_t BUSY_MILLISECONDS = 5;
 //! How often a door looks whether it should stop
 constexpr idx_t ACCEPT_MILLISECONDS = 200;
 constexpr idx_t MAX_PEM_SIZE = 1ULL << 20;
@@ -96,6 +97,11 @@ private:
 			}
 			RemoveLeft();
 			CheckPlatform();
+			if (services.before_login >= MAX_BEFORE_LOGIN) {
+				// the next ones wait in the listener's queue: a pool that opens again is no attack
+				std::this_thread::sleep_for(std::chrono::milliseconds(BUSY_MILLISECONDS));
+				continue;
+			}
 			try {
 				if (auto socket = listener->Accept(ACCEPT_MILLISECONDS)) {
 					Admit(std::move(socket));
@@ -146,7 +152,7 @@ private:
 	void Admit(unique_ptr<TdsSocket> socket) {
 		// somebody may have left while the door waited for this one
 		RemoveLeft();
-		if (clients.size() >= max_connections || services.before_login >= MAX_BEFORE_LOGIN) {
+		if (clients.size() >= max_connections) {
 			return;
 		}
 		auto client = make_uniq<Client>();

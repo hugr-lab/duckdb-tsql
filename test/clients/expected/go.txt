@@ -1,0 +1,132 @@
+# CREATE TABLE #o (i int)
+rows: 0
+# INSERT INTO #o VALUES (2), (NULL), (1)
+rows: 3
+# SELECT i FROM #o ORDER BY i
+columns: i INT
+  <nil> "<nil>"
+  int64 "1"
+  int64 "2"
+# SELECT i FROM #o ORDER BY i DESC
+columns: i INT
+  int64 "2"
+  int64 "1"
+  <nil> "<nil>"
+# SELECT TOP 2 i FROM #o ORDER BY i
+columns: i INT
+  <nil> "<nil>"
+  int64 "1"
+# SELECT i, ROW_NUMBER() OVER (ORDER BY i) n FROM #o ORDER BY n
+columns: i INT, n BIGINT
+  <nil> "<nil>" | int64 "1"
+  int64 "1" | int64 "2"
+  int64 "2" | int64 "3"
+# SELECT i, LAG(i) OVER (ORDER BY i DESC) n FROM #o ORDER BY i
+columns: i INT, n INT
+  <nil> "<nil>" | int64 "1"
+  int64 "1" | int64 "2"
+  int64 "2" | <nil> "<nil>"
+# SELECT i FROM #o UNION ALL SELECT 5 ORDER BY i
+columns: i INT
+  <nil> "<nil>"
+  int64 "1"
+  int64 "2"
+  int64 "5"
+# SELECT ISNULL(i, 0) x, CASE WHEN i IS NULL THEN N'нет' ELSE N'есть' END y FROM #o ORDER BY x
+columns: x INT, y NVARCHAR
+  int64 "0" | string "нет"
+  int64 "1" | string "есть"
+  int64 "2" | string "есть"
+# UPDATE #o SET i = 3 WHERE i = 2
+rows: 1
+# DELETE FROM #o WHERE i IS NULL
+rows: 1
+# SELECT CAST(SUM(i) AS int) x, MIN(i) y, MAX(i) z FROM #o
+columns: x INT, y INT, z INT
+  int64 "4" | int64 "1" | int64 "3"
+# CREATE TABLE #t (id int, a bigint, b tinyint, c bit, d decimal(10,2), e float, f real, g nvarchar(20))
+rows: 0
+# INSERT INTO #t VALUES (1, 9000000000, 200, 1, 1.50, 0.1, 2.5, N'Привет')
+rows: 1
+# INSERT INTO #t VALUES (2, NULL, NULL, NULL, NULL, NULL, NULL, NULL)
+rows: 1
+# INSERT INTO #t VALUES (3, -1, 0, 0, -99999999.99, 1e300, -1, N'')
+rows: 1
+# SELECT * FROM #t ORDER BY id
+columns: id INT, a BIGINT, b TINYINT, c BIT, d DECIMAL, e FLOAT, f REAL, g NVARCHAR
+  int64 "1" | int64 "9000000000" | int64 "200" | bool "true" | string "1.50" | float64 "0.1" | float64 "2.5" | string "Привет"
+  int64 "2" | <nil> "<nil>" | <nil> "<nil>" | <nil> "<nil>" | <nil> "<nil>" | <nil> "<nil>" | <nil> "<nil>" | <nil> "<nil>"
+  int64 "3" | int64 "-1" | int64 "0" | bool "false" | string "-99999999.99" | float64 "1e+300" | float64 "-1" | string ""
+# CREATE TABLE #d (id int, a date, b datetime2(6), c time(6), d uniqueidentifier, e varbinary(10))
+rows: 0
+# INSERT INTO #d VALUES (1, '2026-01-02', '2026-01-02 03:04:05.123456', '03:04:05', '6f9619ff-8b86-d011-b42d-00c04fc964ff', 0x00FF)
+rows: 1
+# INSERT INTO #d VALUES (2, '0001-01-01', '9999-12-31 23:59:59.999999', '00:00:00', NULL, 0x)
+rows: 1
+# SELECT * FROM #d ORDER BY id
+columns: id INT, a DATE, b DATETIME2, c TIME, d UNIQUEIDENTIFIER, e VARBINARY
+  int64 "1" | string "2026-01-02T00:00:00Z" | string "2026-01-02T03:04:05.123456Z" | string "0001-01-01T03:04:05Z" | string "\xff\x19\x96o\x86\x8b\x11д-\x00\xc0O\xc9d\xff" | string "\x00\xff"
+  int64 "2" | string "0001-01-01T00:00:00Z" | string "9999-12-31T23:59:59.999999Z" | string "0001-01-01T00:00:00Z" | <nil> "<nil>" | string ""
+# CREATE TABLE #v (id int, v sql_variant)
+rows: 0
+# INSERT INTO #v VALUES (1, CAST(5 AS int)), (2, NULL)
+rows: 2
+# INSERT INTO #v VALUES (3, CAST(1.50 AS decimal(5,2)))
+rows: 1
+# INSERT INTO #v VALUES (4, CAST('2026-01-02' AS date))
+rows: 1
+# INSERT INTO #v VALUES (5, N'Привет')
+rows: 1
+# SELECT id, v FROM #v ORDER BY id
+columns: id INT, v SQL_VARIANT
+  int64 "1" | int64 "5"
+  int64 "2" | <nil> "<nil>"
+  int64 "3" | string "1.50"
+  int64 "4" | string "2026-01-02T00:00:00Z"
+  int64 "5" | string "Привет"
+# SELECT REPLICATE(CAST(N'ж' AS nvarchar(max)), 20000) x
+columns: x NVARCHAR
+  string "жжжжжжжжжжжж... of 20009
+# SELECT 1 x SELECT N'два' y
+columns: x INT
+  int64 "1"
+columns: y NVARCHAR
+  string "два"
+# SELECT * FROM nosuch
+error 208
+# SELECT nosuch FROM #o
+error 207
+# SELECT 1 / 0 x
+columns: x INT
+error 8134
+# SELECT 1 FROM
+error 102
+# SELECT 1 alive
+columns: alive INT
+  int64 "1"
+# parameters
+int: int64 "5"
+bigint: int64 "4611686018427387904"
+float: float64 "1.25"
+bit: bool "true"
+nvarchar: string "Привет 🦆"
+nvarchar(max): string "жжжжжжжжжжжж... of 9009
+varchar: string "abc"
+varbinary: string "AB"
+datetimeoffset: string "2026-12-24T13:14:15.123456Z"
+NULL: <nil> "<nil>"
+IS NULL: int64 "1"
+by name: int64 "7"
+the second: string "b"
+not declared: error 137
+# a prepared statement
+a hundred times: 9900
+# transactions
+nothing open: int64 "0"
+insert: <nil>
+open: int64 "1"
+rollback: <nil>
+rolled back: int64 "3"
+# a cancel
+ended by the cancel: true
+the next query: 1 <nil>
