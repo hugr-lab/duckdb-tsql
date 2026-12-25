@@ -16,6 +16,7 @@
 #include <chrono>
 
 namespace duckdb {
+namespace tsql {
 namespace door {
 
 namespace {
@@ -110,7 +111,7 @@ TdsPlan &TdsDuckConnection::AddPlan(int32_t handle, const shared_ptr<const TdsPr
 }
 
 vector<unique_ptr<SQLStatement>> TdsDuckConnection::Read(const string &text) const {
-	auto statements = connection->ExtractStatements(TsqlStatementOf(text));
+	auto statements = connection->ExtractStatements(parser::TsqlStatementOf(text));
 	if (statements.size() == 1 && statements[0]->type == StatementType::MULTI_STATEMENT) {
 		// without a text of their own: all of it with each of thousands would be too much
 		return std::move(statements[0]->Cast<MultiStatement>().statements);
@@ -126,7 +127,7 @@ vector<unique_ptr<SQLStatement>> TdsDuckConnection::Read(const string &text) con
 
 void TdsDuckConnection::KeepText(SQLStatement &statement, const string &text) const {
 	if (platform && statement.query.empty()) {
-		statement.query = TsqlStatementOf(text);
+		statement.query = parser::TsqlStatementOf(text);
 		statement.stmt_location = QueryLocation(0, statement.query.size());
 	}
 }
@@ -236,7 +237,7 @@ bool TdsSession::CheckPassword(const string &login_p, const string &password, Td
 void TdsSession::Open(shared_ptr<TdsPlatformLink> platform_p) {
 	platform = std::move(platform_p);
 	shared = Connect(0);
-	grammars = TsqlGrammars(shared->Context());
+	grammars = parser::TsqlGrammars(shared->Context());
 }
 
 string TdsSession::Database() {
@@ -484,4 +485,5 @@ void TdsSession::EndTurn() {
 }
 
 } // namespace door
+} // namespace tsql
 } // namespace duckdb

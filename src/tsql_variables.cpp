@@ -10,6 +10,8 @@
 #include "catalog/mssql_column_info.hpp"
 
 namespace duckdb {
+namespace tsql {
+namespace parser {
 
 namespace {
 
@@ -129,4 +131,6 @@ vector<TsqlVariable> ParseTsqlVariables(const TsqlGrammars &grammars, const stri
 	return result;
 }
 
+} // namespace parser
+} // namespace tsql
 } // namespace duckdb

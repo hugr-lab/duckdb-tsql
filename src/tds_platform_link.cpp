@@ -5,6 +5,7 @@
 #include "duckdb/main/extension_manager.hpp"
 
 namespace duckdb {
+namespace tsql {
 namespace door {
 
 shared_ptr<TdsPlatform> FindTdsPlatform(DatabaseInstance &instance) {
@@ -139,4 +140,5 @@ TdsInternal::~TdsInternal() {
 }
 
 } // namespace door
+} // namespace tsql
 } // namespace duckdb

@@ -5,6 +5,7 @@
 #include "duckdb.hpp"
 
 namespace duckdb {
+namespace tsql {
 namespace door {
 
 //! The database's platform, or null when there is none. An exception when duckdb-acl is loaded and cannot be one: a
@@ -83,4 +84,5 @@ private:
 };
 
 } // namespace door
+} // namespace tsql
 } // namespace duckdb

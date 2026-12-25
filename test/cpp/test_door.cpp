@@ -56,7 +56,8 @@
 #endif
 
 using namespace duckdb;
-using namespace duckdb::door;
+using namespace duckdb::tsql;
+using namespace duckdb::tsql::door;
 
 static int failures = 0;
 
@@ -1815,10 +1816,10 @@ static void TestDeclarations() {
 	DuckDB db(nullptr);
 	db.LoadStaticExtension<TsqlExtension>();
 	Connection connection(db);
-	const TsqlGrammars grammars(*connection.context);
+	const parser::TsqlGrammars grammars(*connection.context);
 	auto types = [&](const string &text) {
 		string result;
-		for (auto &variable : ParseTsqlVariables(grammars, text)) {
+		for (auto &variable : parser::ParseTsqlVariables(grammars, text)) {
 			result += variable.name + " " + variable.type.ToString() +
 			          (variable.default_value ? "=" + variable.default_value->ToString() : "") + ";";
 		}

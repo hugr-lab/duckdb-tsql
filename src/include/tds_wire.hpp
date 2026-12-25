@@ -5,6 +5,7 @@
 #include <stdexcept>
 
 namespace duckdb {
+namespace tsql {
 namespace door {
 
 using TdsBytes = vector<uint8_t>;
@@ -150,4 +151,5 @@ struct TdsLogin {
 };
 
 } // namespace door
+} // namespace tsql
 } // namespace duckdb

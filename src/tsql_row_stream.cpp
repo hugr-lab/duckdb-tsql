@@ -11,6 +11,8 @@
 #include <array>
 
 namespace duckdb {
+namespace tsql {
+namespace door {
 
 namespace {
 
@@ -167,4 +169,6 @@ void TdsRowStream::WriteRows(DataChunk &chunk, vector<uint8_t> &out) {
 	}
 }
 
+} // namespace door
+} // namespace tsql
 } // namespace duckdb

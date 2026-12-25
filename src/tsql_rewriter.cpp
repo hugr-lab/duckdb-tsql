@@ -38,6 +38,8 @@
 #include "duckdb/parser/tableref/subqueryref.hpp"
 
 namespace duckdb {
+namespace tsql {
+namespace parser {
 
 namespace {
 
@@ -775,4 +777,6 @@ void TsqlRewriteStatement(SQLStatement &statement) {
 	rewriter.Statement(statement);
 }
 
+} // namespace parser
+} // namespace tsql
 } // namespace duckdb

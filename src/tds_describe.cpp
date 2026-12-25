@@ -4,6 +4,7 @@
 #include "tsql_types.hpp"
 
 namespace duckdb {
+namespace tsql {
 namespace door {
 
 namespace {
@@ -231,4 +232,5 @@ TdsTable DescribeTdsParameters(const vector<LogicalType> &types, const vector<st
 }
 
 } // namespace door
+} // namespace tsql
 } // namespace duckdb

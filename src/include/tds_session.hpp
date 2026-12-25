@@ -14,6 +14,7 @@
 #include <condition_variable>
 
 namespace duckdb {
+namespace tsql {
 namespace door {
 
 //! The calling thread belongs to a door: it must never wait for that door to stop
@@ -91,7 +92,7 @@ public:
 //! What a handle of the client stands for
 struct TdsPrepared {
 	string text;
-	vector<TsqlVariable> variables;
+	vector<parser::TsqlVariable> variables;
 };
 
 //! A handle's statement as one DuckDB connection prepared it
@@ -227,7 +228,7 @@ private:
 	shared_ptr<TdsReferences> references;
 	string login;
 	shared_ptr<TdsPlatformLink> platform;
-	TsqlGrammars grammars;
+	parser::TsqlGrammars grammars;
 	//! What the client asked for at its login; with a platform, where the login brought it
 	string login_database;
 	unique_ptr<TdsEnvironment> login_environment;
@@ -252,4 +253,5 @@ private:
 };
 
 } // namespace door
+} // namespace tsql
 } // namespace duckdb

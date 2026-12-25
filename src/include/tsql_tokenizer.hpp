@@ -3,6 +3,8 @@
 #include "duckdb/parser/peg/tokenizer/tokenizer.hpp"
 
 namespace duckdb {
+namespace tsql {
+namespace parser {
 
 //! T-SQL source rewritten into text DuckDB's tokenizer understands, with a map back to the original offsets
 struct TsqlRewrittenText {
@@ -38,4 +40,6 @@ private:
 	const bool quoted_identifier;
 };
 
+} // namespace parser
+} // namespace tsql
 } // namespace duckdb

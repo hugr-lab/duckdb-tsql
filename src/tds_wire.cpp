@@ -5,6 +5,7 @@
 #include <openssl/crypto.h>
 
 namespace duckdb {
+namespace tsql {
 namespace door {
 
 namespace {
@@ -382,4 +383,5 @@ TdsLogin TdsLogin::Parse(const TdsBytes &message) {
 }
 
 } // namespace door
+} // namespace tsql
 } // namespace duckdb

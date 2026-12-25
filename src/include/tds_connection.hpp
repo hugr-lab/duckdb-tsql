@@ -5,6 +5,7 @@
 #include <condition_variable>
 
 namespace duckdb {
+namespace tsql {
 namespace door {
 
 //! The passwords a door checks at once: a check takes a core for 0.1 s, and anyone may ask for one
@@ -104,4 +105,5 @@ private:
 };
 
 } // namespace door
+} // namespace tsql
 } // namespace duckdb

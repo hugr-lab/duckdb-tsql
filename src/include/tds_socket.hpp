@@ -4,6 +4,7 @@
 #include "duckdb/common/atomic.hpp"
 
 namespace duckdb {
+namespace tsql {
 namespace door {
 
 //! A connected TCP socket on Linux, macOS and Windows. One thread reads, another may write, any may Kill
@@ -61,4 +62,5 @@ private:
 };
 
 } // namespace door
+} // namespace tsql
 } // namespace duckdb

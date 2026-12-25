@@ -5,6 +5,7 @@
 #include <chrono>
 
 namespace duckdb {
+namespace tsql {
 namespace door {
 
 namespace {
@@ -466,4 +467,5 @@ TdsRequest TdsLane::ParseRequest(Message &message) {
 }
 
 } // namespace door
+} // namespace tsql
 } // namespace duckdb

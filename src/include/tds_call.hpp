@@ -6,6 +6,7 @@
 #include "duckdb/parser/qualified_name.hpp"
 
 namespace duckdb {
+namespace tsql {
 namespace door {
 
 //! What some clients call instead of setting the packet's reset flag
@@ -30,7 +31,7 @@ struct TdsCall {
 	//! The other procedures, empty when what is written is no name
 	QualifiedName name;
 
-	void ReadName(const TsqlGrammars &grammars);
+	void ReadName(const parser::TsqlGrammars &grammars);
 	//! The name as the door writes it, when it is one of its own procedures
 	static string SystemProcedure(const string &name);
 	//! The calls of an RPC message. TdsError when they are damaged or use what is not supported
@@ -40,7 +41,9 @@ struct TdsCall {
 using TdsValues = identifier_map_t<BoundParameterData>;
 
 //! The values of a text's variables, from the call's arguments beginning with `first`
-TdsValues BindTdsArguments(const vector<TsqlVariable> &variables, const vector<TdsArgument> &arguments, idx_t first);
+TdsValues BindTdsArguments(const vector<parser::TsqlVariable> &variables, const vector<TdsArgument> &arguments,
+                           idx_t first);
 
 } // namespace door
+} // namespace tsql
 } // namespace duckdb

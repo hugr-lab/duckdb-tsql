@@ -6,6 +6,7 @@
 #include <openssl/ssl.h>
 
 namespace duckdb {
+namespace tsql {
 namespace door {
 
 //! The certificate and key of a door, for both ways TLS starts
@@ -59,4 +60,5 @@ private:
 };
 
 } // namespace door
+} // namespace tsql
 } // namespace duckdb

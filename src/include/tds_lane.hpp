@@ -8,6 +8,7 @@
 #include <deque>
 
 namespace duckdb {
+namespace tsql {
 namespace door {
 
 //! Cuts a message into packets. Without `last` an incomplete packet stays: `position` says where it begins
@@ -113,4 +114,5 @@ private:
 };
 
 } // namespace door
+} // namespace tsql
 } // namespace duckdb

@@ -9,6 +9,7 @@
 #include "tds/tds_row_reader.hpp"
 
 namespace duckdb {
+namespace tsql {
 namespace door {
 
 namespace {
@@ -214,13 +215,13 @@ vector<TdsCall> TdsCall::Parse(TdsReader &reader) {
 	return result;
 }
 
-void TdsCall::ReadName(const TsqlGrammars &grammars) {
+void TdsCall::ReadName(const parser::TsqlGrammars &grammars) {
 	system_procedure = SystemProcedure(procedure);
 	if (!system_procedure.empty()) {
 		return;
 	}
 	try {
-		name = TsqlProcedureName(grammars.batch, procedure);
+		name = parser::TsqlProcedureName(grammars.batch, procedure);
 		system_procedure = SystemProcedure(name.Name().GetIdentifierName());
 	} catch (std::exception &) {
 		// the call itself says so
@@ -242,7 +243,8 @@ string TdsCall::SystemProcedure(const string &procedure) {
 	return string();
 }
 
-TdsValues BindTdsArguments(const vector<TsqlVariable> &variables, const vector<TdsArgument> &arguments, idx_t first) {
+TdsValues BindTdsArguments(const vector<parser::TsqlVariable> &variables, const vector<TdsArgument> &arguments,
+                           idx_t first) {
 	vector<optional_ptr<const TdsArgument>> found(variables.size());
 	bool too_many = false;
 	for (idx_t i = first; i < arguments.size(); i++) {
@@ -288,4 +290,5 @@ TdsValues BindTdsArguments(const vector<TsqlVariable> &variables, const vector<T
 }
 
 } // namespace door
+} // namespace tsql
 } // namespace duckdb

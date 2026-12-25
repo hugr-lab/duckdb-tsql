@@ -6,8 +6,11 @@
 namespace duckdb {
 
 class CallStatement;
-class TsqlTransactionStatement;
 
+namespace tsql {
+namespace parser {
+class TsqlTransactionStatement;
+} // namespace parser
 namespace door {
 
 //! Where a request writes its answer. The worker does not know how the bytes travel
@@ -95,8 +98,8 @@ private:
 	void CheckDoomed(const TdsDuckConnection &duck) const;
 	void Reset(bool keep_transaction, TdsAnswer &answer);
 	//! Every statement of the text with an answer of its own; the last one's DONE is the result
-	Done Statements(const string &text, const vector<TsqlVariable> &variables, const TdsValues &values, TdsDone token,
-	                TdsAnswer &answer);
+	Done Statements(const string &text, const vector<parser::TsqlVariable> &variables, const TdsValues &values,
+	                TdsDone token, TdsAnswer &answer);
 	Done Statement(unique_ptr<SQLStatement> statement, const TdsWritten &written, const TdsValues &values,
 	               TdsAnswer &answer);
 	using submit_t = std::function<unique_ptr<QueryResult>(Connection &)>;
@@ -112,7 +115,7 @@ private:
 	void CallByName(const TdsCall &call, TdsAnswer &answer);
 	//! The call behind EXEC of a system procedure
 	TdsCall CallOf(CallStatement &statement, const TdsValues &values, TdsAnswer &answer);
-	void ExecuteText(const string &text, const vector<TsqlVariable> &variables, const TdsValues &values,
+	void ExecuteText(const string &text, const vector<parser::TsqlVariable> &variables, const TdsValues &values,
 	                 TdsAnswer &answer);
 	//! Sets the handle once the text is prepared. Without values it only describes the result
 	void ExecutePrepared(int32_t handle, const shared_ptr<const TdsPrepared> &prepared,
@@ -122,10 +125,10 @@ private:
 	void Columns(TdsDuckConnection &duck, unique_ptr<SQLStatement> statement, vector<LogicalType> &types,
 	             vector<string> &names);
 	Done FormatOnly(TdsDuckConnection &duck, unique_ptr<SQLStatement> statement, TdsAnswer &answer);
-	void DescribeResult(const string &text, const vector<TsqlVariable> &variables, TdsAnswer &answer);
-	void DescribeParameters(const string &text, const vector<TsqlVariable> &variables, TdsAnswer &answer);
+	void DescribeResult(const string &text, const vector<parser::TsqlVariable> &variables, TdsAnswer &answer);
+	void DescribeParameters(const string &text, const vector<parser::TsqlVariable> &variables, TdsAnswer &answer);
 
-	Done Transaction(TsqlTransactionStatement &statement, TdsAnswer &answer);
+	Done Transaction(parser::TsqlTransactionStatement &statement, TdsAnswer &answer);
 	Done Transaction(const TdsTransactionRequest &request, TdsAnswer &answer);
 	//! What a request must not leave behind
 	Done EndRequest(Done done, TdsAnswer &answer);
@@ -172,4 +175,5 @@ private:
 };
 
 } // namespace door
+} // namespace tsql
 } // namespace duckdb
