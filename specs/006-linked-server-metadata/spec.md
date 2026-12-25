@@ -82,19 +82,21 @@ returns the OLE DB type, length, precision, scale and flags of what the door's r
 | TIMESTAMP_S; TIMESTAMP_MS; TIMESTAMP_NS | datetime2(0); datetime2(3); datetime2(7) | 135 |
 | UUID; BLOB | uniqueidentifier; varbinary(max) | 72; 128 |
 | VARCHAR, lists, structs, enums, intervals | varchar(max) | 129 |
+| TSQL_VARCHAR(n); TSQL_NVARCHAR(n) (spec 003) | varchar(n); nvarchar(n) | 129; 130 |
 | MSSQL_VARCHAR(n), n up to 4000 | varchar(n), or nvarchar(n) from a code page | 130, nvarchar(n) |
 | MSSQL_VARCHAR(n), n over 4000 | varchar(max) | 129 |
 | VARIANT; `sql_variant` | varchar(max); sql_variant | 129; 12 |
 
-**A `varchar(n)` is told as `nvarchar(n)`.** A column of an attached SQL Server may be of a code page. The door sends such a
+**An `MSSQL_VARCHAR(n)` is told as `nvarchar(n)`.** A column of an attached SQL Server may be of a code page. The door sends such a
 column as `nvarchar(n)`, but the text of its type is the same `MSSQL_VARCHAR(n)`. Told `varchar(10)`, SQL Server cut the ten
 letters of a Cyrillic column to five, without an error. n UTF-16 units hold n bytes of a code page and n bytes of UTF-8. Over
 4000 there is no such type, so the door sends every `MSSQL_VARCHAR(n)` over 4000 as `varchar(max)`, to all clients.
+`TSQL_VARCHAR(n)` is always UTF-8, so it is told and sent as it is, up to 8000.
 
 A client that did not agree to UTF-8 gets text as `nvarchar`, and is told 130.
 
 `varchar(max)` costs no pushdown: `=`, GROUP BY, ORDER BY, a join and `COUNT(DISTINCT)` on such a column went to DuckDB with
-the same texts as with `varchar(8000)`.
+the same texts as with `varchar(8000)`. Reading it is slower, 4 times in one measurement (spec 003).
 
 ### Text of the metadata: `TSQL_NVARCHAR(n)`
 
@@ -110,9 +112,9 @@ SELECT table_name::TSQL_NVARCHAR(128) AS "TABLE_NAME", ...
 - The type survives a view, a subquery, a CTE, DISTINCT, GROUP BY, `max` and `coalesce`; an expression (`upper(x)`) gives
   VARCHAR. The common type with VARCHAR is VARCHAR, of two lengths the longer one, without `'not null'`.
 - `'not null'` can still be wrong after an outer join. So the door sends such a column in a type that has room for NULL.
-- The value is not checked or cut: it is DuckDB's text.
-- It is the first of a family (`TSQL_INT`, `TSQL_DATETIME`, ...). The others come with the client that needs them: this
-  provider reads the numbers of a rowset from DuckDB's own types.
+- The value is cut to n (spec 003), so it always fits what its description says.
+- `TSQL_VARCHAR(n)` is its pair in UTF-8. The family may grow (`TSQL_INT`, `TSQL_DATETIME`, ...) with the client that needs
+  the others: this provider reads the numbers of a rowset from DuckDB's own types.
 - The name is not `MSSQL_NVARCHAR`: mssql-extension has that one, and two extensions cannot register one name.
 
 ### The schema lock
@@ -183,7 +185,7 @@ the schema `dbo` is, by the first line that holds:
   UTF-8, the OUTPUT values, and for every type that `tsql_wire_type` agrees with the header of an answer. The test's platform answers
   what `dbo` is, for a named and for its default database.
 - By hand against SQL Server 2025: `test/clients/linked_server.py`, with four-part names, a join with an aggregate over two
-  databases and its plan, 31 types with a value and NULL, a table changed between two runs of one text, an own `dbo`. SQL Server in CI's Docker is possible on linux_amd64; its time is not measured.
+  databases and its plan, 35 types with a value and NULL, a table changed between two runs of one text, an own `dbo`. SQL Server in CI's Docker is possible on linux_amd64; its time is not measured.
 
 **Checked with a throwaway prototype** (SQL Server 2025, MSOLEDBSQL19, macros over DuckDB's live views): a table, a view, a join
 with GROUP BY pushed as one text, 26 DuckDB types with a value and NULL, a missing table, a refused lock, a wrong and a NULL

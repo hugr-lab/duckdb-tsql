@@ -43,6 +43,10 @@ TYPES = [
     ("VARCHAR", "repeat('я', 20000)", "я" * 20000),
     ("MSSQL_VARCHAR(12)", "'привет'", "привет"),
     ("MSSQL_VARCHAR(8000)", "repeat('x', 8000)", "x" * 8000),
+    ("TSQL_VARCHAR(5)", "'привет'", "пр"),
+    ("TSQL_VARCHAR(8000)", "repeat('ж', 5000)", "ж" * 4000),
+    ("TSQL_NVARCHAR(5)", "'привет'", "приве"),
+    ("TSQL_NVARCHAR(4000)", "repeat('ж', 5000)", "ж" * 4000),
     ("INTEGER[]", "[1, 2]", "[1, 2]"),
     # not {'a': 1}: MSOLEDBSQL takes braces in EXEC ... AT for its own escapes
     ("STRUCT(a INTEGER)", "struct_pack(a := 1)", "{'a': 1}"),

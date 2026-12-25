@@ -25,11 +25,14 @@ constexpr const char *UTF8_COLLATION = "Latin1_General_100_BIN2_UTF8";
 constexpr std::array<uint8_t, 5> UTF8_COLLATION_BYTES = {{0x09, 0x04, 0x00, 0x26, 0x00}};
 
 LogicalType SentType(const LogicalType &type) {
-	TsqlNvarcharInfo nvarchar;
-	if (TryGetTsqlNvarchar(type, nvarchar)) {
+	TsqlTextInfo stated;
+	if (TryGetTsqlText(type, stated)) {
+		if (!stated.unicode && stated.length == 0) {
+			return LogicalType::VARCHAR;
+		}
 		mssql::codec::TargetStringType result;
-		result.unicode = true;
-		result.length = nvarchar.length;
+		result.unicode = stated.unicode;
+		result.length = stated.length;
 		return mssql::codec::MakeTargetStringType(result);
 	}
 	mssql::codec::TargetStringType text;
@@ -97,12 +100,13 @@ TdsRowStream::TdsRowStream(const vector<LogicalType> &types, const vector<string
 	for (idx_t i = 0; i < types.size(); i++) {
 		wire_types.push_back(SentType(types[i]));
 		needs_cast = needs_cast || wire_types.back() != types[i];
-		TsqlNvarcharInfo nvarchar;
-		const bool as_utf8 = utf8 && !TryGetTsqlNvarchar(types[i], nvarchar);
+		TsqlTextInfo text;
+		TryGetTsqlText(types[i], text);
+		const bool as_utf8 = utf8 && !text.unicode;
 		auto described = mssql::TargetResolver::GenerateColumnMetadata({wire_types.back()}, {names[i]},
 		                                                               as_utf8 ? UTF8_COLLATION : "", as_utf8, "");
 		described[0].collation = UTF8_COLLATION_BYTES; // the resolver names a case-insensitive one
-		described[0].nullable = !nvarchar.not_null;
+		described[0].nullable = !text.not_null;
 		columns->metadata.push_back(std::move(described[0]));
 	}
 }
@@ -173,10 +177,10 @@ void TdsRowStream::WriteRows(DataChunk &chunk, vector<uint8_t> &out) {
 	if (needs_cast) {
 		converted.Initialize(Allocator::DefaultAllocator(), wire_types, chunk.size());
 		for (idx_t i = 0; i < wire_types.size(); i++) {
-			TsqlNvarcharInfo nvarchar;
+			TsqlTextInfo text;
 			if (chunk.data[i].GetType() == wire_types[i]) {
 				converted.data[i].Reference(chunk.data[i]);
-			} else if (TryGetTsqlNvarchar(chunk.data[i].GetType(), nvarchar)) {
+			} else if (TryGetTsqlText(chunk.data[i].GetType(), text)) {
 				converted.data[i].Reinterpret(chunk.data[i]);
 			} else {
 				VectorOperations::DefaultCast(chunk.data[i], converted.data[i], chunk.size());

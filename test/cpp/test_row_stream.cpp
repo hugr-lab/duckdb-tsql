@@ -101,9 +101,10 @@ static void CheckMetadata(Connection &con, const string &expression, const strin
 	    "CASE w.data_type WHEN 128 THEN 'varbinary' WHEN 129 THEN 'varchar' WHEN 130 THEN 'nvarchar' END || "
 	    "'(' || if(w.bytes = 0, 'max', w.bytes::VARCHAR) || ')' END FROM (SELECT tsql_wire_type(typeof(" +
 	    expression + ")) AS w)");
-	// a varchar(n) may be of another code page: nvarchar(n) holds both
+	// an MSSQL_VARCHAR(n) may be of another code page: nvarchar(n) holds both
 	auto expected = sql_type;
-	if (StringUtil::StartsWith(sql_type, "varchar(") && sql_type != "varchar(max)") {
+	if (StringUtil::StartsWith(sql_type, "varchar(") && sql_type != "varchar(max)" &&
+	    expression.find("::MSSQL_VARCHAR") != string::npos) {
 		expected = "nvarchar(" + to_string(2 * std::stoi(sql_type.substr(8))) + ")";
 	}
 	auto told = result->HasError() ? result->GetError() : result->Fetch()->GetValue(0, 0).ToString();
@@ -202,6 +203,11 @@ static void TestValues(Connection &con) {
 	CheckValue(con, "repeat('ж', 20000)::TSQL_NVARCHAR('max')", StringUtil::Repeat("ж", 20000), "nvarchar(max)");
 	CheckValue(con, "'a'::TSQL_NVARCHAR(4000, 'not null')", "a", "nvarchar(8000)");
 	CheckValue(con, "42::TSQL_NVARCHAR(5)", "42", "nvarchar(10)");
+	CheckValue(con, "'Привет'::TSQL_VARCHAR(12)", "Привет", "varchar(12)");
+	CheckValue(con, "'Привет'::TSQL_VARCHAR(5)", "Пр", "varchar(5)");
+	CheckValue(con, "repeat('ж', 5000)::TSQL_VARCHAR(8000)", StringUtil::Repeat("ж", 4000), "varchar(8000)");
+	CheckValue(con, "repeat('ж', 20000)::TSQL_VARCHAR('max')", StringUtil::Repeat("ж", 20000), "varchar(max)");
+	CheckValue(con, "repeat('🦆', 3000)::TSQL_NVARCHAR(4000)", StringUtil::Repeat("🦆", 2000), "nvarchar(8000)");
 	auto nvarchar = RoundTrip(con, "SELECT 'Привет'::MSSQL_VARCHAR(12), repeat('x', 8000)::MSSQL_VARCHAR(8000)", false);
 	Check(SqlType(nvarchar.columns[0]) == "nvarchar(24)", "a client without UTF-8 gets nvarchar, 2 bytes a unit");
 	Check(SqlType(nvarchar.columns[1]) == "nvarchar(max)", "nvarchar has room for 4000 units, then it is max");

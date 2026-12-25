@@ -113,7 +113,7 @@ sp_columns_90_rowset does not exist
 # the type of a column in the words of OLE DB
 query TIIIIIII
 SELECT t, w.data_type, w.characters, w.bytes, w.precision, w.scale, w.fraction, w.flags
-FROM (SELECT t, tsql_wire_type(t) AS w FROM (VALUES ('BOOLEAN'), ('UTINYINT'), ('TINYINT'), ('SMALLINT'), ('USMALLINT'), ('INTEGER'), ('UINTEGER'), ('BIGINT'), ('UBIGINT'), ('HUGEINT'), ('FLOAT'), ('DOUBLE'), ('DECIMAL(10,2)'), ('DATE'), ('TIME'), ('TIMESTAMP'), ('TIMESTAMP_S'), ('TIMESTAMP_MS'), ('TIMESTAMP_NS'), ('TIMESTAMP WITH TIME ZONE'), ('UUID'), ('BLOB'), ('VARCHAR'), ('INTEGER[]'), ('STRUCT(a INTEGER)'), ('ENUM(''a'')'), ('INTERVAL'), ('MSSQL_VARCHAR(20)'), ('MSSQL_VARCHAR(4001)'), ('MSSQL_VARCHAR(MAX)'), ('TSQL_NVARCHAR(50)'), ('TSQL_NVARCHAR(9, not null)'), ('MSSQL_NVARCHAR(50)'), ('sql_variant'), ('VARIANT')) v(t))
+FROM (SELECT t, tsql_wire_type(t) AS w FROM (VALUES ('BOOLEAN'), ('UTINYINT'), ('TINYINT'), ('SMALLINT'), ('USMALLINT'), ('INTEGER'), ('UINTEGER'), ('BIGINT'), ('UBIGINT'), ('HUGEINT'), ('FLOAT'), ('DOUBLE'), ('DECIMAL(10,2)'), ('DATE'), ('TIME'), ('TIMESTAMP'), ('TIMESTAMP_S'), ('TIMESTAMP_MS'), ('TIMESTAMP_NS'), ('TIMESTAMP WITH TIME ZONE'), ('UUID'), ('BLOB'), ('VARCHAR'), ('INTEGER[]'), ('STRUCT(a INTEGER)'), ('ENUM(''a'')'), ('INTERVAL'), ('MSSQL_VARCHAR(20)'), ('MSSQL_VARCHAR(4001)'), ('MSSQL_VARCHAR(MAX)'), ('TSQL_VARCHAR(50)'), ('TSQL_VARCHAR(8000, not null)'), ('TSQL_VARCHAR(max)'), ('TSQL_NVARCHAR(50)'), ('TSQL_NVARCHAR(9, not null)'), ('MSSQL_NVARCHAR(50)'), ('sql_variant'), ('VARIANT')) v(t))
 ----
 BOOLEAN	11	NULL	NULL	NULL	NULL	NULL	20
 UTINYINT	17	NULL	NULL	3	NULL	NULL	20
@@ -145,6 +145,9 @@ INTERVAL	129	0	0	NULL	NULL	NULL	134
 MSSQL_VARCHAR(20)	130	20	40	NULL	NULL	NULL	4
 MSSQL_VARCHAR(4001)	129	0	0	NULL	NULL	NULL	134
 MSSQL_VARCHAR(MAX)	129	0	0	NULL	NULL	NULL	134
+TSQL_VARCHAR(50)	129	50	50	NULL	NULL	NULL	4
+TSQL_VARCHAR(8000, not null)	129	8000	8000	NULL	NULL	NULL	4
+TSQL_VARCHAR(max)	129	0	0	NULL	NULL	NULL	134
 TSQL_NVARCHAR(50)	130	50	100	NULL	NULL	NULL	4
 TSQL_NVARCHAR(9, not null)	130	9	18	NULL	NULL	NULL	4
 MSSQL_NVARCHAR(50)	129	0	0	NULL	NULL	NULL	134
@@ -268,7 +271,7 @@ SELECT count(*) FROM (SELECT tsql_transpile('EXEC sys.sp_columns_100_rowset N''t
 ----
 1
 
-# TSQL_NVARCHAR(n): how the door sends a text
+# TSQL_NVARCHAR(n) and TSQL_VARCHAR(n): how the door sends a text; how they cut is in tsql_text.test
 query TTTTT
 SELECT typeof(x), typeof(max(x)), typeof(coalesce(x, NULL)), typeof(upper(x)), typeof((SELECT x))
 FROM (SELECT 'ab'::TSQL_NVARCHAR(5) AS x) GROUP BY x
@@ -280,12 +283,6 @@ SELECT typeof([a, b][1]), typeof([a, c][1]), typeof([a, 'x'::VARCHAR][1])
 FROM (SELECT 'ab'::TSQL_NVARCHAR(5, 'not null') AS a, 'c'::TSQL_NVARCHAR(9) AS b, 'd'::TSQL_NVARCHAR('MAX', 'NOT NULL') AS c)
 ----
 TSQL_NVARCHAR(9)	TSQL_NVARCHAR(max, not null)	VARCHAR
-
-# the value is neither checked nor cut
-query TT
-SELECT 'longer than two'::TSQL_NVARCHAR(2), 42::TSQL_NVARCHAR(1)
-----
-longer than two	42
 
 statement error
 SELECT 'a'::TSQL_NVARCHAR(0)

@@ -122,20 +122,26 @@ OleType OleTypeOf(const door::TdsWireType &type) {
 //! A column's type from DuckDB's text of it. The modifiers of an extension's type stand there without their quotes, so
 //! DuckDB reads no such text back
 LogicalType ReadType(const string &text, ClientContext &context) {
-	for (string name : {"MSSQL_VARCHAR", "MSSQL_NVARCHAR", "TSQL_NVARCHAR"}) {
+	for (string name : {"MSSQL_VARCHAR", "MSSQL_NVARCHAR", "TSQL_VARCHAR", "TSQL_NVARCHAR"}) {
 		if (!StringUtil::StartsWith(text, name + "(")) {
 			continue;
 		}
 		auto start = name.size() + 1;
 		// what follows the length changes nothing here
 		auto length = text.substr(start, text.find_first_of(",)", start) - start);
-		mssql::codec::TargetStringType result;
-		result.unicode = name != "MSSQL_VARCHAR";
+		TsqlTextInfo stated;
+		stated.unicode = StringUtil::EndsWith(name, "NVARCHAR");
 		if (!mssql::codec::IsMaxKeyword(length) &&
-		    !TryCast::Operation<string_t, int32_t>(string_t(length), result.length)) {
+		    !TryCast::Operation<string_t, int32_t>(string_t(length), stated.length)) {
 			throw InvalidInputException("tsql: %s is no type", text);
 		}
-		return name == "TSQL_NVARCHAR" ? TsqlNvarchar(result.length) : mssql::codec::MakeTargetStringType(result);
+		if (StringUtil::StartsWith(name, "TSQL_")) {
+			return TsqlText(stated);
+		}
+		mssql::codec::TargetStringType result;
+		result.unicode = stated.unicode;
+		result.length = stated.length;
+		return mssql::codec::MakeTargetStringType(result);
 	}
 	return TransformStringToLogicalType(text, context);
 }
@@ -166,9 +172,11 @@ void WireTypeFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 		}
 		auto type = ReadType(entry.GetValue().GetString(), context);
 		auto wire = door::TdsRowStream({type}, {string()}, utf8).WireType(0);
-		if (wire.token == 0xA7 && wire.max_length != MAX_LENGTH) {
-			// The text of a type does not tell a code page, and a varchar(n) of one is sent as nvarchar(n). SQL Server
-			// converts what it gets to what it was told, and cuts without a word. n UTF-16 units hold either
+		TsqlTextInfo stated;
+		if (wire.token == 0xA7 && wire.max_length != MAX_LENGTH && !TryGetTsqlText(type, stated)) {
+			// The text of an MSSQL_VARCHAR(n) does not tell a code page, and a varchar(n) of one is sent as
+			// nvarchar(n). SQL Server converts what it gets to what it was told, and cuts without a word. n UTF-16
+			// units hold either
 			wire.token = 0xE7; // the row stream sends one over 4000 as max
 			wire.max_length *= 2;
 		}

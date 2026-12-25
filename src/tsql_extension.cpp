@@ -120,7 +120,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 
 	RegisterTypes(loader);
 	RegisterTsqlVarchar(loader);
-	RegisterTsqlNvarchar(loader);
+	RegisterTsqlText(loader);
 	RegisterTsqlMetadata(loader);
 	door::RegisterTsqlDoor(loader);
 
