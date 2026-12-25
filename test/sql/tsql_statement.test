@@ -1,0 +1,157 @@
+# name: test/sql/tsql_statement.test
+# description: TSQL <literal> [(name := value, ...)]
+# group: [sql]
+
+require tsql
+
+# the grammar is there after the load, whatever its place among others
+query I
+SELECT list_contains(current_setting('active_grammar_extensions'), 'tsql')
+----
+true
+
+statement ok
+CREATE TABLE o(id INTEGER, "it's" INTEGER, "a;b" INTEGER)
+
+statement ok
+INSERT INTO o VALUES (1, 2, 3), (3, 4, 5)
+
+query II
+TSQL $x$SELECT TOP 1 [it's], [a;b] FROM o ORDER BY id DESC$x$
+----
+4	5
+
+query I
+TSQL N'SELECT id FROM o WHERE [it''s] = 2'
+----
+1
+
+foreach literal E'SELECT_1' X'AA'
+
+statement error
+TSQL {literal}
+----
+TSQL takes a plain string
+
+endloop
+
+# the marker without a literal is gone
+statement error
+TSQL SELECT 1
+----
+syntax error
+
+# values beside the text
+query II
+TSQL 'SELECT id, @other AS other FROM o WHERE id = @id' (id := 3, OTHER := NULL::DATE)
+----
+3	NULL
+
+query II
+TSQL 'SELECT @a AS x, @a + @b AS y' (b := (SELECT max(id) FROM o), a := 1, unused := 0)
+----
+1	4
+
+statement error
+TSQL 'SELECT @a, @c' (a := 1)
+----
+Must declare the scalar variable "@c"
+
+statement error
+TSQL 'SELECT @a' (a := 1, A := 2)
+----
+The variable name '@A' has already been declared
+
+statement error
+TSQL 'SELECT 1' ()
+----
+syntax error
+
+# values through the API
+statement ok
+PREPARE q AS TSQL 'SELECT @b AS b, @a + 1 AS a'
+
+query II
+EXECUTE q(a := 1, b := 'x')
+----
+x	2
+
+query II
+EXECUTE q(a := 2, b := 'y')
+----
+y	3
+
+statement ok
+PREPARE outer_parameters AS TSQL 'SELECT @b, @a, @b' (a := $1, b := $2)
+
+query III
+EXECUTE outer_parameters(10, 20)
+----
+20	10	20
+
+# inside other statements
+statement ok
+CREATE TABLE copied AS TSQL 'SELECT TOP 1 id FROM o ORDER BY id DESC'
+
+query I
+SELECT id FROM copied
+----
+3
+
+statement ok
+EXPLAIN TSQL 'SELECT TOP 1 id FROM o'
+
+# several statements: DuckDB returns the rows of the last one only
+query I
+TSQL 'INSERT INTO o VALUES (9, 9, 9); SELECT count(*) FROM o'
+----
+3
+
+statement error
+TSQL 'SELECT 1; SELECT 2'
+----
+cannot be served as one result
+
+statement ok
+TSQL ''
+
+# an error shows its place in the query
+statement error
+TSQL $x$SELECT   nosuch FROM o$x$
+----
+<REGEX>:.*nosuch.*LINE 1: TSQL .x.SELECT   nosuch FROM o.x.\n {25}\^.*
+
+statement error
+TSQL $x$SELECT id FRM o WHERE$x$
+----
+<REGEX>:.*syntax error.*LINE 1: TSQL .x.SELECT id FRM o WHERE.x.\n {30}\^.*
+
+# tsql is still a name
+statement ok
+CREATE TABLE tsql(tsql INTEGER)
+
+query I
+SELECT tsql.tsql FROM tsql
+----
+
+# a connection opened later has the grammar too, and the grammars of others stay
+query I con2
+TSQL 'SELECT 1'
+----
+1
+
+statement ok
+SET active_grammar_extensions = []
+
+statement error
+TSQL 'SELECT TOP 1 id FROM o'
+----
+<REGEX>:.*(syntax error|TSQL does not exist).*
+
+statement ok
+SET active_grammar_extensions = ['tsql']
+
+query I
+TSQL 'SELECT TOP 1 id FROM o ORDER BY id'
+----
+1

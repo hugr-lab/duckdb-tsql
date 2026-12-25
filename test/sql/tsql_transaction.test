@@ -5,9 +5,6 @@
 require tsql
 
 statement ok
-SET allow_parser_override_extension = 'fallback'
-
-statement ok
 CREATE TABLE t (a INTEGER)
 
 foreach begin BEGIN_TRAN BEGIN_TRANSACTION BEGIN_TRAN_x
@@ -24,21 +21,33 @@ endloop
 endloop
 
 statement ok
-TSQL BEGIN TRAN
+TSQL $$BEGIN TRAN$$
 
 statement ok
-TSQL INSERT t VALUES (1)
+TSQL $$INSERT t VALUES (1)$$
 
 statement ok
-TSQL ROLLBACK TRAN
+TSQL $$ROLLBACK TRAN$$
 
 query I
 SELECT count(*) FROM t
 ----
 0
 
+# DuckDB runs no transaction inside one query; a caller that runs the parts does (the door)
+statement error
+TSQL $$BEGIN TRANSACTION INSERT t VALUES (1) COMMIT TRANSACTION$$
+----
+cannot contain a transaction statement
+
 statement ok
-TSQL BEGIN TRANSACTION INSERT t VALUES (1) COMMIT TRANSACTION
+TSQL $$BEGIN TRANSACTION$$
+
+statement ok
+TSQL $$INSERT t VALUES (1)$$
+
+statement ok
+TSQL $$COMMIT TRANSACTION$$
 
 query I
 SELECT count(*) FROM t

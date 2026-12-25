@@ -750,6 +750,44 @@ private:
 	optional_ptr<vector<string>> undeclared;
 };
 
+class VariableReplacer : public StatementWalk {
+public:
+	explicit VariableReplacer(const vector<TsqlArgument> &arguments_p) : arguments(arguments_p) {
+	}
+
+protected:
+	void Visit(expr_ptr &expr) override {
+		if (expr->GetExpressionClass() != ExpressionClass::PARAMETER) {
+			return;
+		}
+		auto name = expr->Cast<ParameterExpression>().Identifier();
+		for (auto &argument : arguments) {
+			if (argument.name == name) {
+				auto alias = expr->GetAlias();
+				expr = argument.value->Copy();
+				expr->SetAlias(alias);
+				return;
+			}
+		}
+		throw ParserException("Must declare the scalar variable \"@%s\".", name.GetIdentifierName());
+	}
+
+private:
+	const vector<TsqlArgument> &arguments;
+};
+
+class ParameterCounter : public StatementWalk {
+public:
+	identifier_map_t<idx_t> parameters;
+
+protected:
+	void Visit(expr_ptr &expr) override {
+		if (expr->GetExpressionClass() == ExpressionClass::PARAMETER) {
+			parameters.emplace(expr->Cast<ParameterExpression>().Identifier(), parameters.size() + 1);
+		}
+	}
+};
+
 } // namespace
 
 void TsqlDeclareVariables(SQLStatement &statement, const vector<TsqlVariable> &variables,
@@ -757,6 +795,17 @@ void TsqlDeclareVariables(SQLStatement &statement, const vector<TsqlVariable> &v
 	VariableDeclarer declarer(variables, undeclared);
 	declarer.Statement(statement);
 	statement.named_param_map = std::move(declarer.parameters);
+}
+
+void TsqlReplaceVariables(SQLStatement &statement, const vector<TsqlArgument> &arguments) {
+	VariableReplacer replacer(arguments);
+	replacer.Statement(statement);
+}
+
+void TsqlNumberParameters(SQLStatement &statement) {
+	ParameterCounter counter;
+	counter.Statement(statement);
+	statement.named_param_map = std::move(counter.parameters);
 }
 
 void TsqlRewriteStatement(SQLStatement &statement) {

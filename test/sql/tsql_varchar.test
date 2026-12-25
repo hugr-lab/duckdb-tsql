@@ -126,10 +126,7 @@ SELECT tsql_length(a), tsql_length(b) FROM v
 5	8
 NULL	NULL
 
-statement ok
-SET allow_parser_override_extension = 'fallback';
-
 query II
-TSQL SELECT DATALENGTH('Привет'), LEN('Привет  ')
+TSQL $$SELECT DATALENGTH('Привет'), LEN('Привет  ')$$
 ----
 12	6
