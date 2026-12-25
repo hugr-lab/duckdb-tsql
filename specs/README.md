@@ -50,3 +50,4 @@ A fix or a small change needs no spec of its own: it updates the spec whose beha
 | [003](003-varchar-length/spec.md) | varchar(n): the length of text | implemented |
 | [004](004-tsql-statement/spec.md) | the TSQL statement: T-SQL is read by the PEG grammars only | accepted |
 | [005](005-quack/spec.md) | QUACK: DuckDB's own SQL through the door | implemented |
+| [006](006-linked-server-metadata/spec.md) | metadata for a linked server: four-part names, `dbo` | draft |
