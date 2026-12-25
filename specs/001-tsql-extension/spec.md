@@ -1,6 +1,7 @@
 # Spec 001: the tsql extension - a T-SQL dialect and a TDS door, on its own or under acl
 
-- **Status**: accepted (the dialect is a prototype; the door is planned)
+- **Status**: accepted (the dialect is a prototype; the door is spec 002). Spec 004 replaces the marker
+  `TSQL <batch>`, spec 002 the hooks
 - **Date**: 2026-12-02
 - **Author**: hugr-lab
 

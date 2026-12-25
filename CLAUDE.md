@@ -3,7 +3,7 @@
 **T-SQL for DuckDB.** One extension, `tsql`: a dialect for DuckDB's PEG parser that parses T-SQL into DuckDB's own
 AST (a batch starts with the marker `TSQL`), and a TDS server - the door - so that a SQL Server linked server, SSMS,
 sqlcmd, Elastic Query and Power BI talk to DuckDB as to a SQL Server. It serves on its own, as quack does; duckdb-acl
-joins through hooks named in settings.
+joins through a C++ contract (spec 002).
 
 Read **[specs/001-tsql-extension/spec.md](specs/001-tsql-extension/spec.md)** for the decisions the repository starts
 from and **[docs/design.md](docs/design.md)** for the whole design: the dialect, the door, authentication, what acl
@@ -100,6 +100,8 @@ statically linked for the tests). CI's `scripts/ci/assert_ran.sh` floor keeps a 
 - Names: files `snake_case`, types and functions `PascalCase`, variables `snake_case`.
 - Prefer sqllogictest; every feature lands with tests. A grammar change lands with `tsql_transpile` cases showing
   what the T-SQL becomes.
+- **The door never reads a client's text**: no dividing, searching or rewriting of SQL outside the PEG grammars (the owner,
+  2026-12-25). What still does is listed in spec 004 and goes with it.
 - The door's threads never hold the database: they take a `weak_ptr`, and every DuckDB connection they open is counted
   (`TdsReferences`), so a door notices that only its own connections keep a closed database open. A thread of the door
   never waits for the door to stop. Passwords never reach a log or an error.
