@@ -71,6 +71,13 @@ public:
 		return finished;
 	}
 
+	void Describe(vector<TdsClientInfo> &out) {
+		lock_guard<mutex> guard(clients_lock);
+		for (auto &client : clients) {
+			client->connection->Describe(out);
+		}
+	}
+
 private:
 	struct Client {
 		unique_ptr<TdsConnection> connection;
@@ -100,7 +107,10 @@ private:
 		for (auto &client : clients) {
 			client->thread.Join();
 		}
-		clients.clear();
+		{
+			lock_guard<mutex> guard(clients_lock);
+			clients.clear();
+		}
 		lock_guard<mutex> guard(lock);
 		finished = true;
 		stopped.notify_all();
@@ -110,6 +120,7 @@ private:
 		for (auto entry = clients.begin(); entry != clients.end();) {
 			if ((*entry)->left) {
 				(*entry)->thread.Join();
+				lock_guard<mutex> guard(clients_lock);
 				entry = clients.erase(entry);
 			} else {
 				++entry;
@@ -137,6 +148,7 @@ private:
 			services.before_login--;
 			return;
 		}
+		lock_guard<mutex> guard(clients_lock);
 		clients.push_back(std::move(client));
 	}
 
@@ -145,7 +157,9 @@ private:
 	unique_ptr<TdsListener> listener;
 	const uint16_t port;
 	const idx_t max_connections;
-	//! Used by the listening thread alone
+	//! For the listening thread to change the list and for others to read it
+	mutex clients_lock;
+	//! Changed by the listening thread alone
 	std::list<unique_ptr<Client>> clients;
 	atomic<bool> stopping {false};
 
@@ -406,6 +420,62 @@ void StopFunction(ClientContext &context, TableFunctionInput &input, DataChunk &
 }
 
 //===--------------------------------------------------------------------===//
+// tsql_connections
+//===--------------------------------------------------------------------===//
+
+struct ConnectionsState : public GlobalTableFunctionState {
+	vector<TdsClientInfo> clients;
+	idx_t next = 0;
+};
+
+unique_ptr<FunctionData> ConnectionsBind(ClientContext &context, TableFunctionBindInput &, vector<LogicalType> &types,
+                                         vector<Identifier> &names) {
+	CheckOutsideDoor(context, "tsql_connections");
+	const vector<std::pair<const char *, LogicalType>> columns = {
+	    {"id", LogicalType::BIGINT},        {"spid", LogicalType::INTEGER},        {"login", LogicalType::VARCHAR},
+	    {"database", LogicalType::VARCHAR}, {"client", LogicalType::VARCHAR},      {"address", LogicalType::VARCHAR},
+	    {"state", LogicalType::VARCHAR},    {"started", LogicalType::TIMESTAMP_TZ}};
+	for (auto &column : columns) {
+		names.emplace_back(column.first);
+		types.push_back(column.second);
+	}
+	return make_uniq<TableFunctionData>();
+}
+
+unique_ptr<GlobalTableFunctionState> ConnectionsInit(ClientContext &context, TableFunctionInitInput &) {
+	vector<shared_ptr<TdsDoor>> open;
+	{
+		auto doors = InstanceDoors::Get(context);
+		lock_guard<mutex> guard(doors->lock);
+		for (auto &entry : doors->doors) {
+			open.push_back(entry.second);
+		}
+	}
+	auto state = make_uniq<ConnectionsState>();
+	for (auto &door : open) {
+		door->Describe(state->clients);
+	}
+	std::sort(state->clients.begin(), state->clients.end(),
+	          [](const TdsClientInfo &left, const TdsClientInfo &right) { return left.id < right.id; });
+	return std::move(state);
+}
+
+void ConnectionsFunction(ClientContext &, TableFunctionInput &input, DataChunk &output) {
+	auto &state = input.global_state->Cast<ConnectionsState>();
+	for (idx_t row = 0; row < STANDARD_VECTOR_SIZE && state.next < state.clients.size(); row++) {
+		auto &client = state.clients[state.next++];
+		output.data[0].Append(Value::BIGINT(client.id));
+		output.data[1].Append(Value::INTEGER(client.spid));
+		output.data[2].Append(Value(client.login));
+		output.data[3].Append(Value(client.database));
+		output.data[4].Append(Value(client.application));
+		output.data[5].Append(Value(client.address));
+		output.data[6].Append(Value(client.running ? "running" : "idle"));
+		output.data[7].Append(Value::TIMESTAMPTZ(client.started));
+	}
+}
+
+//===--------------------------------------------------------------------===//
 // Settings
 //===--------------------------------------------------------------------===//
 
@@ -437,6 +507,8 @@ void RegisterTsqlDoor(ExtensionLoader &loader) {
 	loader.RegisterFunction(serve);
 	loader.RegisterFunction(
 	    TableFunction("tsql_stop", {LogicalType::VARCHAR}, StopFunction, StopBind, DoorFunctionInit));
+	loader.RegisterFunction(
+	    TableFunction("tsql_connections", {}, ConnectionsFunction, ConnectionsBind, ConnectionsInit));
 }
 
 } // namespace door

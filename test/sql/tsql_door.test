@@ -81,6 +81,17 @@ SET GLOBAL tsql_login_timeout = 0
 ----
 between 1 and 1000000
 
+# nobody is connected
+query II
+SELECT count(*), count(id + spid) + count(login || database || client || address || state) + count(started) FROM tsql_connections()
+----
+0	0
+
+query I
+SELECT string_agg(column_type, ',') FROM (DESCRIBE FROM tsql_connections())
+----
+BIGINT,INTEGER,VARCHAR,VARCHAR,VARCHAR,VARCHAR,VARCHAR,TIMESTAMP WITH TIME ZONE
+
 # serving
 statement error
 CALL tsql_serve('tds://127.0.0.1:0')

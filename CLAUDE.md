@@ -42,7 +42,7 @@ src/
   tsql_types.cpp         # MSSQL_VARCHAR(n): its casts and common type; tsql_length
   tsql_variables.cpp     # the types and checks of the declarations beside a text
   tsql_row_stream.cpp    # the door's values: DuckDB chunks to TDS rows, over mssql-extension's codecs
-  tds_door.cpp           # tsql_serve, tsql_stop, the settings; the listener, and how a door ends with its database
+  tds_door.cpp           # tsql_serve, tsql_stop, tsql_connections, the settings; the listener, and the end with the database
   tds_connection.cpp     # one client: login, then its frames and packets go to the lanes
   tds_lane.cpp           # one MARS session: packets, windows, one request at a time, cancel; knows no DuckDB
   tds_worker.cpp         # its requests: batches, transactions, results, error numbers; knows no packets

@@ -30,9 +30,14 @@ public:
 	void Add();
 	void Remove();
 	bool OnlyOurs();
+	//! A number for a client that signed in. Never used again
+	int64_t NextClient() {
+		return ++last_client;
+	}
 
 private:
 	weak_ptr<DatabaseInstance> instance;
+	atomic<int64_t> last_client {0};
 	mutex lock;
 	idx_t count = 0;
 };
@@ -139,6 +144,8 @@ public:
 	//! False when there is no such database. Empty or master: the instance's default
 	bool OpenDatabase(const string &database);
 	string Database();
+	//! From any thread: the database of the last USE, and whether a request runs
+	void Describe(string &database, bool &runs);
 	//! The number clients see as @@SPID
 	uint16_t Spid();
 	//! Rolls back and drops everything. No request may run
@@ -158,6 +165,8 @@ private:
 	//! New temporary objects for all connections. Not within a transaction
 	void RenewTemporary();
 	void DropOwn();
+	//! Keeps the connection's database for Describe
+	void NoteDatabase(const TdsDuckConnection &duck);
 
 	//! A handle for the client. All its MARS sessions share them
 	int32_t Keep(shared_ptr<const TdsPrepared> prepared);
@@ -201,6 +210,7 @@ private:
 	//! Never used again, so a handle dropped by one MARS session is not another one's
 	int32_t last_handle = 0;
 	idx_t running = 0;
+	string noted_database;
 	bool exclusive = false;
 	//! Whose query runs on the shared connection
 	optional_ptr<TdsWorker> turn;

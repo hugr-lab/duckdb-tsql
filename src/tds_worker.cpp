@@ -449,6 +449,7 @@ void TdsWorker::Reset(bool keep_transaction, TdsAnswer &answer) {
 	auto &shared = *session.shared;
 	if (keep_transaction && shared.InTransaction()) {
 		session.login_environment->Apply(shared.Context());
+		session.NoteDatabase(shared);
 		session.renew_after_rollback = true;
 		if (!shared.Doomed()) {
 			try {
@@ -561,6 +562,7 @@ public:
 			}
 			if (environment) {
 				environment->Apply(duck.Context());
+				worker.session.NoteDatabase(duck);
 			}
 		} catch (std::exception &) {
 			// the database is gone
@@ -668,6 +670,7 @@ TdsWorker::Done TdsWorker::Statement(unique_ptr<SQLStatement> statement, const T
 	if (uses) {
 		done.command = COMMAND_USE;
 		auto database = duck.Database();
+		session.NoteDatabase(duck);
 		if (database != database_before) {
 			answer.tokens.WriteEnvironmentChange(ENVIRONMENT_DATABASE, database, database_before);
 			answer.tokens.WriteInfo(5701, "Changed database context to '" + database + "'.");

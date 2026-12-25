@@ -199,7 +199,22 @@ bool TdsSession::OpenDatabase(const string &database) {
 		}
 	}
 	login_environment = make_uniq<TdsEnvironment>(shared->Context());
+	NoteDatabase(*shared);
 	return true;
+}
+
+void TdsSession::NoteDatabase(const TdsDuckConnection &duck) {
+	auto database = duck.Database();
+	lock_guard<mutex> guard(lock);
+	if (!database.empty()) {
+		noted_database = std::move(database);
+	}
+}
+
+void TdsSession::Describe(string &database, bool &runs) {
+	lock_guard<mutex> guard(lock);
+	database = noted_database;
+	runs = running > 0;
 }
 
 void TdsSession::Renew() {
