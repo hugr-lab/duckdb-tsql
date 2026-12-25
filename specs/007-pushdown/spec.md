@@ -1,6 +1,6 @@
 # Spec 007: the queries a linked server pushes
 
-- **Status**: draft
+- **Status**: accepted
 - **Date**: 2026-12-25
 - **Author**: hugr lab
 
