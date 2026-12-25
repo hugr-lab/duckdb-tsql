@@ -17,7 +17,16 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/client_context_state.hpp"
 #include "duckdb/main/connection_manager.hpp"
+#include "duckdb/parser/grammar_extension.hpp"
+#include "duckdb/parser/parser.hpp"
+#include "duckdb/parser/peg/compiled_grammar.hpp"
+#include "duckdb/parser/peg/transformer/parse_result.hpp"
+#include "duckdb/parser/peg/transformer/peg_transformer.hpp"
+#include "duckdb/parser/statement/multi_statement.hpp"
+#include "duckdb/parser/statement/set_statement.hpp"
 #include "tds_login.hpp"
+#include "tds_platform.hpp"
+#include "tds_session.hpp"
 #include "tds_socket.hpp"
 #include "tds_wire.hpp"
 #include "tsql_dialect.hpp"
@@ -816,7 +825,7 @@ struct Server {
 	string address;
 	uint16_t port = 0;
 
-	explicit Server(const string &setup = "") {
+	explicit Server(const string &setup = "", const std::function<void(DuckDB &)> &prepare = nullptr) {
 		db = make_uniq<DuckDB>(nullptr);
 		db->LoadStaticExtension<CoreFunctionsExtension>();
 		db->LoadStaticExtension<TsqlExtension>();
@@ -828,6 +837,9 @@ struct Server {
 		Run(*con, "CREATE TABLE sales.o AS SELECT 7::INTEGER AS x");
 		if (!setup.empty()) {
 			Run(*con, setup);
+		}
+		if (prepare) {
+			prepare(*db);
 		}
 		Serve();
 	}
@@ -1611,7 +1623,10 @@ static void TestMars() {
 			mars.Transaction(1, 5);
 			mars.SendBatch(0, MANY_ROWS);
 			if (sends_rows) {
-				mars.ReadFrame(0);
+				// the first frame may only say that the request has arrived
+				for (auto received = mars.sessions[0].received; mars.sessions[0].received == received;) {
+					mars.ReadFrame(0);
+				}
 			} else {
 				std::this_thread::sleep_for(std::chrono::microseconds(i * 100));
 			}
@@ -2392,12 +2407,558 @@ static void TestClose() {
 }
 
 //! Runs the groups named as arguments, or all. --list names them
+//===--------------------------------------------------------------------===//
+// The platform
+//===--------------------------------------------------------------------===//
+
+//! A platform as strict as duckdb-acl: a statement runs only with the text DuckDB parsed, or as the door's own
+struct ToyPlatform : public TdsPlatform {
+	mutex lock;
+	vector<string> wrong;
+	//! What clients ran, and what the door ran itself
+	vector<string> written;
+	vector<string> own;
+	vector<TdsSessionEnd> ends;
+	TdsPlatformLogin login;
+	idx_t opened = 0;
+	idx_t bound = 0;
+	//! What to refuse from now on
+	atomic<bool> no_open {false};
+	atomic<bool> throws {false};
+	atomic<bool> no_bind {false};
+	atomic<bool> no_use {false};
+	atomic<bool> no_internal {false};
+	atomic<bool> ended {false};
+	//! With any it answers USE and DB_NAME() itself, as duckdb-acl does for its virtual catalogs. The first is the
+	//! default
+	vector<string> catalogs;
+
+	void Wrong(const string &what) {
+		lock_guard<mutex> guard(lock);
+		wrong.push_back(what);
+	}
+	string AllWrong() {
+		lock_guard<mutex> guard(lock);
+		return StringUtil::Join(wrong, "; ");
+	}
+	bool Has(const vector<string> &list, const string &text) {
+		lock_guard<mutex> guard(lock);
+		return std::any_of(list.begin(), list.end(), [&](const string &entry) { return entry == text; });
+	}
+	vector<TdsSessionEnd> Ends(idx_t count) {
+		for (idx_t i = 0; i < 250; i++) {
+			{
+				lock_guard<mutex> guard(lock);
+				if (ends.size() >= count) {
+					return ends;
+				}
+			}
+			std::this_thread::sleep_for(std::chrono::milliseconds(20));
+		}
+		lock_guard<mutex> guard(lock);
+		return ends;
+	}
+	shared_ptr<TdsPlatformSession> Open(const TdsPlatformLogin &client, string &why) override;
+};
+
+struct ToyConnection : public ClientContextState {
+	ToyConnection(ToyPlatform &platform_p, atomic<idx_t> &uses_p, shared_ptr<string> catalog_p)
+	    : platform(platform_p), uses(uses_p), catalog(std::move(catalog_p)) {
+	}
+	void StatementBegin(ClientContext &context) override {
+		auto text = context.GetCurrentQuery();
+		if (internal > 0) {
+			lock_guard<mutex> guard(platform.lock);
+			platform.own.push_back(text);
+			return;
+		}
+		if (!StringUtil::StartsWith(text, "TSQL $tsql")) {
+			platform.Wrong("not decided: \"" + text + "\"");
+			throw BinderException("a statement nobody decided");
+		}
+		if (uses == 0) {
+			platform.Wrong("outside of a request: " + text);
+		}
+		if (StringUtil::Contains(text, "forbidden")) {
+			throw BinderException("toy: not allowed");
+		}
+		lock_guard<mutex> guard(platform.lock);
+		platform.written.push_back(text);
+	}
+
+	ToyPlatform &platform;
+	atomic<idx_t> &uses;
+	//! Of the session, not of the connection
+	shared_ptr<string> catalog;
+	atomic<idx_t> internal {0};
+};
+
+//! Puts another statement in the place of a client's, as duckdb-acl does
+static void DecideToy(ToyConnection &toy, unique_ptr<SQLStatement> &statement) {
+	if (statement->type == StatementType::MULTI_STATEMENT) {
+		for (auto &part : statement->Cast<MultiStatement>().statements) {
+			DecideToy(toy, part);
+		}
+		return;
+	}
+	auto replace = [&](const string &sql) {
+		Parser parser(ParserOptions::Builtin());
+		parser.ParseQuery(sql);
+		statement = std::move(parser.statements[0]);
+		statement->query.clear();
+	};
+	auto text = statement->ToString();
+	if (statement->type == StatementType::SET_STATEMENT && statement->Cast<SetStatement>().name == "schema") {
+		auto &catalogs = toy.platform.catalogs;
+		auto found = std::find_if(catalogs.begin(), catalogs.end(),
+		                          [&](const string &name) { return StringUtil::Contains(text, name); });
+		if (found == catalogs.end()) {
+			throw BinderException("toy: no such catalog");
+		}
+		*toy.catalog = *found;
+		replace("SELECT true AS toy_use");
+	} else if (StringUtil::Contains(text, "current_database")) {
+		replace("SELECT '" + *toy.catalog + "' AS x");
+	}
+}
+
+static arena_ptr<TransformResultValue> FinalizeToy(PEGTransformer &transformer, ParseResult &parse_result) {
+	auto statement = transformer.Transform<unique_ptr<SQLStatement>>(parse_result.Cast<ListParseResult>().GetChild(0));
+	DecideToy(*transformer.options.context->registered_state->Get<ToyConnection>("toy"), statement);
+	return transformer.MakeResult<unique_ptr<SQLStatement>>(std::move(statement));
+}
+
+class ToyGrammar : public GrammarExtension {
+public:
+	ToyGrammar() : GrammarExtension("toy", "decides about TSQL statements") {
+	}
+	vector<GrammarChange> GetChanges() const override {
+		vector<GrammarChange> changes;
+		changes.push_back(GrammarChange::AddRule(
+		    "ToyStatement <- TsqlStatement",
+		    [](PEGTransformer &transformer, ParseResult &parse_result) -> arena_ptr<TransformProcess> {
+			    return transformer.MakeProcess<FinalizeTransformProcess>(transformer, parse_result, FinalizeToy);
+		    }));
+		changes.push_back(GrammarChange::PrependChoice("Statement", "ToyStatement"));
+		return changes;
+	}
+};
+
+struct ToySession : public TdsPlatformSession {
+	explicit ToySession(ToyPlatform &platform_p)
+	    : platform(platform_p),
+	      catalog(make_shared_ptr<string>(platform_p.catalogs.empty() ? "" : platform_p.catalogs[0])) {
+	}
+	bool Bind(ClientContext &context, string &why) override {
+		if (platform.no_bind) {
+			why = "toy: no connection";
+			return false;
+		}
+		auto state = make_shared_ptr<ToyConnection>(platform, uses, catalog);
+		if (context.registered_state->Get<ToyConnection>("toy")) {
+			platform.Wrong("bound twice");
+		}
+		context.registered_state->Insert("toy", state);
+		if (!platform.catalogs.empty()) {
+			auto &config = ClientConfig::GetConfig(context);
+			auto names = config.active_grammar_extensions;
+			names.push_back("toy");
+			config.cached_grammar = CompiledGrammar::Create(context, names);
+			config.active_grammar_extensions = std::move(names);
+		}
+		lock_guard<mutex> guard(platform.lock);
+		platform.bound++;
+		connections.push_back(state);
+		return true;
+	}
+	bool BeginUse(string &why) override {
+		if (platform.no_use) {
+			why = "toy: no request";
+			return false;
+		}
+		uses++;
+		return true;
+	}
+	void EndUse() override {
+		uses--;
+	}
+	bool BeginInternal(ClientContext &context, string &why) override {
+		if (platform.no_internal) {
+			why = "toy: nothing of the door";
+			return false;
+		}
+		context.registered_state->Get<ToyConnection>("toy")->internal++;
+		return true;
+	}
+	void EndInternal(ClientContext &context) override {
+		context.registered_state->Get<ToyConnection>("toy")->internal--;
+	}
+	bool Ended(string &why) override {
+		if (closed) {
+			platform.Wrong("asked after the end");
+		}
+		why = "toy: killed";
+		return platform.ended;
+	}
+	void Close(TdsSessionEnd end) override {
+		if (closed.exchange(true)) {
+			platform.Wrong("closed twice");
+		}
+		if (uses != 0) {
+			platform.Wrong("closed in a request");
+		}
+		lock_guard<mutex> guard(platform.lock);
+		for (auto &connection : connections) {
+			if (!connection.expired()) {
+				platform.wrong.push_back("closed before its connections");
+			}
+		}
+		platform.ends.push_back(end);
+	}
+
+	ToyPlatform &platform;
+	shared_ptr<string> catalog;
+	atomic<idx_t> uses {0};
+	atomic<bool> closed {false};
+	vector<weak_ptr<ToyConnection>> connections;
+};
+
+shared_ptr<TdsPlatformSession> ToyPlatform::Open(const TdsPlatformLogin &client, string &why) {
+	if (throws) {
+		throw InvalidInputException("toy: thrown");
+	}
+	if (no_open) {
+		why = "toy: a stranger";
+		return nullptr;
+	}
+	lock_guard<mutex> guard(lock);
+	login = client;
+	opened++;
+	return make_shared_ptr<ToySession>(*this);
+}
+
+static void Register(DuckDB &db, const shared_ptr<TdsPlatform> &platform) {
+	string why;
+	auto registry = TdsPlatformRegistry::Reach(db.instance->GetObjectCache(), why);
+	Check(registry && registry->Register(platform) && !registry->Register(platform), "one platform registers: " + why);
+}
+
+//! duckdb-acl as the door sees one that does not know the contract
+class AclExtension : public Extension {
+public:
+	void Load(ExtensionLoader &) override {
+	}
+	std::string Name() override {
+		return "acl";
+	}
+};
+
+static string DoorLog(Server &server) {
+	return Run(*server.con, "SELECT string_agg(message, '|') FROM duckdb_logs WHERE message LIKE 'tsql door%'")
+	    ->Fetch()
+	    ->GetValue(0, 0)
+	    .ToString();
+}
+
+//! The door writes the reason after its answer
+static bool LogSays(Server &server, const string &text) {
+	for (idx_t i = 0; i < 250; i++) {
+		if (StringUtil::Contains(DoorLog(server), text)) {
+			return true;
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(20));
+	}
+	return false;
+}
+
+static void TestPlatform() {
+	using texts = vector<string>;
+	using numbers = vector<uint32_t>;
+	const string logging = "CALL enable_logging(level := 'warning')";
+	auto toy = make_shared_ptr<ToyPlatform>();
+	auto with_toy = [&](DuckDB &db) {
+		Register(db, toy);
+	};
+	{
+		Server server("CREATE OR REPLACE SECRET r (TYPE tsql_login, USER 'reader', PASSWORD 'pass-word', "
+		              "CLAIMS MAP {'roles': ['a', 'b'], 'team': ['x']})",
+		              with_toy);
+		Run(*server.con, logging);
+		{
+			Client client(server.port);
+			LoginOptions options;
+			options.password = "a guess";
+			Check(client.SignIn(options).errors == numbers {18456} && toy->opened == 0,
+			      "a wrong password opens nothing");
+		}
+		{
+			Client client(server.port);
+			LoginOptions options;
+			options.database = "sales";
+			Check(client.SignIn(options).login_ack, "a login");
+			auto &login = toy->login;
+			Check(login.login == "reader" && login.database == "sales" && login.application == "test" &&
+			          StringUtil::StartsWith(login.address, "127.0.0.1"),
+			      "what the platform learns");
+			Check(login.claims == TdsClaims {{"roles", {"a", "b"}}, {"team", {"x"}}}, "the claims");
+			Check(toy->Has(toy->written, "TSQL $tsql$USE [sales]$tsql$"), "the login's database is the client's USE");
+
+			Check(client.Batch("SELECT x FROM o").values == texts {"7"}, "a batch");
+			Check(toy->Has(toy->written, "TSQL $tsql$SELECT x FROM o$tsql$"), "is the client's");
+			Check(client.Batch("SELECT 1::INTEGER AS x SELECT 2::INTEGER AS x").values == texts {"1", "2"},
+			      "several statements");
+			Check(client.Batch("USE memory").errors.empty() && client.Batch("SET NOCOUNT ON").errors.empty(),
+			      "USE and SET");
+			auto refused = client.Batch("SELECT 1 AS forbidden");
+			Check(refused.errors == numbers {50000} && StringUtil::Contains(refused.error_text, "toy: not allowed"),
+			      "a refused statement: " + refused.error_text);
+			auto misspelt = client.Batch("SELECT nope FROM sales.o");
+			Check(misspelt.errors == numbers {207} && !StringUtil::Contains(misspelt.error_text, "LINE"),
+			      "no place in a text the client did not write: " + misspelt.error_text);
+
+			auto own = toy->own.size();
+			Check(client.Batch("BEGIN TRANSACTION INSERT INTO sales.o VALUES (8) COMMIT").errors.empty(),
+			      "a transaction in one batch");
+			client.Batch("BEGIN TRANSACTION");
+			client.Batch("IF @@TRANCOUNT > 0 ROLLBACK");
+			Check(toy->own.size() == own && toy->Has(toy->written, "TSQL $tsql$BEGIN TRANSACTION$tsql$"),
+			      "BEGIN in a text is the client's");
+			client.Transaction(5);
+			Check(client.Transaction(7).errors.empty() && toy->own.size() == own + 2,
+			      "BEGIN of the client's library is the door's");
+			client.Batch("SET IMPLICIT_TRANSACTIONS ON");
+			client.Batch("INSERT INTO sales.o VALUES (9)");
+			client.Batch("ROLLBACK SET IMPLICIT_TRANSACTIONS OFF");
+			Check(toy->own.size() == own + 3, "an implicit BEGIN too");
+
+			auto call = [](const string &text, const string &declared) {
+				return Rpc("sp_executesql").Add(text).Add(declared);
+			};
+			Check(
+			    client.Call(
+			              call("CREATE TABLE #t (x int) INSERT INTO #t VALUES (@a) SELECT x FROM #t", "@a int").Add(4))
+			            .values == texts {"4"},
+			    "a call with a temporary table");
+			Check(toy->own.size() == own + 4, "which the door drops");
+			Check(client.Batch("EXEC sp_executesql N'SELECT @a AS x', N'@a int', 5").values == texts {"5"},
+			      "a call in a text");
+			auto prepared = client.Call(Rpc("sp_prepare").AddNull("", 1).Add("@a int").Add("SELECT @a AS x"));
+			Check(prepared.handle && *prepared.handle != 0, "sp_prepare: " + prepared.error_text);
+			if (prepared.handle) {
+				auto handle = static_cast<int>(*prepared.handle);
+				Check(client.Call(Rpc("sp_execute").Add(handle).Add(6)).values == texts {"6"} &&
+				          client.Call(Rpc("sp_execute").Add(handle).Add(7)).values == texts {"7"},
+				      "sp_execute");
+			}
+			auto bound = toy->bound;
+			auto reset = client.Batch("SELECT DB_NAME()", TDS_STATUS_LAST | TDS_STATUS_RESET);
+			Check(reset.values == texts {"sales"} && toy->bound == bound + 1, "a reset binds a new connection");
+			client.Transaction(5);
+			client.Batch("CREATE TABLE #k (x int)");
+			Check(client.Batch("SELECT 1::INTEGER AS x", TDS_STATUS_LAST | 0x10).errors.empty(),
+			      "a reset that keeps the transaction");
+		}
+		Check(toy->Ends(1) == vector<TdsSessionEnd> {TdsSessionEnd::CLIENT}, "the client left");
+		{
+			MarsClient mars(server.port);
+			mars.Batch(0, "USE sales");
+			Check(mars.Batch(1, "SELECT max(x) AS x FROM o").values == texts {"8"}, "a MARS session");
+			mars.Batch(1, "BEGIN TRANSACTION");
+			for (auto &context : ConnectionManager::Get(*server.db->instance).GetConnectionList()) {
+				Check(!TdsConnectionState::Get(*context) || context->registered_state->Get<ToyConnection>("toy"),
+				      "every connection of the door is bound");
+			}
+		}
+		Check(toy->Ends(2).size() == 2, "a MARS client left");
+
+		// what the platform refuses
+		auto refused = [&](atomic<bool> &what, const string &reason) {
+			what = true;
+			Client client(server.port);
+			auto answer = client.SignIn();
+			what = false;
+			Check(!answer.login_ack && answer.errors == numbers {18456} &&
+			          answer.error_text == "Login failed for user 'reader'.",
+			      reason);
+			Check(LogSays(server, reason), "the log says " + reason);
+		};
+		refused(toy->no_open, "toy: a stranger");
+		refused(toy->throws, "toy: thrown");
+		Check(toy->Ends(2).size() == 2, "a refused login has no session to close");
+		refused(toy->no_bind, "toy: no connection");
+		Check(toy->Ends(3).back() == TdsSessionEnd::PLATFORM, "closed after a refused connection");
+		{
+			Client client(server.port);
+			LoginOptions options;
+			options.database = "nope";
+			Check(client.SignIn(options).errors == numbers {4060}, "an unknown database");
+		}
+		Check(toy->Ends(4).back() == TdsSessionEnd::LOGIN, "closed after a failed login");
+		{
+			Client client(server.port);
+			client.SignIn();
+			toy->no_use = true;
+			client.SendBatch("INSERT INTO sales.o VALUES (100)");
+			Check(HangsUp(client), "a refused request ends the connection");
+			toy->no_use = false;
+		}
+		{
+			Client client(server.port);
+			client.SignIn();
+			toy->no_internal = true;
+			bool ends = false;
+			try {
+				client.Transaction(5);
+			} catch (std::exception &) {
+				ends = true;
+			}
+			Check(ends, "a refused statement of the door too");
+			toy->no_internal = false;
+		}
+		Check(toy->Ends(6).back() == TdsSessionEnd::PLATFORM, "closed by the platform");
+
+		// the platform ends a session
+		{
+			Client idle(server.port);
+			idle.SignIn();
+			Client busy(server.port);
+			busy.SignIn();
+			busy.Transaction(5);
+			busy.Batch("INSERT INTO sales.o VALUES (100)");
+			busy.SendBatch(LONG_QUERY);
+			std::this_thread::sleep_for(std::chrono::milliseconds(100));
+			toy->ended = true;
+			Check(Seconds([&] {
+				      Check(HangsUp(busy) && HangsUp(idle), "both are disconnected");
+				      Check(toy->Ends(8).size() == 8, "both are closed");
+			      }) < 5,
+			      "soon");
+			toy->ended = false;
+			auto ends = toy->Ends(8);
+			Check(ends[6] == TdsSessionEnd::PLATFORM && ends[7] == TdsSessionEnd::PLATFORM, "by the platform");
+			auto rows =
+			    Run(*server.con, "SELECT count(*)::INTEGER FROM sales.o WHERE x = 100")->Fetch()->GetValue(0, 0);
+			Check(rows.ToString() == "0", "nothing of them stays: " + rows.ToString());
+			Check(LogSays(server, "toy: killed"), "the log says why");
+		}
+		Client last(server.port);
+		last.SignIn();
+		last.SendBatch(LONG_QUERY);
+		std::this_thread::sleep_for(std::chrono::milliseconds(100));
+		server.Stop();
+		Check(toy->Ends(9).size() == 9 && toy->Ends(9).back() == TdsSessionEnd::STOPPED, "the door stopped");
+		Check(toy->opened == toy->ends.size(), "every session was closed");
+		Check(!StringUtil::Contains(DoorLog(server), "pass-word"), "no password in the log");
+	}
+	Check(toy->AllWrong().empty(), toy->AllWrong());
+	{
+		// databases that only the platform knows
+		auto platform = make_shared_ptr<ToyPlatform>();
+		platform->catalogs = {"home", "mart", "stock"};
+		Server server("", [&](DuckDB &db) {
+			GrammarExtension::Register(*db.instance, make_shared_ptr<ToyGrammar>());
+			Register(db, platform);
+		});
+		auto listed = [&] {
+			return Run(*server.con, "SELECT database FROM tsql_connections()")->Fetch()->GetValue(0, 0).ToString();
+		};
+		auto sign_in = [&](Client &client, const string &database) {
+			LoginOptions options;
+			options.database = database;
+			return client.SignIn(options);
+		};
+		for (string database : {"mart", "", "master"}) {
+			const string at_login = database == "mart" ? "mart" : "home";
+			Client client(server.port);
+			auto answer = sign_in(client, database);
+			Check(answer.environment[0] == "1=" + at_login && listed() == at_login, "the login's catalog: " + listed());
+			auto used = client.Batch("USE stock SELECT DB_NAME()");
+			Check(used.environment == texts {"1=stock"} && used.values == texts {"stock"} && used.rows == 1,
+			      "USE has no rows and says the new catalog: " + used.error_text);
+			Check(listed() == "stock", "and is listed");
+			auto call = client.Call(Rpc("sp_executesql").Add("USE home SELECT DB_NAME()"));
+			Check(call.values == texts {"home"} && client.Batch("SELECT DB_NAME()").values == texts {"stock"},
+			      "USE of a call ends with it");
+			Check(client.Batch("USE sales").errors.size() == 1 && listed() == "stock", "a catalog nobody granted");
+			Check(client.Batch("CREATE TABLE #t (x int)").errors.empty() &&
+			          client.Batch("SET IMPLICIT_TRANSACTIONS ON").errors.empty(),
+			      "a temporary table and an option");
+			client.Batch("INSERT INTO sales.o VALUES (200)");
+			auto reset = client.Batch("SELECT DB_NAME()", TDS_STATUS_LAST | TDS_STATUS_RESET);
+			Check(reset.values == texts {at_login} && listed() == at_login, "a reset goes back to the login's catalog");
+			Check(client.Batch("SELECT x FROM #t").errors == numbers {208}, "drops temporary tables");
+			Check(client.Batch("SELECT count(*)::INTEGER AS x FROM sales.o WHERE x = 200").values == texts {"0"} &&
+			          client.Batch("SELECT @@TRANCOUNT AS x").values == texts {"0"},
+			      "rolls back, and forgets the options");
+			client.Transaction(5);
+			client.Batch("USE stock");
+			auto kept = client.Batch("SELECT DB_NAME()", TDS_STATUS_LAST | 0x10);
+			Check(kept.values == texts {at_login}, "a reset that keeps the transaction");
+			client.Transaction(8);
+			client.Transaction(5);
+			client.Batch("USE stock SELECT nope");
+			bool ends = false;
+			try {
+				ends = client.Batch("SELECT DB_NAME()", TDS_STATUS_LAST | 0x10).values != texts {"stock"};
+			} catch (std::exception &) {
+				ends = true;
+			}
+			Check(ends, "never the catalog of the user before");
+		}
+		Client client(server.port);
+		Check(sign_in(client, "sales").errors == numbers {4060}, "a database the platform does not show");
+		Check(platform->AllWrong().empty(), platform->AllWrong());
+	}
+	{
+		// the database is closed while a client is there
+		auto platform = make_shared_ptr<ToyPlatform>();
+		unique_ptr<Client> client;
+		{
+			Server server("", [&](DuckDB &db) { Register(db, platform); });
+			client = make_uniq<Client>(server.port);
+			client->SignIn();
+		}
+		Check(platform->Ends(1) == vector<TdsSessionEnd> {TdsSessionEnd::STOPPED} && platform->AllWrong().empty(),
+		      "the database was closed: " + platform->AllWrong());
+	}
+
+	auto refuses = [](const string &reason, const std::function<void(DuckDB &)> &prepare) {
+		Server server;
+		server.Stop();
+		prepare(*server.db);
+		auto result = server.con->Query("CALL tsql_serve('tds://127.0.0.1:0', cert := '" + certificate_path +
+		                                "', key := '" + key_path + "')");
+		Check(result->HasError() && StringUtil::Contains(result->GetError(), reason), "no door starts: " + reason);
+	};
+	refuses("does not join the door", [](DuckDB &db) { db.LoadStaticExtension<AclExtension>(); });
+	refuses("version 2 of the tds_platform contract", [](DuckDB &db) {
+		string why;
+		TdsPlatformRegistry::Reach(db.instance->GetObjectCache(), why)->contract_version = 2;
+	});
+	for (bool joins : {false, true}) {
+		Server server(logging);
+		Client before(server.port);
+		before.SignIn();
+		if (joins) {
+			Register(*server.db, make_shared_ptr<ToyPlatform>());
+		} else {
+			server.db->LoadStaticExtension<AclExtension>();
+		}
+		Client after(server.port);
+		auto answer = after.SignIn();
+		Check(!answer.login_ack && answer.errors == numbers {18456}, "a door older than the platform admits nobody");
+		Check(LogSays(server, joins ? "start the door again" : "does not join the door"), "and says so");
+		Check(before.Batch("SELECT 1::INTEGER AS x").values == texts {"1"}, "who was there stays");
+	}
+}
+
 int main(int argc, char **argv) {
 	const vector<string> chosen(argv + 1, argv + argc);
 	const vector<std::pair<const char *, void (*)()>> tests = {{"verifier", TestVerifier},
 	                                                           {"login", TestLogin},
 	                                                           {"passwords", TestPasswords},
 	                                                           {"connections", TestConnections},
+	                                                           {"platform", TestPlatform},
 	                                                           {"batches", TestBatches},
 	                                                           {"cancel", TestCancel},
 	                                                           {"transactions", TestTransactions},

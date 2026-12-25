@@ -10,6 +10,7 @@
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/main/valid_checker.hpp"
 #include "duckdb/parser/statement/multi_statement.hpp"
+#include "duckdb/parser/statement/set_statement.hpp"
 #include "duckdb/transaction/meta_transaction.hpp"
 
 #include <chrono>
@@ -67,6 +68,15 @@ uint16_t TsqlSpid(ClientContext &context) {
 	return UnsafeNumericCast<uint16_t>(id == 0 ? largest : id);
 }
 
+TdsWritten::TdsWritten(const SQLStatement &statement)
+    : type(statement.type),
+      uses_database(type == StatementType::SET_STATEMENT && statement.Cast<SetStatement>().name == "schema") {
+}
+
+string InBrackets(const string &name) {
+	return "[" + StringUtil::Replace(name, "]", "]]") + "]";
+}
+
 shared_ptr<TdsConnectionState> TdsConnectionState::Get(ClientContext &context) {
 	return context.registered_state->Get<TdsConnectionState>(NAME);
 }
@@ -105,11 +115,27 @@ vector<unique_ptr<SQLStatement>> TdsDuckConnection::Read(const string &text) con
 		// without a text of their own: all of it with each of thousands would be too much
 		return std::move(statements[0]->Cast<MultiStatement>().statements);
 	}
-	for (auto &statement : statements) {
-		statement->query = text;
-		statement->stmt_location = QueryLocation(0, text.size());
+	if (!platform) {
+		for (auto &statement : statements) {
+			statement->query = text;
+			statement->stmt_location = QueryLocation(0, text.size());
+		}
 	}
 	return statements;
+}
+
+void TdsDuckConnection::KeepText(SQLStatement &statement, const string &text) const {
+	if (platform && statement.query.empty()) {
+		statement.query = TsqlStatementOf(text);
+		statement.stmt_location = QueryLocation(0, statement.query.size());
+	}
+}
+
+void TdsDuckConnection::KeepText(SQLStatement &statement, const SQLStatement &written) const {
+	if (platform) {
+		statement.query = written.query;
+		statement.stmt_location = written.stmt_location;
+	}
 }
 
 bool TdsDuckConnection::Doomed() const {
@@ -122,12 +148,36 @@ string TdsDuckConnection::Database() const {
 	string name;
 	auto &context = Context();
 	try {
+		if (platform) {
+			// only the platform knows what the client calls it
+			auto chunk = Ask("SELECT DB_NAME()")->Fetch();
+			return !chunk || chunk->size() == 0 || chunk->GetValue(0, 0).IsNull() ? name
+			                                                                      : chunk->GetValue(0, 0).ToString();
+		}
 		context.RunFunctionInTransaction(
 		    [&] { name = DatabaseManager::GetDefaultDatabase(context).GetIdentifierName(); }, false);
 	} catch (std::exception &) {
 		// detached meanwhile: the statements that follow say so
 	}
 	return name;
+}
+
+unique_ptr<QueryResult> TdsDuckConnection::Ask(const string &text) const {
+	auto statements = Read(text);
+	auto result = connection->Submit(std::move(statements[0]));
+	result->Complete();
+	result->ThrowIfError();
+	return result;
+}
+
+bool TdsDuckConnection::Use(const string &database) const {
+	try {
+		Ask("USE " + InBrackets(database));
+	} catch (std::exception &) {
+		return false;
+	}
+	// a schema's name is taken as well
+	return StringUtil::CIEquals(Database(), database);
 }
 
 TdsEnvironment::TdsEnvironment(ClientContext &context)
@@ -162,7 +212,12 @@ unique_ptr<TdsDuckConnection> TdsSession::Connect(uint16_t spid) const {
 	if (!instance) {
 		throw TdsDisconnect("the database is closed");
 	}
-	return make_uniq<TdsDuckConnection>(references, *instance, login, spid);
+	auto result = make_uniq<TdsDuckConnection>(references, *instance, login, spid);
+	if (platform) {
+		platform->Bind(result->Context());
+		result->platform = platform;
+	}
+	return result;
 }
 
 unique_ptr<TdsDuckConnection> TdsSession::ConnectBeside() {
@@ -171,15 +226,22 @@ unique_ptr<TdsDuckConnection> TdsSession::ConnectBeside() {
 	return result;
 }
 
-bool TdsSession::SignIn(const string &login_p, const string &password) {
+bool TdsSession::CheckPassword(const string &login_p, const string &password, TdsClaims &claims) {
 	login = login_p;
+	// not the client's: the platform has no session for it yet
+	auto duck = Connect(0);
+	return CheckTsqlLogin(duck->Context(), login, password, claims);
+}
+
+void TdsSession::Open(shared_ptr<TdsPlatformLink> platform_p) {
+	platform = std::move(platform_p);
 	shared = Connect(0);
 	grammars = TsqlGrammars(shared->Context());
-	return CheckTsqlLogin(shared->Context(), login, password);
 }
 
 string TdsSession::Database() {
-	return shared->Database();
+	lock_guard<mutex> guard(lock);
+	return noted_database;
 }
 
 uint16_t TdsSession::Spid() {
@@ -187,19 +249,21 @@ uint16_t TdsSession::Spid() {
 }
 
 bool TdsSession::OpenDatabase(const string &database) {
+	TdsPlatformUse use(platform);
 	login_database = database;
-	if (!database.empty()) {
-		auto result = shared->connection->Query("USE " + SQLIdentifier::ToString(database));
-		if (result->HasError() || !StringUtil::CIEquals(Database(), database)) {
-			// most clients name master when they were given no database
-			if (!StringUtil::CIEquals(database, "master")) {
-				return false;
-			}
-			login_database.clear();
+	if (!database.empty() && !shared->Use(database)) {
+		// most clients name master when they were given no database
+		if (!StringUtil::CIEquals(database, "master")) {
+			return false;
 		}
+		login_database.clear();
 	}
 	login_environment = make_uniq<TdsEnvironment>(shared->Context());
 	NoteDatabase(*shared);
+	if (platform && login_database.empty()) {
+		// its session outlives a reset, and so would the last USE
+		login_database = Database();
+	}
 	return true;
 }
 
@@ -209,6 +273,14 @@ void TdsSession::NoteDatabase(const TdsDuckConnection &duck) {
 	if (!database.empty()) {
 		noted_database = std::move(database);
 	}
+}
+
+void TdsSession::ReturnTo(const string &database, const TdsDuckConnection &duck) {
+	if (platform && !StringUtil::CIEquals(Database(), database) && !duck.Use(database)) {
+		// names without a database would be looked for in another one from now on
+		platform->Refuse("the way back to the database \"" + database + "\"", "see the statement before");
+	}
+	NoteDatabase(duck);
 }
 
 void TdsSession::Describe(string &database, bool &runs) {
@@ -253,6 +325,7 @@ void TdsSession::DropTemporary() {
 	    "SELECT 'SEQUENCE ', sequence_name FROM duckdb_sequences() WHERE temporary",
 	    "SELECT 'TYPE ', type_name FROM duckdb_types() WHERE database_name = 'temp' AND NOT internal"};
 	auto &connection = *shared->connection;
+	TdsInternal internal(*shared);
 	for (auto &kind : KINDS) {
 		while (true) {
 			auto names = connection.Query(kind);
@@ -269,8 +342,11 @@ void TdsSession::DropTemporary() {
 	}
 }
 
-void TdsSession::Close() {
+void TdsSession::Close(TdsSessionEnd end) {
 	shared.reset();
+	if (platform) {
+		platform->Close(end);
+	}
 }
 
 //===--------------------------------------------------------------------===//

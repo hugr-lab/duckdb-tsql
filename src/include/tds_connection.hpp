@@ -28,6 +28,8 @@ struct TdsDoorServices {
 
 	shared_ptr<TdsReferences> references;
 	TdsTlsContext tls;
+	//! Decides about the clients. A door keeps the one it started with, or none
+	shared_ptr<TdsPlatform> platform;
 	idx_t login_timeout = 0;
 	//! Connections that have not signed in yet
 	atomic<idx_t> before_login {0};
@@ -63,13 +65,17 @@ public:
 	void Kill();
 	//! From another thread. Nothing before the login and after the end
 	void Describe(vector<TdsClientInfo> &out);
+	//! From another thread, again and again: disconnects a client whose session the platform ended
+	void CheckPlatform();
 
 private:
 	//! A whole message before the login: anyone may send it
 	TdsBytes ReadLoginMessage(TdsPacketType expected, idx_t limit);
 	void SignIn();
 	//! Whether the login may come in. The password is wiped
-	bool CheckPassword(TdsLogin &login);
+	bool CheckPassword(TdsLogin &login, TdsClaims &claims);
+	//! Asks the platform for the client's session. An exception says why there is none
+	shared_ptr<TdsPlatformLink> OpenPlatform(const TdsLogin &login, TdsClaims claims);
 	[[noreturn]] void Refuse(uint32_t number, const string &text, const string &reason);
 	void SendMessage(const TdsBytes &body);
 	void ReadRequests();
@@ -87,6 +93,8 @@ private:
 	//! Whether the client may open MARS sessions
 	bool mars = false;
 	bool signed_in = false;
+	//! The door ends this connection
+	atomic<bool> stopped {false};
 	mutex info_lock;
 	//! While the client is signed in
 	optional<TdsClientInfo> info;

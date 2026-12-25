@@ -119,7 +119,28 @@ string MakeTsqlVerifier(const string &password) {
 	return VERIFIER_PREFIX + Blob::ToBase64(string_t(salt)) + "$" + Blob::ToBase64(string_t(hash));
 }
 
-bool CheckTsqlLogin(ClientContext &context, const string &user, const string &password) {
+static TdsClaims ReadClaims(const Value &value) {
+	TdsClaims result;
+	if (value.IsNull()) {
+		return result;
+	}
+	for (auto &entry : MapValue::GetChildren(value)) {
+		auto &claim = StructValue::GetChildren(entry);
+		vector<string> values;
+		if (!claim[1].IsNull()) {
+			for (auto &element : ListValue::GetChildren(claim[1])) {
+				if (!element.IsNull()) {
+					values.push_back(element.ToString());
+				}
+			}
+		}
+		result.emplace_back(claim[0].ToString(), std::move(values));
+	}
+	return result;
+}
+
+bool CheckTsqlLogin(ClientContext &context, const string &user, const string &password,
+                    optional_ptr<TdsClaims> claims) {
 	// checked against when there is no such login
 	string salt(SALT_SIZE, '\0');
 	string expected(HASH_SIZE, '\0');
@@ -141,6 +162,9 @@ bool CheckTsqlLogin(ClientContext &context, const string &user, const string &pa
 			salt = std::move(found_salt);
 			expected = std::move(found_hash);
 			known = true;
+			if (claims) {
+				*claims = ReadClaims(secret->TryGetValue("claims"));
+			}
 		}
 	});
 	auto hash = Scrypt(password, salt);

@@ -97,7 +97,8 @@ private:
 	//! Every statement of the text with an answer of its own; the last one's DONE is the result
 	Done Statements(const string &text, const vector<TsqlVariable> &variables, const TdsValues &values, TdsDone token,
 	                TdsAnswer &answer);
-	Done Statement(unique_ptr<SQLStatement> statement, const TdsValues &values, TdsAnswer &answer);
+	Done Statement(unique_ptr<SQLStatement> statement, const TdsWritten &written, const TdsValues &values,
+	               TdsAnswer &answer);
 	using submit_t = std::function<unique_ptr<QueryResult>(Connection &)>;
 	Done Execute(Place &place, StatementType type, bool begins_implicitly, const submit_t &submit, TdsAnswer &answer);
 	Done Rows(Place &place, Running &query, unique_ptr<QueryResult> result, StatementType type, TdsAnswer &answer);
@@ -129,9 +130,12 @@ private:
 	//! What a request must not leave behind
 	Done EndRequest(Done done, TdsAnswer &answer);
 
-	void Begin(TdsDuckConnection &duck, const string &name, idx_t levels, TdsAnswer &answer);
-	void Commit(TdsDuckConnection &duck, TdsAnswer &answer);
-	void Rollback(TdsDuckConnection &duck, const string &name, TdsAnswer &answer);
+	//! `written`: the client's statement. Without one the door or the client's library asks for it
+	void Begin(TdsDuckConnection &duck, const string &name, idx_t levels, TdsAnswer &answer,
+	           optional_ptr<const SQLStatement> written = nullptr);
+	void Commit(TdsDuckConnection &duck, TdsAnswer &answer, optional_ptr<const SQLStatement> written = nullptr);
+	void Rollback(TdsDuckConnection &duck, const string &name, TdsAnswer &answer,
+	              optional_ptr<const SQLStatement> written = nullptr);
 	//! DuckDB's transaction is gone: tells the client's library
 	void Ended(TdsDuckConnection &duck, uint8_t change, TdsAnswer &answer);
 	TdsDuckConnection &Own();
