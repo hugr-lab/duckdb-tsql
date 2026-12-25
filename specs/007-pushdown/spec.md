@@ -63,8 +63,10 @@ So two facts must survive an expression: whether it is `max`, and for `max` whet
 - **UPPER, LOWER, LTRIM, RTRIM and REVERSE** keep the type of their argument, `SPACE` is `TSQL_VARCHAR(8000)`.
 - **`varbinary(n)`** gets a type of its own, `TSQL_VARBINARY(n)`: bytes follow the same rule, and `CAST(id AS varbinary(8))` gives the
   bytes of the number, high byte first.
-- **`CAST` to `char(n)` and `nchar(n)`** pads with blanks. This is the one place where padding is repeated: `nchar(10)` without
-  it is error 7347, not a text without blanks. A column never has such a type.
+- **`TSQL_CHAR(n)` and `TSQL_NCHAR(n)`** (the owner, 2026-12-25): what a written `CAST` or `CONVERT` to `char(n)` and `nchar(n)`
+  gives. The text is cut to n and padded with blanks to n (bytes of UTF-8, UTF-16 units), and is sent as `char(n)` and `nchar(n)`.
+  Without the blanks `nchar(10)` is error 7347 at the linked server. Nothing else has these types: texts, columns and results
+  stay `varchar` in UTF-8, and in an expression with another text they are one.
 
 ### Aggregates
 
@@ -141,7 +143,7 @@ unknown hint or escape is an error, never dropped in silence.
 - `money` is `decimal(19, 4)`: `mo / 3` has six digits after the point, not four.
 - `APPROX_COUNT_DISTINCT` is another estimate. Rows that tie in a `TOP` come in our order.
 - `AVG` and `/` of a HUGEINT or an unsigned type have no counterpart and keep DuckDB's types.
-- A blank at the end of a text counts in LIKE and `=`, as everywhere in the door.
+- A blank at the end of a text counts in LIKE and `=`, as everywhere in the door, the blanks of a `TSQL_CHAR(n)` too.
 
 ## Alternatives considered
 
