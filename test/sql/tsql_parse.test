@@ -42,7 +42,7 @@ SELECT Tbl1002.id AS Col1004 FROM capdb.dbo.t1 AS Tbl1002 WHERE ((Tbl1002.create
 query I
 SELECT tsql_transpile($tsql$UPDATE "capdb"."dbo"."t1" set "amount" = CONVERT(numeric(18,4),"amount"+(1.),0)  WHERE "id"=(100)$tsql$)
 ----
-UPDATE capdb.dbo.t1 SET amount = CAST((amount + 1.) AS DECIMAL(18, 4)) WHERE (id = 100)
+UPDATE capdb.dbo.t1 SET amount = CAST(tsql_add(amount, 1.) AS DECIMAL(18, 4)) WHERE (id = 100)
 
 # bracket identifiers
 query I
@@ -102,7 +102,7 @@ SELECT COALESCE(a, 0), CASE  WHEN ((b > 1)) THEN ('x') ELSE 'y' END, length(rtri
 query I
 SELECT tsql_transpile($tsql$WITH outer_cte AS (WITH inner_cte AS (SELECT 1 AS n) SELECT n + 1 AS m FROM inner_cte) SELECT m FROM outer_cte$tsql$)
 ----
-WITH outer_cte AS (WITH inner_cte AS (SELECT 1 AS n) SELECT (n + 1) AS m FROM inner_cte) SELECT m FROM outer_cte
+WITH outer_cte AS (WITH inner_cte AS (SELECT 1 AS n) SELECT tsql_add(n, 1) AS m FROM inner_cte) SELECT m FROM outer_cte
 
 # the number and the default schema of a procedure
 query I

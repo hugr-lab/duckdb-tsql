@@ -216,6 +216,24 @@ void CheckArity(const string &name, const expr_list &args, idx_t min, idx_t max)
 	}
 }
 
+bool IsNumber(const ParsedExpression &expr) {
+	return expr.GetExpressionClass() == ExpressionClass::CONSTANT &&
+	       expr.Cast<ConstantExpression>().GetLiteral().ToValue().type().IsNumeric();
+}
+
+//! a + b joins texts and adds numbers, which only their types tell. Two numbers stay as they are
+expr_ptr MapAddition(FunctionExpression &function) {
+	auto &arguments = function.GetArgumentsMutable();
+	if (!function.IsOperator() || function.FunctionName() != "+" || arguments.size() != 2) {
+		return nullptr;
+	}
+	if (IsNumber(arguments[0].GetExpression()) && IsNumber(arguments[1].GetExpression())) {
+		return nullptr;
+	}
+	return Function("tsql_add", std::move(arguments[0].GetExpressionMutable()),
+	                std::move(arguments[1].GetExpressionMutable()));
+}
+
 //! The DuckDB expression for a T-SQL builtin function, or nullptr when the call stays as it is
 expr_ptr MapFunction(FunctionExpression &function) {
 	auto &qualified = function.GetQualifiedName();
@@ -712,7 +730,8 @@ protected:
 			Variable(expr);
 			break;
 		case ExpressionClass::FUNCTION: {
-			auto mapped = MapFunction(expr->Cast<FunctionExpression>());
+			auto mapped = MapAddition(expr->Cast<FunctionExpression>());
+			mapped = mapped ? std::move(mapped) : MapFunction(expr->Cast<FunctionExpression>());
 			if (mapped) {
 				mapped->SetAlias(expr->GetAlias());
 				expr = std::move(mapped);
