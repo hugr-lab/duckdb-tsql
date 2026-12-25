@@ -101,10 +101,22 @@ void TdsConnection::Refuse(uint32_t number, const string &text, const string &re
 
 void TdsPasswordChecks::Begin(const TdsSocket &socket) {
 	std::unique_lock<mutex> guard(lock);
-	while (running >= MAX_AT_ONCE) {
-		ended.wait_for(guard, std::chrono::milliseconds(socket.NextWait()));
+	const auto ticket = next_ticket++;
+	waiting.insert(ticket);
+	try {
+		// without an order the first to come could wait until its deadline while later ones pass
+		while (running >= MAX_AT_ONCE || *waiting.begin() != ticket) {
+			ended.wait_for(guard, std::chrono::milliseconds(socket.NextWait()));
+		}
+	} catch (...) {
+		waiting.erase(ticket);
+		ended.notify_all();
+		throw;
 	}
+	waiting.erase(ticket);
 	running++;
+	// the next one may have a turn as well
+	ended.notify_all();
 }
 
 void TdsPasswordChecks::End() {
@@ -112,7 +124,7 @@ void TdsPasswordChecks::End() {
 		lock_guard<mutex> guard(lock);
 		running--;
 	}
-	ended.notify_one();
+	ended.notify_all();
 }
 
 bool TdsConnection::CheckPassword(TdsLogin &login, TdsClaims &claims) {

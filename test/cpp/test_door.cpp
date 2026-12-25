@@ -24,6 +24,7 @@
 #include "duckdb/parser/peg/transformer/peg_transformer.hpp"
 #include "duckdb/parser/statement/multi_statement.hpp"
 #include "duckdb/parser/statement/set_statement.hpp"
+#include "tds_connection.hpp"
 #include "tds_login.hpp"
 #include "tds_platform.hpp"
 #include "tds_session.hpp"
@@ -967,7 +968,51 @@ static void TestLogin() {
 	      "the log has no passwords");
 }
 
+//! Who comes back for another turn does not pass one who waits: with that the first clients of many ran out of time
+static void TestPasswordTurns() {
+	Server server;
+	auto socket = Dial(server.port);
+	TdsPasswordChecks checks;
+	for (idx_t i = 0; i < TdsPasswordChecks::MAX_AT_ONCE; i++) {
+		checks.Begin(*socket);
+	}
+	for (idx_t i = 0; i < 5; i++) {
+		atomic<bool> had_turn {false};
+		std::thread waiting([&] {
+			checks.Begin(*socket);
+			had_turn = true;
+			checks.End();
+		});
+		std::this_thread::sleep_for(std::chrono::milliseconds(100));
+		checks.End();
+		checks.Begin(*socket);
+		const bool in_order = had_turn;
+		checks.End();
+		waiting.join();
+		checks.Begin(*socket);
+		Check(in_order, "the one who waited has the first turn");
+		if (!in_order) {
+			break;
+		}
+	}
+	// one who gives up leaves the queue
+	auto gone = Dial(server.port);
+	std::thread leaving([&] {
+		try {
+			checks.Begin(*gone);
+			Check(false, "a turn for a killed socket");
+		} catch (std::exception &) {
+		}
+	});
+	std::this_thread::sleep_for(std::chrono::milliseconds(100));
+	gone->Kill();
+	leaving.join();
+	checks.End();
+	checks.Begin(*socket);
+}
+
 static void TestPasswords() {
+	TestPasswordTurns();
 	const idx_t at_once = 4;
 	// the quickest of a few: a busy machine must not make the limit look broken
 	double check = 1000;
