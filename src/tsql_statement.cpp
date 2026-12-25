@@ -1,4 +1,5 @@
 #include "tsql_statement.hpp"
+#include "tds_session.hpp"
 #include "tsql_dialect.hpp"
 #include "tsql_variables.hpp"
 
@@ -55,6 +56,21 @@ vector<TsqlArgument> Arguments(PEGTransformer &transformer, ParseResult &parse_r
 	return result;
 }
 
+//! What the dialect says of a place in the text has to hold for the query around it, so as many spaces stand before
+//! the text as in the query. A door's client knows nothing of that query: there the places are those in its text
+vector<unique_ptr<SQLStatement>> ParseText(ClientContext &context, const string &text, idx_t offset) {
+	if (!door::TdsConnectionState::Get(context)) {
+		return TsqlParse(context, string(offset, ' ') + text);
+	}
+	try {
+		return TsqlParse(context, text);
+	} catch (std::exception &ex) {
+		ErrorData error(ex);
+		error.AddErrorLocation(text);
+		error.Throw();
+	}
+}
+
 // TsqlStatement <- 'TSQL' StringLiteral Parens(List(TsqlArgument))?
 arena_ptr<TransformResultValue> FinalizeStatement(PEGTransformer &transformer, ParseResult &parse_result) {
 	if (!transformer.options.context) {
@@ -70,8 +86,7 @@ arena_ptr<TransformResultValue> FinalizeStatement(PEGTransformer &transformer, P
 	auto text = transformer.Transform<string>(literal);
 	auto &arguments_pr = list.Child<OptionalParseResult>(2);
 
-	// as many spaces as stand before the text: what the dialect says of a place in it holds for the whole query
-	auto statements = TsqlParse(context, string(TextOffset(transformer, literal), ' ') + text);
+	auto statements = ParseText(context, text, TextOffset(transformer, literal));
 	if (arguments_pr.HasResult()) {
 		auto arguments = Arguments(transformer, arguments_pr.GetResult());
 		for (auto &statement : statements) {
@@ -137,6 +152,15 @@ public:
 };
 
 } // namespace
+
+string TsqlStatementOf(const string &text) {
+	string tag = "$tsql$";
+	// the end of the text may be the beginning of the tag
+	for (idx_t i = 0; (text + tag).find(tag) != text.size(); i++) {
+		tag = "$tsql" + to_string(i) + "$";
+	}
+	return "TSQL " + tag + text + tag;
+}
 
 void RegisterTsqlStatement(ExtensionLoader &loader) {
 	auto &db = loader.GetDatabaseInstance();

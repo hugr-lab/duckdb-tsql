@@ -6,6 +6,8 @@
 #include "tsql_row_stream.hpp"
 
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/parser/expression/cast_expression.hpp"
+#include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/parser/statement/call_statement.hpp"
@@ -40,7 +42,7 @@ optional_ptr<const TdsArgument> FindArgument(const TdsCall &call, idx_t position
 const TdsArgument &RequireArgument(const TdsCall &call, idx_t position, const string &name) {
 	auto result = FindArgument(call, position, name);
 	if (!result) {
-		throw TdsError(201, "Procedure or function '" + call.SystemProcedure() + "' expects parameter '@" + name +
+		throw TdsError(201, "Procedure or function '" + call.system_procedure + "' expects parameter '@" + name +
 		                        "', which was not supplied.");
 	}
 	return *result;
@@ -59,12 +61,12 @@ string RequireText(const TdsCall &call, idx_t position, const string &name) {
 }
 
 //! The declarations may be missing or NULL
-vector<TsqlVariable> Variables(const TdsCall &call, idx_t position) {
+vector<TsqlVariable> Variables(const TsqlGrammars &grammars, const TdsCall &call, idx_t position) {
 	auto argument = FindArgument(call, position, "params");
 	if (!argument || argument->value.IsNull()) {
 		return {};
 	}
-	return ParseTsqlVariables(argument->value.ToString());
+	return ParseTsqlVariables(grammars, argument->value.ToString());
 }
 
 int32_t RequireHandle(const TdsCall &call) {
@@ -75,6 +77,11 @@ int32_t RequireHandle(const TdsCall &call) {
 
 [[noreturn]] void ThrowNoHandle(int32_t handle) {
 	throw TdsError(8179, "Could not find prepared statement with handle " + to_string(handle) + ".");
+}
+
+//! A name of the client as T-SQL reads it back
+string InBrackets(const string &name) {
+	return "[" + StringUtil::Replace(name, "]", "]]") + "]";
 }
 
 //! What DuckDB prepares. The rest runs from its text each time
@@ -136,6 +143,51 @@ bool IsSystemCall(const CallStatement &statement) {
 	return !TdsCall::SystemProcedure(function.GetQualifiedName().Name().GetIdentifierName()).empty();
 }
 
+void WithText(const string &text, const std::function<void()> &run) {
+	try {
+		run();
+	} catch (TdsDisconnect &) {
+		throw;
+	} catch (TdsError &) {
+		throw;
+	} catch (std::exception &ex) {
+		ErrorData error(ex);
+		error.AddErrorLocation(text);
+		error.Throw();
+	}
+}
+
+void CheckDeclared(const SQLStatement &statement, const vector<TsqlVariable> &variables) {
+	if (statement.named_param_map.empty()) {
+		return;
+	}
+	identifier_set_t declared;
+	for (auto &variable : variables) {
+		declared.insert(Identifier(variable.name));
+	}
+	for (auto &parameter : statement.named_param_map) {
+		if (declared.find(parameter.first) == declared.end()) {
+			throw TdsError(137, "Must declare the scalar variable \"@" + parameter.first.GetIdentifierName() + "\".");
+		}
+	}
+}
+
+void DescribeVariables(SQLStatement &statement, const vector<TsqlVariable> &variables,
+                       optional_ptr<vector<string>> undeclared) {
+	if (!undeclared) {
+		CheckDeclared(statement, variables);
+	}
+	vector<TsqlArgument> arguments;
+	for (auto &variable : variables) {
+		TsqlArgument argument;
+		argument.name = Identifier(variable.name);
+		argument.value = make_uniq<CastExpression>(variable.type, ConstantExpression::FromValue(Value()));
+		arguments.push_back(std::move(argument));
+	}
+	TsqlReplaceVariables(statement, arguments, undeclared);
+	TsqlNumberParameters(statement);
+}
+
 TdsValues UsedValues(const identifier_map_t<idx_t> &parameters, const TdsValues &values) {
 	TdsValues result;
 	for (auto &value : values) {
@@ -162,7 +214,7 @@ TdsWorker::Done TdsWorker::Calls(const vector<TdsCall> &calls, TdsAnswer &answer
 	}
 	for (; next < calls.size(); next++) {
 		// the client takes a reset for done whatever became of the call before
-		if (calls[next].SystemProcedure() == RESET_PROCEDURE) {
+		if (calls[next].system_procedure == RESET_PROCEDURE) {
 			Reset(false, answer);
 			break;
 		}
@@ -191,14 +243,14 @@ TdsWorker::Done TdsWorker::Call(const TdsCall &call, TdsAnswer &answer) {
 	});
 	error = error == 0 ? status : error;
 	answer.tokens.WriteReturnStatus(UnsafeNumericCast<int32_t>(error));
-	if (IsPrepared(call.SystemProcedure())) {
+	if (IsPrepared(call.system_procedure)) {
 		answer.tokens.WriteHandle(handle);
 	}
 	return {error == 0 ? uint16_t(0) : TDS_DONE_ERROR, COMMAND_CALL, 0, TdsDone::PROCEDURE};
 }
 
 uint32_t TdsWorker::Procedure(const TdsCall &call, optional<int32_t> &handle, TdsAnswer &answer) {
-	auto name = call.SystemProcedure();
+	auto &name = call.system_procedure;
 	statement_type = StatementType::INVALID_STATEMENT;
 	if (name.empty()) {
 		CallByName(call, answer);
@@ -212,7 +264,7 @@ uint32_t TdsWorker::Procedure(const TdsCall &call, optional<int32_t> &handle, Td
 		auto text = TextOf(call.arguments[0], "statement");
 		vector<TsqlVariable> variables;
 		if (call.arguments.size() > 1 && !call.arguments[1].value.IsNull()) {
-			variables = ParseTsqlVariables(call.arguments[1].value.ToString());
+			variables = ParseTsqlVariables(session.grammars, call.arguments[1].value.ToString());
 		}
 		ExecuteText(text, variables, BindTdsArguments(variables, call.arguments, 2), answer);
 	} else if (IsPrepared(name)) {
@@ -232,10 +284,10 @@ uint32_t TdsWorker::Procedure(const TdsCall &call, optional<int32_t> &handle, Td
 		}
 	} else if (name == "sp_describe_first_result_set") {
 		auto text = RequireText(call, 0, "tsql");
-		DescribeResult(text, Variables(call, 1), answer);
+		DescribeResult(text, Variables(session.grammars, call, 1), answer);
 	} else if (name == "sp_describe_undeclared_parameters") {
 		auto text = RequireText(call, 0, "tsql");
-		DescribeParameters(text, Variables(call, 1), answer);
+		DescribeParameters(text, Variables(session.grammars, call, 1), answer);
 	} else {
 		throw TdsError(50000, "Server cursors are not supported (" + name + ").");
 	}
@@ -249,10 +301,10 @@ uint32_t TdsWorker::PrepareCall(const TdsCall &call, optional<int32_t> &handle, 
 	}
 	auto prepared = make_shared_ptr<TdsPrepared>();
 	RequireArgument(call, 1, "params");
-	prepared->variables = Variables(call, 1);
+	prepared->variables = Variables(session.grammars, call, 1);
 	prepared->text = RequireText(call, 2, "stmt");
 	TdsValues values;
-	const bool executes = call.SystemProcedure() == "sp_prepexec";
+	const bool executes = call.system_procedure == "sp_prepexec";
 	if (executes) {
 		values = BindTdsArguments(prepared->variables, call.arguments, 3);
 	}
@@ -276,7 +328,14 @@ void TdsWorker::ExecuteText(const string &text, const vector<TsqlVariable> &vari
 
 //! A procedure of DuckDB's own or of another extension: EXEC <name> with the arguments as variables
 void TdsWorker::CallByName(const TdsCall &call, TdsAnswer &answer) {
-	auto text = "EXEC " + call.procedure.substr(0, call.procedure.find(';'));
+	if (call.name.Name().empty()) {
+		throw TdsError(2812, "Could not find stored procedure '" + call.procedure + "'.");
+	}
+	string text = "EXEC ";
+	for (auto &qualifier : {call.name.Catalog(), call.name.Schema()}) {
+		text += qualifier.empty() ? "" : InBrackets(qualifier.GetIdentifierName()) + ".";
+	}
+	text += InBrackets(call.name.Name().GetIdentifierName());
 	vector<TsqlVariable> variables;
 	TdsValues values;
 	for (idx_t i = 0; i < call.arguments.size(); i++) {
@@ -291,8 +350,8 @@ void TdsWorker::CallByName(const TdsCall &call, TdsAnswer &answer) {
 		variable.name = "tsql_argument_" + to_string(i);
 		variable.type = argument.value.type();
 		text += (variables.empty() ? " " : ", ");
-		text += (argument.name.empty() ? "" : "@" + argument.name + " = ") + "@" + variable.name;
-		values.emplace(Identifier(variable.name), BoundParameterData(argument.value));
+		text += (argument.name.empty() ? "" : InBrackets("@" + argument.name) + " = ") + "@" + variable.name;
+		values.emplace(Identifier(variable.name), BoundParameterData(argument.value, variable.type));
 		variables.push_back(std::move(variable));
 	}
 	ExecuteText(text, variables, values, answer);
@@ -302,7 +361,8 @@ TdsCall TdsWorker::CallOf(CallStatement &statement, const TdsValues &values, Tds
 	auto &function = statement.function->Cast<FunctionExpression>();
 	TdsCall result;
 	result.procedure = function.GetQualifiedName().Name().GetIdentifierName();
-	if (result.SystemProcedure() == RESET_PROCEDURE) {
+	result.system_procedure = TdsCall::SystemProcedure(result.procedure);
+	if (result.system_procedure == RESET_PROCEDURE) {
 		throw TdsError(50000, "sp_reset_connection is only for the client's library.");
 	}
 	auto &arguments = function.GetArgumentsMutable();
@@ -347,9 +407,9 @@ TdsPlan &TdsWorker::Plan(TdsDuckConnection &duck, int32_t handle, const shared_p
 	if (entry != duck.plans.end()) {
 		return entry->second;
 	}
-	auto statements = TsqlParse(duck.Context(), prepared->text);
+	auto statements = duck.Read(prepared->text);
 	for (auto &statement : statements) {
-		TsqlDeclareVariables(*statement, prepared->variables);
+		CheckDeclared(*statement, prepared->variables);
 	}
 	unique_ptr<PreparedStatement> plan;
 	bool begins_implicitly = false;
@@ -379,10 +439,15 @@ void TdsWorker::ExecutePrepared(int32_t handle, const shared_ptr<const TdsPrepar
 		auto &plan = Plan(*place.duck, handle, prepared);
 		ready = handle;
 		if (!values) {
-			if (plan.statement &&
-			    plan.statement->GetStatementProperties().return_type == StatementReturnType::QUERY_RESULT) {
-				TdsRowStream encoder(plan.statement->GetTypes(), Names(plan.statement->GetNames()), utf8);
-				encoder.WriteHeader(answer.tokens.bytes);
+			vector<LogicalType> types;
+			vector<string> names;
+			if (plan.statement) {
+				auto statements = place.duck->Read(prepared->text);
+				DescribeVariables(*statements[0], prepared->variables);
+				Columns(*place.duck, std::move(statements[0]), types, names);
+			}
+			if (!types.empty()) {
+				TdsRowStream(types, names, utf8).WriteHeader(answer.tokens.bytes);
 				answer.tokens.WriteDone(TDS_DONE_MORE | TDS_DONE_COUNT, COMMAND_SELECT, 0, TdsDone::IN_PROCEDURE);
 			}
 			return;
@@ -450,13 +515,12 @@ void TdsWorker::DescribeResult(const string &text, const vector<TsqlVariable> &v
 			return;
 		}
 		CheckDoomed(*place.duck);
-		auto &context = place.duck->Context();
-		auto statements = TsqlParse(context, text);
+		auto statements = place.duck->Read(text);
 		for (auto &statement : statements) {
-			TsqlDeclareVariables(*statement, variables);
+			DescribeVariables(*statement, variables);
 		}
 		for (idx_t i = 0; i < statements.size() && types.empty(); i++) {
-			Columns(*place.duck, std::move(statements[i]), types, names);
+			WithText(text, [&] { Columns(*place.duck, std::move(statements[i]), types, names); });
 		}
 	}
 	WriteTable(DescribeTdsResult(types, names, utf8), answer);
@@ -472,12 +536,12 @@ void TdsWorker::DescribeParameters(const string &text, const vector<TsqlVariable
 		}
 		CheckDoomed(*place.duck);
 		auto &context = place.duck->Context();
-		auto statements = TsqlParse(context, text);
+		auto statements = place.duck->Read(text);
 		identifier_set_t seen;
 		Running query(*this, *place.duck->connection);
 		for (auto &statement : statements) {
 			vector<string> undeclared;
-			TsqlDeclareVariables(*statement, variables, &undeclared);
+			DescribeVariables(*statement, variables, &undeclared);
 			for (auto &name : undeclared) {
 				if (!seen.insert(Identifier(name)).second) {
 					throw TdsError(11508, "The undeclared parameter '@" + name +
@@ -488,7 +552,8 @@ void TdsWorker::DescribeParameters(const string &text, const vector<TsqlVariable
 				continue;
 			}
 			statement_type = statement->type;
-			auto signature = context.BindStatement(std::move(statement));
+			StatementSignature signature;
+			WithText(text, [&] { signature = context.BindStatement(std::move(statement)); });
 			for (auto &name : undeclared) {
 				auto type = LogicalType(LogicalTypeId::UNKNOWN);
 				for (auto &parameter : signature.parameters) {

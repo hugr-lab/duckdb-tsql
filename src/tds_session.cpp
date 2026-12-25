@@ -2,12 +2,14 @@
 
 #include "tds_login.hpp"
 #include "tds_worker.hpp"
+#include "tsql_statement.hpp"
 
 #include "duckdb/common/sql_identifier.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/main/valid_checker.hpp"
+#include "duckdb/parser/statement/multi_statement.hpp"
 #include "duckdb/transaction/meta_transaction.hpp"
 
 #include <chrono>
@@ -97,6 +99,19 @@ TdsPlan &TdsDuckConnection::AddPlan(int32_t handle, const shared_ptr<const TdsPr
 	return result;
 }
 
+vector<unique_ptr<SQLStatement>> TdsDuckConnection::Read(const string &text) const {
+	auto statements = connection->ExtractStatements(TsqlStatementOf(text));
+	if (statements.size() == 1 && statements[0]->type == StatementType::MULTI_STATEMENT) {
+		// without a text of their own: all of it with each of thousands would be too much
+		return std::move(statements[0]->Cast<MultiStatement>().statements);
+	}
+	for (auto &statement : statements) {
+		statement->query = text;
+		statement->stmt_location = QueryLocation(0, text.size());
+	}
+	return statements;
+}
+
 bool TdsDuckConnection::Doomed() const {
 	auto &transaction = Context().transaction;
 	return InTransaction() && transaction.HasActiveTransaction() &&
@@ -159,6 +174,7 @@ unique_ptr<TdsDuckConnection> TdsSession::ConnectBeside() {
 bool TdsSession::SignIn(const string &login_p, const string &password) {
 	login = login_p;
 	shared = Connect(0);
+	grammars = TsqlGrammars(shared->Context());
 	return CheckTsqlLogin(shared->Context(), login, password);
 }
 
@@ -348,10 +364,17 @@ bool TdsSession::TryExclusive(TdsWorker &worker) {
 	}
 }
 
-bool TdsSession::TakeTurn(TdsWorker &worker, bool interrupts, const stop_t &stop) {
+bool TdsSession::TakeTurn(TdsWorker &worker, const std::function<bool()> &interrupts, const stop_t &stop) {
 	std::unique_lock<mutex> guard(lock);
+	optional<bool> interrupting;
 	auto stop_or_interrupt = [&] {
-		if (interrupts && turn) {
+		if (turn && !interrupting) {
+			// it may read a text
+			guard.unlock();
+			interrupting = interrupts();
+			guard.lock();
+		}
+		if (turn && *interrupting) {
 			turn->Interrupt();
 		}
 		return stop();

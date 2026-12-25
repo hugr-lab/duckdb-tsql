@@ -20,6 +20,7 @@
 #include "tds_login.hpp"
 #include "tds_socket.hpp"
 #include "tds_wire.hpp"
+#include "tsql_dialect.hpp"
 #include "tsql_extension.hpp"
 #include "tsql_variables.hpp"
 
@@ -1440,6 +1441,13 @@ static void TestMars() {
 		std::this_thread::sleep_for(std::chrono::milliseconds(50));
 		Check(mars.Batch(1, "ROLLBACK").environment == vector<string> {"10"}, "in T-SQL too");
 		mars.ReadAnswer(0);
+		mars.Transaction(1, 5);
+		mars.SendBatch(0, LONG_QUERY);
+		std::this_thread::sleep_for(std::chrono::milliseconds(50));
+		Check(Seconds([&] { mars.Batch(1, "/* undo */ IF @@TRANCOUNT > 0 ROLLBACK"); }) < 5 &&
+		          mars.client.descriptor == 0,
+		      "however it is written");
+		mars.ReadAnswer(0);
 		// a closed session is no pending request (3981), but closing it during its query is a cancel (3930)
 		for (idx_t i = 0; i < 50; i++) {
 			const bool sends_rows = i % 2 == 0;
@@ -1632,9 +1640,13 @@ static void TestDescriptors() {
 }
 
 static void TestDeclarations() {
-	auto types = [](const string &text) {
+	DuckDB db(nullptr);
+	db.LoadStaticExtension<TsqlExtension>();
+	Connection connection(db);
+	const TsqlGrammars grammars(*connection.context);
+	auto types = [&](const string &text) {
 		string result;
-		for (auto &variable : ParseTsqlVariables(text)) {
+		for (auto &variable : ParseTsqlVariables(grammars, text)) {
 			result += variable.name + " " + variable.type.ToString() +
 			          (variable.default_value ? "=" + variable.default_value->ToString() : "") + ";";
 		}
@@ -1652,6 +1664,8 @@ static void TestDeclarations() {
 	      "a TIMESTAMP_S;b TIMESTAMP;c TIMESTAMP;d DATE;e TIME;f TIMESTAMP WITH TIME ZONE;");
 	check("@a uniqueidentifier, @b varbinary(max), @c [sys].[int], @имя sysname",
 	      "a UUID;b BLOB;c INTEGER;имя VARCHAR;");
+	check("@a double precision, @b AS int, /* c */ @c int -- d", "a DOUBLE;b INTEGER;c INTEGER;");
+	check("@a varchar(5) = abc, @b varchar(5) = N'NULL', @c int=-1", "a VARCHAR=abc;b VARCHAR=NULL;c INTEGER=-1;");
 	check("@a int = 7, @b nvarchar(5) = N'it''s', @c int = NULL, @d int = -1",
 	      "a INTEGER=7;b VARCHAR=it's;c INTEGER=NULL;d INTEGER=-1;");
 
@@ -1664,8 +1678,10 @@ static void TestDeclarations() {
 		}
 		Check(found == number, text + ": " + to_string(found));
 	};
-	for (auto text : {"a int", "@a", "@", "@a int,", "@a int @b int", "@a int(", "@a varchar(x)", "@a [int",
-	                  "@a int = ", "@a int = 'x", "@a int, , @b int", "@a decimal(-1)"}) {
+	for (auto text :
+	     {"a int", "@a", "@", "@a int,", "@a int @b int", "@a int(", "@a varchar(x)", "@a [int",
+	      "@a int = ", "@a int = 'x", "@a int, , @b int", "@a int; DROP TABLE t", "SELECT 1", "@a int SELECT 1",
+	      "@a int; @b int", "@a decimal(-1)", "@a decimal(5,)", "@a decimal()", "@a decimal(5,2,1)"}) {
 		refused(text, 102);
 	}
 	refused("@a int, @A int", 134);
@@ -1733,6 +1749,47 @@ static void TestCalls() {
 		fails(Rpc("nosuch").Add(1), 2812, "an unknown procedure");
 		fails(Rpc(2), 50000, "a cursor");
 		Check(client.Batch("SELECT @a AS x").errors == numbers {137}, "a variable of a batch");
+	}
+	{
+		// the declared type wins over what the value is compared with
+		client.Batch("CREATE TABLE typed(x int); INSERT INTO typed VALUES (1), (2)");
+		Check(client.Call(sql("SELECT x FROM typed WHERE x = @a", "@a decimal(5,2)").Add("1.50")).rows == 0,
+		      "a decimal and an int");
+		Check(client.Call(sql("SELECT coalesce(@a, 'none') AS x", "@a nvarchar(5)").AddNull("@a")).values ==
+		          texts {"none"},
+		      "a NULL of a text");
+		// whatever is in a text stays in it
+		for (string text : {"SELECT '$tsql$' AS x", "SELECT '$tsql$ $tsql0$' AS x --$tsql", "SELECT '$' AS x --$"}) {
+			auto answer = client.Batch(text);
+			Check(answer.rows == 1 && answer.errors.empty(), text + ": " + answer.error_text);
+		}
+		// the place of an error is the one in the client's text
+		auto wrong = [&](const string &text, const string &line, const string &mark) {
+			auto answer = client.Batch(text);
+			Check(answer.errors.size() == 1 && StringUtil::EndsWith(answer.error_text, line + "\n" + mark),
+			      text + ": " + answer.error_text);
+		};
+		wrong("SELECT nosuch FROM typed", "LINE 1: SELECT nosuch FROM typed", "               ^^^^^^");
+		wrong("SELECT 1 FROM typed WHERE", "LINE 1: SELECT 1 FROM typed WHERE", "                            ^^^^^");
+		wrong("SET NOCOUNT OFF\nSELECT nosuch FROM typed", "LINE 2: SELECT nosuch FROM typed", "               ^^^^^^");
+	}
+	{
+		// a name is what EXEC reads, and nothing after it
+		client.Batch("CREATE MACRO twice(a, b := 2) AS TABLE SELECT (a * b)::INTEGER AS x");
+		for (auto name : {"twice", "[twice]", "main.twice", "[memory].[main].[twice];1", "memory..twice"}) {
+			auto answer = client.Call(Rpc(name).Add(21));
+			Check(answer.values == texts {"42"}, string(name) + ": " + answer.error_text);
+		}
+		Check(client.Call(Rpc("twice").Add(5, "@b").Add(3, "@a")).values == texts {"15"}, "by the names of arguments");
+		for (auto name : {"twice 1; DROP TABLE typed", "twice; DROP TABLE typed", "", "[twice", "twice @a = 1,"}) {
+			fails(Rpc(name).Add(1), 2812, string("no name: ") + name);
+		}
+		Check(client.Call(Rpc("twice --").Add(4)).values == texts {"8"}, "a comment hides no argument");
+		auto injected = client.Call(Rpc("twice").Add(1, "@a = 1; DROP TABLE typed --"));
+		Check(injected.errors.size() == 1 && client.Batch("SELECT x FROM typed").rows == 2, "the name of an argument");
+		for (auto name : {"master..sp_executesql", "[SP_EXECUTESQL]", "\"sys\".sp_executesql;1"}) {
+			Check(client.Call(Rpc(name).Add("SELECT 3::INTEGER AS x")).values == texts {"3"}, name);
+		}
 	}
 	{
 		// the next call runs whatever became of the one before

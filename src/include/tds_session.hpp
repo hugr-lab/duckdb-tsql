@@ -1,6 +1,7 @@
 #pragma once
 
 #include "tds_wire.hpp"
+#include "tsql_dialect.hpp"
 #include "tsql_variables.hpp"
 
 #include "duckdb.hpp"
@@ -96,6 +97,8 @@ struct TdsDuckConnection {
 	bool InTransaction() const {
 		return state->transactions > 0;
 	}
+	//! The statements of a client's text
+	vector<unique_ptr<SQLStatement>> Read(const string &text) const;
 	//! After an error a transaction can only be rolled back
 	bool Doomed() const;
 	string Database() const;
@@ -172,14 +175,15 @@ private:
 	//! No request may begin until EndExclusive. False when others run already, but for closed MARS sessions it waits
 	bool TryExclusive(TdsWorker &worker);
 	//! The shared connection runs one query at a time
-	//! `interrupts`: whoever has the turn is stopped
-	bool TakeTurn(TdsWorker &worker, bool interrupts, const stop_t &stop);
+	//! `interrupts`: whether whoever has the turn is stopped. Asked only when somebody has it
+	bool TakeTurn(TdsWorker &worker, const std::function<bool()> &interrupts, const stop_t &stop);
 	void EndTurn();
 	bool Wait(std::unique_lock<mutex> &guard, const stop_t &stop, const std::function<bool()> &ready);
 
 private:
 	shared_ptr<TdsReferences> references;
 	string login;
+	TsqlGrammars grammars;
 	//! What the client asked for at its login
 	string login_database;
 	unique_ptr<TdsEnvironment> login_environment;

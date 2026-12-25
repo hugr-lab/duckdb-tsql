@@ -138,3 +138,25 @@ only through a door
 
 statement ok
 TSQL $$SET IMPLICIT_TRANSACTIONS OFF$$
+
+# "text" keeps the places of errors, and quotes inside brackets and comments are not strings
+statement ok
+TSQL $$SET QUOTED_IDENTIFIER OFF$$
+
+query II
+TSQL $$SELECT "it's ""x""", [a"b] /* " */ FROM (SELECT 1 AS [a"b]) t -- "$$
+----
+it's "x"	1
+
+statement error
+TSQL $$SELECT "it's", nosuch FROM (SELECT 1 AS x) t$$
+----
+<REGEX>:.*\n {30}\^.*
+
+statement ok
+TSQL $$SET QUOTED_IDENTIFIER ON$$
+
+statement error
+TSQL $$SELECT [a FROM t$$
+----
+unterminated

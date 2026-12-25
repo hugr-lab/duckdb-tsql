@@ -21,19 +21,21 @@ struct TsqlRewrittenText {
 //!   dbo.#t, tempdb..#t    -> "#t"             a temporary table has no schema of its own
 //!   @v, @@g, #t, ##t      -> "@v", "@@g", "#t" regular identifiers that start with @ or # in T-SQL
 //!   0x1F                  -> from_hex('1F')    binary literal
-TsqlRewrittenText TsqlRewriteSource(const string &sql);
-
-//! After SET QUOTED_IDENTIFIER OFF "text" is a string: rewritten to 'text'. The option holds from where it is set, and
-//! `quoted_identifier` is its value before the batch
-string TsqlRewriteQuotes(const string &sql, bool quoted_identifier);
+//!   "text"                -> 'text'            after SET QUOTED_IDENTIFIER OFF, from where it is set;
+//!                                             `quoted_identifier` is the option before the text
+TsqlRewrittenText TsqlRewriteSource(const string &sql, bool quoted_identifier);
 
 //! DuckDB's tokenizer over the rewritten text, with token offsets mapped back to the T-SQL source
 class TsqlTokenizer : public Tokenizer {
 public:
-	explicit TsqlTokenizer(const PEGKeywordHelper &keyword_helper) : Tokenizer(keyword_helper) {
+	TsqlTokenizer(const PEGKeywordHelper &keyword_helper, bool quoted_identifier_p)
+	    : Tokenizer(keyword_helper), quoted_identifier(quoted_identifier_p) {
 	}
 
 	bool TokenizeInput(TokenizerBehavior &behavior) const override;
+
+private:
+	const bool quoted_identifier;
 };
 
 } // namespace duckdb

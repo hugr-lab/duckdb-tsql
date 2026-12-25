@@ -713,46 +713,10 @@ protected:
 	}
 };
 
-class VariableDeclarer : public StatementWalk {
-public:
-	VariableDeclarer(const vector<TsqlVariable> &variables_p, optional_ptr<vector<string>> undeclared_p)
-	    : variables(variables_p), undeclared(undeclared_p) {
-	}
-
-	//! The parameters met, numbered as the parser does
-	identifier_map_t<idx_t> parameters;
-
-protected:
-	void Visit(expr_ptr &expr) override {
-		if (expr->GetExpressionClass() != ExpressionClass::PARAMETER) {
-			return;
-		}
-		auto identifier = expr->Cast<ParameterExpression>().Identifier();
-		auto &name = identifier.GetIdentifierName();
-		parameters.emplace(identifier, parameters.size() + 1);
-		for (auto &variable : variables) {
-			if (StringUtil::CIEquals(variable.name, name)) {
-				auto alias = expr->GetAlias();
-				expr->ClearAlias();
-				expr = make_uniq<CastExpression>(variable.type, std::move(expr));
-				expr->SetAlias(alias);
-				return;
-			}
-		}
-		if (!undeclared) {
-			throw door::TdsError(137, "Must declare the scalar variable \"@" + name + "\".");
-		}
-		undeclared->push_back(name);
-	}
-
-private:
-	const vector<TsqlVariable> &variables;
-	optional_ptr<vector<string>> undeclared;
-};
-
 class VariableReplacer : public StatementWalk {
 public:
-	explicit VariableReplacer(const vector<TsqlArgument> &arguments_p) : arguments(arguments_p) {
+	VariableReplacer(const vector<TsqlArgument> &arguments_p, optional_ptr<vector<string>> undeclared_p)
+	    : arguments(arguments_p), undeclared(undeclared_p) {
 	}
 
 protected:
@@ -769,11 +733,15 @@ protected:
 				return;
 			}
 		}
-		throw ParserException("Must declare the scalar variable \"@%s\".", name.GetIdentifierName());
+		if (!undeclared) {
+			throw ParserException("Must declare the scalar variable \"@%s\".", name.GetIdentifierName());
+		}
+		undeclared->push_back(name.GetIdentifierName());
 	}
 
 private:
 	const vector<TsqlArgument> &arguments;
+	optional_ptr<vector<string>> undeclared;
 };
 
 class ParameterCounter : public StatementWalk {
@@ -790,15 +758,9 @@ protected:
 
 } // namespace
 
-void TsqlDeclareVariables(SQLStatement &statement, const vector<TsqlVariable> &variables,
+void TsqlReplaceVariables(SQLStatement &statement, const vector<TsqlArgument> &arguments,
                           optional_ptr<vector<string>> undeclared) {
-	VariableDeclarer declarer(variables, undeclared);
-	declarer.Statement(statement);
-	statement.named_param_map = std::move(declarer.parameters);
-}
-
-void TsqlReplaceVariables(SQLStatement &statement, const vector<TsqlArgument> &arguments) {
-	VariableReplacer replacer(arguments);
+	VariableReplacer replacer(arguments, undeclared);
 	replacer.Statement(statement);
 }
 

@@ -231,12 +231,20 @@ bool BeginsImplicitly(const SQLStatement &statement) {
 
 namespace {
 
+bool IsRollback(const SQLStatement &statement) {
+	return statement.type == StatementType::TRANSACTION_STATEMENT &&
+	       statement.Cast<TransactionStatement>().info->type == TransactionType::ROLLBACK;
+}
+
 //! ROLLBACK, or IF @@TRANCOUNT > 0 ROLLBACK
-bool StartsWithRollback(const string &text) {
-	auto start = StringUtil::Upper(text.substr(0, 64));
-	StringUtil::LTrim(start);
-	return StringUtil::StartsWith(start, "ROLLBACK") ||
-	       (StringUtil::StartsWith(start, "IF") && StringUtil::Contains(start, "ROLLBACK"));
+bool StartsWithRollback(const TsqlGrammars &grammars, const string &text) {
+	try {
+		auto statements = TsqlRead(grammars.batch, text);
+		return !statements.empty() && IsRollback(*statements[0]);
+	} catch (std::exception &) {
+		// the error is for the one who runs it
+		return false;
+	}
 }
 
 void RunTransactionStatement(TdsDuckConnection &duck, TransactionType type) {
@@ -362,7 +370,8 @@ void TdsWorker::Run(TdsRequest &request, bool utf8_p, TdsAnswer &answer) {
 	// a linked server appends it to the call before
 	bool calls_reset = false;
 	for (auto &call : request.calls) {
-		calls_reset = calls_reset || call.SystemProcedure() == RESET_PROCEDURE;
+		call.ReadName(session.grammars);
+		calls_reset = calls_reset || call.system_procedure == RESET_PROCEDURE;
 	}
 	const bool resets = request.reset || calls_reset;
 	// the client takes a reset for done whatever its answer says, so a cancel does not stop one from waiting
@@ -541,7 +550,8 @@ public:
 		}
 		// a cancelled call ends too
 		const bool shares = worker.mars && worker.descriptor != 0;
-		if (shares && !worker.session.TakeTurn(worker, false, [&] { return answer.Over(); })) {
+		if (shares && !worker.session.TakeTurn(
+		                  worker, [] { return false; }, [&] { return answer.Over(); })) {
 			return;
 		}
 		try {
@@ -577,15 +587,15 @@ TdsWorker::Done TdsWorker::Statements(const string &text, const vector<TsqlVaria
 	vector<unique_ptr<SQLStatement>> statements;
 	{
 		// even reading the text takes the turn, and a rollback must not wait for it
-		Place place(*this, answer, StartsWithRollback(text));
+		Place place(*this, answer, [&] { return StartsWithRollback(session.grammars, text); });
 		if (!place.duck) {
 			return done;
 		}
-		statements = TsqlParse(place.duck->Context(), text);
+		statements = place.duck->Read(text);
 	}
 	bool sets = false;
 	for (auto &statement : statements) {
-		TsqlDeclareVariables(*statement, variables);
+		CheckDeclared(*statement, variables);
 		sets = sets || statement->type == StatementType::SET_STATEMENT;
 	}
 	unique_ptr<CallScope> scope_of_text;
@@ -604,7 +614,7 @@ TdsWorker::Done TdsWorker::Statements(const string &text, const vector<TsqlVaria
 				done.token = token;
 			}
 		} else {
-			done = Statement(std::move(statements[i]), values, answer);
+			WithText(text, [&] { done = Statement(std::move(statements[i]), values, answer); });
 			done.token = token;
 		}
 		if (LostTransaction()) {
@@ -618,8 +628,7 @@ TdsWorker::Done TdsWorker::Statement(unique_ptr<SQLStatement> statement, const T
 	auto type = statement->type;
 	if (type == StatementType::TRANSACTION_STATEMENT) {
 		{
-			Place place(*this, answer,
-			            statement->Cast<TsqlTransactionStatement>().info->type == TransactionType::ROLLBACK);
+			Place place(*this, answer, [&] { return IsRollback(*statement); });
 			if (place.duck && OptionIsOn(place.duck->Context(), OPTION_FORMAT_ONLY)) {
 				return Done();
 			}
@@ -633,6 +642,11 @@ TdsWorker::Done TdsWorker::Statement(unique_ptr<SQLStatement> statement, const T
 	auto &duck = *place.duck;
 	if (OptionIsOn(duck.Context(), OPTION_FORMAT_ONLY) &&
 	    (type != StatementType::SET_STATEMENT || statement->Cast<SetStatement>().name == "schema")) {
+		vector<TsqlVariable> variables;
+		for (auto &value : values) {
+			variables.push_back({value.first.GetIdentifierName(), value.second.GetValue().type(), {}});
+		}
+		DescribeVariables(*statement, variables);
 		return FormatOnly(duck, std::move(statement), answer);
 	}
 	bool uses = type == StatementType::SET_STATEMENT && statement->Cast<SetStatement>().name == "schema";
@@ -827,7 +841,7 @@ void TdsWorker::Rollback(TdsDuckConnection &duck, const string &name, TdsAnswer 
 }
 
 TdsWorker::Done TdsWorker::Transaction(TsqlTransactionStatement &statement, TdsAnswer &answer) {
-	Place place(*this, answer, statement.info->type == TransactionType::ROLLBACK);
+	Place place(*this, answer, [&] { return IsRollback(statement); });
 	if (!place.duck) {
 		return Done {0, COMMAND_NONE, 0};
 	}
@@ -864,7 +878,8 @@ TdsWorker::Done TdsWorker::Transaction(const TdsTransactionRequest &request, Tds
 		throw TdsError(50000, "The isolation level SERIALIZABLE is not supported: transactions are snapshots.");
 	}
 	bool has_turn = mars && session.shared->InTransaction();
-	if (has_turn && !session.TakeTurn(*this, kind == Kind::ROLLBACK, [&] { return answer.Cancelled(); })) {
+	if (has_turn && !session.TakeTurn(
+	                    *this, [&] { return kind == Kind::ROLLBACK; }, [&] { return answer.Cancelled(); })) {
 		return Done();
 	}
 	struct Turn {
