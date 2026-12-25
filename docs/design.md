@@ -176,7 +176,7 @@ CREATE SECRET eq_reader (TYPE tsql_login, USER 'eq_reader', PASSWORD '...', CLAI
 
 ## 5. What acl needs (addenda to duckdb-acl)
 
-1. The platform contract of spec 002: `Open`, `Bind`, `Use`, `Internal`, `Close`; `tsql_serve` in the never set.
+1. The platform contract of spec 002: `Open`, `Bind`, `Use`, `Ended`, `Internal`, `Close`; `tsql_serve` in the never set.
 2. The pseudo-issuer `local` for the claims of `tsql_login` secrets (4.4).
 3. A list of queries as one statement (acl spec 235): batches of several statements.
 4. The placement refusal through the contract, machine-readable (reason and groups, as `x-acl-resource-groups`).

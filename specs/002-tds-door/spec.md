@@ -93,7 +93,8 @@ contract with a magic and a version, found by name in DuckDB's `ObjectCache`.
 | --- | --- | --- |
 | `Open(login)` | after the door's own password check | acl opens a session, or refuses with a reason for the log |
 | `Bind(context)` | for each DuckDB connection the door opens for the client, before anything runs on it | acl decides every statement on it |
-| `Use(context)` | around each request | the session still lives; it counts as active |
+| `Use(context)` | around each request | the session counts as active |
+| `Ended()` | several times a second, for each connection | whether acl has ended the session: killed, idle, expired |
 | `Internal(context)` | around the door's own statements | they run as the node |
 | `Close(reason)` | when the client's connection ends, whatever ended it | exactly once for each `Open` that let in |
 
@@ -103,7 +104,8 @@ contract with a magic and a version, found by name in DuckDB's `ObjectCache`.
   client's**, and acl decides it.
 - The contract passes no SQL text. acl reads statements where DuckDB parses them: spec 004.
 - Nothing throws across the two binaries: a call answers with a status and a text.
-- A session that acl has ended closes the client's connection at its next request.
+- **A session's end is its connection's** (acl's rule, its spec 238): what runs is interrupted, the transaction rolls back, the client is
+  disconnected. A prepared handle runs as acl decided it when it was prepared, and ends with the session.
 - **A door takes the platform once, when it starts.** Loaded acl without the contract, or with another version of it: `tsql_serve`
   fails. acl loaded after the start of a door without a platform: that door admits nobody any more, and says so in the log.
 - The door's DuckDB connections change during a session (a reset, a MARS session): each new one is bound before it is used.
@@ -221,7 +223,7 @@ rest are 50000 with DuckDB's message.
 | real clients: ODBC and FreeTDS from Python, go-mssqldb | the Linux CI job, compared with output recorded from SQL Server 2025 |
 | SqlClient, JDBC, `sqlcmd`, a linked server | the bench, needs Docker |
 | ASan with UBSan, and TSan, with the mutation fuzzers | a separate Linux job on every pull request: our code and the door's test, against the release's prebuilt libduckdb |
-| the platform | a C++ test with a toy one: refusals, each connection bound, `Close` exactly once, another version |
+| the platform | a C++ test with a toy one: refusals, each connection bound, a session ended during a query, `Close` exactly once, another version |
 
 The clients run **the same program against SQL Server 2025 and against the door** and the outputs are compared line by line. The
 prototype's results: SqlClient 53 of 54 lines equal, go-mssqldb 15 of 15, ODBC 21 of 21; the one difference is `count(*)`, BIGINT in

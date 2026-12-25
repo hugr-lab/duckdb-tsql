@@ -132,7 +132,7 @@ The literal costs nothing measurable. A plan is made again at each run only when
 value.
 
 **Not checked yet**: `tsql_execute`, the two dialects for `QUOTED_IDENTIFIER`, and the rules for `;1` and the types above.
-The probe with acl used a build of 2026-12-09, older than acl's main.
+The probe with acl gave the same answers on its builds of 2026-12-09, 2026-12-24 and 2026-12-25.
 
 ## Steps
 
