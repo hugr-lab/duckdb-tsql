@@ -1,0 +1,80 @@
+# DuckDB as a linked server
+
+SQL Server names DuckDB's tables in its queries, joins them with its own, and sends DuckDB whole statements. Checked with SQL Server 2025
+and its provider MSOLEDBSQL 19.
+
+## Set up
+
+DuckDB [serves](../serving.md) on an address that SQL Server reaches, with a login:
+
+```sql
+CREATE SECRET mssql_reader (TYPE tsql_login, USER 'mssql_reader', PASSWORD '...');
+CALL tsql_serve('tds://0.0.0.0:1433', cert := '/tls/cert.pem', key := '/tls/key.pem');
+```
+
+In SQL Server:
+
+```sql
+EXEC sp_addlinkedserver @server = 'duckdb', @srvproduct = '', @provider = 'MSOLEDBSQL',
+     @datasrc = 'duckdb.example.com,1433', @provstr = 'Encrypt=Mandatory';
+EXEC sp_addlinkedsrvlogin 'duckdb', 'false', NULL, 'mssql_reader', '...';
+
+EXEC sp_serveroption 'duckdb', 'rpc out', 'true';                              -- EXEC ... AT
+EXEC sp_serveroption 'duckdb', 'remote proc transaction promotion', 'false';   -- INSERT ... EXEC ... AT
+EXEC sp_serveroption 'duckdb', 'collation compatible', 'true';                 -- see below
+```
+
+- **The certificate** has to be one that SQL Server's machine trusts, for the name in `@datasrc`. For a trial with a self-signed one add
+  `TrustServerCertificate=yes` to `@provstr`.
+- **`collation compatible`** says that the other side compares text as this one does; without it SQL Server compares text itself and
+  fetches the rows to do so. DuckDB compares text by its bytes: set the option only if a binary comparison is what you want.
+
+## Four ways to ask
+
+| | Good for |
+| --- | --- |
+| `SELECT ... FROM duckdb.sales.dbo.orders` | tables in ordinary queries; SQL Server decides what to send |
+| `OPENQUERY(duckdb, '...')` | a query you write yourself, used as a table: in FROM, JOIN, SELECT INTO |
+| `EXEC ('...', @a) AT duckdb` | anything, with parameters; all of it runs in DuckDB |
+| `INSERT INTO t EXEC (...) AT duckdb` | keep the answer of the third one |
+
+`OPENQUERY` takes a literal only, no variable and no parameter. `EXEC` cannot stand in FROM. The [recipes](recipes.md) show the way
+round both.
+
+A text in `OPENQUERY` and `EXEC ... AT` is T-SQL, or DuckDB's SQL after the word [`QUACK`](../quack.md).
+
+## Four-part names
+
+`server.database.schema.table`: the database is one attached in DuckDB, the schema `dbo` is its [default one](../dialect.md#what-dbo-means).
+
+```sql
+SELECT c.name, SUM(o.amount) AS total
+FROM duckdb.sales.dbo.customers c JOIN duckdb.sales.dbo.orders o ON o.customer_id = c.id
+GROUP BY c.name;
+```
+
+SQL Server sends joins, filters, groups and aggregates over DuckDB's tables as one statement, also when they are in several databases of the
+same linked server. What it computes itself after it has fetched the rows, among others: `LIKE`, `ROUND`, `SUBSTRING`, `DATEADD`.
+The execution plan shows the text sent, in the operator *Remote Query*. To have a query run in DuckDB for certain, write it in `OPENQUERY` or
+`EXEC ... AT`.
+
+- Without a schema, `duckdb.sales..orders`, it is error 7313.
+- `INSERT` into a four-part name is refused; write it in `EXEC ... AT`.
+- Text columns arrive as `varchar(max)`, which SQL Server reads slower than `varchar(n)`. A view with `CAST(name AS varchar(100))` helps.
+
+## The tree in SSMS
+
+Connect SSMS to SQL Server and open *Server Objects → Linked Servers → duckdb → Catalogs*: the databases, tables and views of
+DuckDB. A nested schema is shown as `a.b`. `sp_catalogs`, `sp_tables_ex` and `sp_columns_ex` answer too.
+
+SSMS connected to DuckDB itself does not work: see [Limitations](../reference/limitations.md).
+
+## Errors
+
+An error of DuckDB comes with its message and SQL Server's number where there is one, and `TRY ... CATCH` catches it.
+
+- **`Column 'Col1003' holds NaN, which SQL Server has no value for`**: SQL Server has neither NaN nor infinity. In a query over four-part names
+  the name is one that SQL Server made up; in `OPENQUERY` and `EXEC ... AT` it is the column's own. Leave such rows out, or
+  replace the value. A large answer may have sent rows before it meets the value and ends with the error.
+- **`Distributed transactions are not supported`**: turn off `remote proc transaction promotion`, as above.
+- **7215**: [braces](../quack.md#braces-in-exec--at) in the text.
