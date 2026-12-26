@@ -42,7 +42,7 @@ src/
   tsql_quack.cpp         # QUACK <text>: DuckDB's own SQL, read by its built-in grammar (spec 005)
   tsql_dbo.cpp           # which schema dbo is: the platform's answer, the database's own, its default one (spec 006); [a.b] as a path (spec 008)
   tsql_convert.cpp       # what CONVERT with a style and + become: tsql_format, tsql_date_text, tsql_bytes, tsql_add (spec 003)
-  tsql_metadata.cpp      # what a linked server asks: sys.sp_..._rowset and the schema lock as SELECTs, tsql_wire_type (spec 006)
+  tsql_metadata.cpp      # what a linked server asks: sys.sp_..._rowset and the schema lock as SELECTs, tsql_wire_type (specs 006, 008)
   tsql_text.cpp          # tsql_text(x): the type of CASE, COALESCE, UPPER and the like, by what they are made of (spec 007)
   tsql_aggregate.cpp     # the results of SUM, AVG, COUNT in T-SQL's types, the order of uniqueidentifier (spec 007)
   tsql_operators.cpp     # ^, the division of decimals, LIKE with [abc], SOUNDEX (spec 007)

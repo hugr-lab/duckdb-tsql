@@ -108,6 +108,30 @@ AGGREGATES = [
     ("VARP(n) * 9", 2.0),
     ("CHECKSUM_AGG(n)", 1),
 ]
+# of EXEC ('... ? ...', @x) AT
+PARAMETERS = [
+    ("bit", "1"),
+    ("tinyint", "255"),
+    ("smallint", "-5"),
+    ("int", "7"),
+    ("bigint", "9223372036854775807"),
+    ("decimal(18, 4)", "12.3456"),
+    ("decimal(38, 10)", "-1.5"),
+    ("money", "1.25"),
+    ("real", "1.5"),
+    ("float", "2.5"),
+    ("date", "'2026-12-25'"),
+    ("time(3)", "'10:11:12.123'"),
+    ("datetime", "'2026-12-25 10:11:12'"),
+    ("datetime2(3)", "'2026-12-25 10:11:12.123'"),
+    ("datetimeoffset(3)", "'2026-12-25 10:11:12.123 +00:00'"),
+    ("uniqueidentifier", "'6F9619FF-8B86-D011-B42D-00C04FC964FF'"),
+    ("varbinary(5)", "0x0102"),
+    ("varchar(20)", "'text'"),
+    ("nvarchar(20)", "N'привет'"),
+    ("nvarchar(max)", "REPLICATE(CAST(N'я' AS nvarchar(max)), 9000)"),
+    ("int", "NULL"),
+]
 PUSHED = (
     f"SELECT a.kind, COUNT(*) c FROM {SERVER}.tsql_test.dbo.t a "
     f"JOIN {SERVER}.tsql_test_other.dbo.u b ON a.id = b.id GROUP BY a.kind"
@@ -237,8 +261,34 @@ try:
     fails(f"SELECT * FROM {SERVER}.tsql_test.b.t", 7314)
 
     # the provider asks @@max_precision before it sends a decimal
-    passed = "DECLARE @d decimal(18, 4) = 12.3456, @i int = 7; EXEC ('SELECT ? AS d, ? + 1 AS i', @d, @i) AT " + SERVER
-    check("parameters of EXEC AT", run(passed), [(Decimal("12.3456"), 8)])
+    for kind, value in PARAMETERS:
+        sent = f"DECLARE @x {kind} = {value}; EXEC ('SELECT ? AS x', @x) AT {SERVER}"
+        try:
+            check(f"a parameter {kind}", run(sent), run(f"DECLARE @x {kind} = {value}; SELECT @x AS x"))
+        except pymssql.Error as ex:
+            check(f"a parameter {kind}", ex.args, value)
+
+    # what SSMS builds its tree from, and the procedures beside it
+    check("databases", {row[0] for row in run(f"EXEC sp_catalogs {SERVER}")} >= {"tsql_test", "tsql_test_other"}, True)
+    tables = run(f"EXEC sp_tables_ex {SERVER}, @table_catalog = 'tsql_test'")
+    seen = {(row[1], row[2], row[3]) for row in tables}
+    wanted = {("dbo", "t", "TABLE"), ("dbo", "v", "VIEW"), ("a.b", "t", "TABLE"), ("c.b", "t", "TABLE")}
+    check("tables and views", (wanted - seen, {kind for _, _, kind in seen}), (set(), {"TABLE", "VIEW"}))
+    columns = run(f"EXEC sp_columns_ex {SERVER}, 't', 'a.b', 'tsql_test'")
+    check("columns", [(row[1], row[3], row[5]) for row in columns], [("a.b", "id", "int"), ("a.b", "place", "varchar")])
+    every = run(f"EXEC sp_columns_ex {SERVER}, @table_catalog = 'tsql_test', @table_schema = 'dbo'")
+    check("columns of every type", len([row for row in every if row[2].startswith("k") and row[3] == "x"]), len(TYPES))
+
+    # a set of rows goes to EXEC AT as JSON: docs/design.md
+    at_door("CREATE TABLE tsql_test.target (id INTEGER, name VARCHAR, amount DECIMAL(18, 4))")
+    rows = """DECLARE @rows TABLE (id int, name nvarchar(50), amount decimal(18, 4))
+        INSERT @rows VALUES (1, N'один', 1.5), (2, N'two', NULL)
+        DECLARE @j nvarchar(max) = (SELECT id, name, amount FROM @rows FOR JSON PATH, INCLUDE_NULL_VALUES)
+        EXEC ('QUACK INSERT INTO tsql_test.target FROM (SELECT unnest(from_json(?::JSON,
+            ''[{"id":"INTEGER","name":"VARCHAR","amount":"DECIMAL(18,4)"}]''), recursive := true))', @j) AT """
+    run(rows + SERVER)
+    got = run(f"SELECT id, name, amount FROM {SERVER}.tsql_test.dbo.target ORDER BY id")
+    check("rows as JSON", got, [(1, "один", Decimal("1.5000")), (2, "two", None)])
 
     # the compiled plan of the same text is no longer right, and SQL Server compiles it again
     changing = f"EXEC sp_executesql N'SELECT * FROM {SERVER}.tsql_test_other.dbo.u WHERE id = 1'"

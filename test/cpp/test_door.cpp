@@ -155,7 +155,7 @@ static string ReadWireValue(TdsReader &reader, const WireColumn &column) {
 		Check(reader.ReadByte() == 0, "a GUID that is NULL");
 		return "NULL";
 	}
-	if (column.type == 0x26 || column.type == 0x68) {
+	if (column.type == 0x26 || column.type == 0x68 || column.type == 0x2A) {
 		auto size = reader.ReadByte();
 		uint64_t number = 0;
 		for (idx_t i = 0; i < size; i++) {
@@ -2420,6 +2420,22 @@ static void TestMetadata() {
 	      "another procedure of sys");
 	auto twice = client.Batch("EXEC [sales].[sys].sp_columns_100_rowset N'kinds' SELECT 1::INTEGER AS x");
 	Check(twice.errors.empty() && twice.rows == 3, "in a batch");
+
+	// as MSOLEDBSQL sends them for SSMS and sp_columns_ex
+	auto databases = client.Batch("exec [sys].sp_catalogs_rowset2");
+	Check(databases.errors.empty() && databases.columns.size() == 2 && databases.types[0] == 0xE7 &&
+	          databases.required[0] && !databases.required[1] &&
+	          std::find(databases.values.begin(), databases.values.end(), "sales") != databases.values.end(),
+	      "the databases: " + databases.error_text);
+	auto tree = client.Batch("exec [sales].[sys].sp_tables_rowset2 NULL,NULL");
+	Check(tree.errors.empty() && tree.columns.size() == 9 && tree.types[0] == 0xE7 && tree.required[2] &&
+	          std::find(tree.values.begin(), tree.values.end(), "kinds") != tree.values.end(),
+	      "tables and views: " + tree.error_text);
+	auto every = client.Call(Rpc("[sales].[sys].sp_columns_100_rowset2").Add("dbo").Add("name"));
+	Check(every.errors.empty() && every.columns.size() == 42 && every.values[2] == "kinds" && every.values[3] == "name",
+	      "columns of all tables: " + every.error_text);
+	auto known = client.Batch("exec [sys].sp_provider_types_100_rowset NULL,NULL");
+	Check(known.errors.empty() && known.columns.size() == 21 && known.rows == 27, "the types: " + known.error_text);
 
 	auto lock = [&](const string &name, Client &from) {
 		return from.Call(Rpc("[sys].sp_getschemalock").AddNull("", 1).AddNull("", 1, 8).Add(name));

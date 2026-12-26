@@ -241,6 +241,19 @@ EXEC sp_serveroption N'HUGR', 'rpc out', 'true';
   secret exchanged for a token).
 - **Triggers to DuckLake**: a transactional outbox drained by a node (recommended); `EXEC AT` from a trigger works
   without DTC promotion but is autonomous; four-part DML in a trigger goes to MSDTC, which the door does not join.
+- **Rows for a statement of `EXEC ... AT`** (spec 008): SQL Server sends no table variable to another server, but a `?` takes JSON.
+  DuckDB unfolds it by the types written beside it; the same source works in a MERGE. 10 000 rows of three columns took 0.2 s,
+  100 000 took 1.0 s. For more, DuckDB reads SQL Server itself through mssql-extension.
+
+  ```sql
+  DECLARE @j nvarchar(max) = (SELECT id, name, amount FROM @rows FOR JSON PATH, INCLUDE_NULL_VALUES);
+  EXEC ('QUACK INSERT INTO t FROM (SELECT unnest(from_json(?::JSON,
+    ''[{"id":"INTEGER","name":"VARCHAR","amount":"DECIMAL(18,4)"}]''), recursive := true))', @j) AT srv;
+  ```
+
+  Without INCLUDE_NULL_VALUES a NULL is left out of the JSON, and the column is NULL all the same.
+- **SSMS shows the tree of a linked server** (spec 008): databases, tables and views, a nested schema as `a.b`. `sp_catalogs`,
+  `sp_tables_ex` and `sp_columns_ex` answer too.
 
 ## 8. What clients send (captured)
 
