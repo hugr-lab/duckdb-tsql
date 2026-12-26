@@ -183,7 +183,19 @@ bool TdsConnection::CheckPassword(const TdsLogin &login) {
 shared_ptr<TdsPlatformLink> TdsConnection::Authenticate(const TdsLogin &login, const string &refusal, const string &who,
                                                         std::chrono::steady_clock::time_point deadline) {
 	if (!services.platform) {
-		if (!CheckPassword(login)) {
+		bool known = false;
+		string failure;
+		try {
+			known = CheckPassword(login);
+		} catch (TdsDisconnect &) {
+			throw;
+		} catch (std::exception &ex) {
+			failure = ErrorData(ex).RawMessage();
+		}
+		if (!failure.empty()) {
+			Refuse(18456, refusal, who + "the secrets cannot be read: " + failure);
+		}
+		if (!known) {
 			Refuse(18456, refusal, who + "no such tsql_login secret, or another password");
 		}
 		string late;

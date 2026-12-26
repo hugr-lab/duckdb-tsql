@@ -123,6 +123,11 @@ string MakeTsqlVerifier(const string &password) {
 	return VERIFIER_PREFIX + Blob::ToBase64(string_t(salt)) + "$" + Blob::ToBase64(string_t(hash));
 }
 
+void LoadTsqlLogins(ClientContext &context) {
+	auto transaction = CatalogTransaction::GetSystemCatalogTransaction(context);
+	SecretManager::Get(context).LookupSecret(transaction, LoginScope(string()), SECRET_TYPE);
+}
+
 bool CheckTsqlLogin(ClientContext &context, const string &user, const string &password) {
 	// checked against when there is no such login
 	string salt(SALT_SIZE, '\0');

@@ -431,6 +431,10 @@ void ServeFunction(ClientContext &context, TableFunctionInput &input, DataChunk 
 	TdsTlsContext tls(ReadPem(context, data.certificate, "cert"), ReadPem(context, data.key, "key"));
 
 	auto &instance = DatabaseInstance::GetDatabase(context);
+	auto platform = FindTdsPlatform(instance);
+	if (!platform) {
+		LoadTsqlLogins(context);
+	}
 	auto doors = InstanceDoors::Get(context);
 	lock_guard<mutex> guard(doors->lock);
 	auto address = data.address;
@@ -445,7 +449,7 @@ void ServeFunction(ClientContext &context, TableFunctionInput &input, DataChunk 
 	sizes.answer_piece = DoorSize(context, ANSWER_PIECE_SETTING);
 	sizes.send_buffer = DoorSize(context, SEND_BUFFER_SETTING);
 	sizes.max_request = DoorSize(context, MAX_REQUEST_SETTING);
-	auto door = make_shared_ptr<TdsDoor>(doors->references, std::move(tls), FindTdsPlatform(instance), address.host,
+	auto door = make_shared_ptr<TdsDoor>(doors->references, std::move(tls), std::move(platform), address.host,
 	                                     address.port, DoorSetting(context, MAX_CONNECTIONS_SETTING),
 	                                     DoorSetting(context, LOGIN_TIMEOUT_SETTING),
 	                                     DoorSetting(context, TOKEN_TIMEOUT_SETTING), sizes);

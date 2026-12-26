@@ -242,6 +242,8 @@ such setting, and it is set as soon as there is one. A `TSQL` statement outside 
 - **Without a platform every login has the rights of the DuckDB instance**, including its files and secrets: a trusted single node
   only. Under acl a principal cannot call `tsql_serve`: it is on acl's never list.
 - No `tsql_login` secret: nobody gets in. A platform that fails refuses.
+- `tsql_serve` without a platform has DuckDB read its persistent secrets, which it would do at the first login: `SET enable_external_access =
+  false` after it leaves the logins working. Secrets that cannot be read are error 18456 for the client, the reason is in the log.
 - Queries are not limited: one client may use all threads and memory of the instance. Under acl its resource groups are for that.
 - Everything before the login comes from anyone: each length and offset is checked, a login message is at most 128 KB and a request
   `tsql_max_request_size` (64 MB). At most 2100 parameters per call and 100,000 handles per connection.
