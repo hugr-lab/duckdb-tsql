@@ -68,12 +68,16 @@ numbers: 8114, 235 for `money`, 293 for `smallmoney`.
 
 ### To text: `tsql_format`, which already applies the styles
 
-Without a style it is called with style 0 and gives
+Without a style it is `tsql_format(x)`, since style 0 of a date is another text, and gives
 
-- `float` and `real`: 6 digits, an exponent of three digits outside of 1e-4 .. 1e6; styles 1, 2 and 3 with 8, 16 and 17 digits;
-- `money`, only under a written cast to it: 2 decimals; style 1 with commas, 2 with 4 decimals;
+- `float` and `real`: 6 digits, an exponent of three digits outside of 1e-4 .. 1e6; styles 1, 2 and 3 with 8, 16 and 17 digits, 126 with 16 (8 for
+  `real`). SQL Server rounds 17 digits once more, half away from zero, and so do we;
+- `money`, only under a written cast to it, by `tsql_money_text(x, style)`: 2 decimals; 4 with the styles 2 and 126; commas with any other style;
 - `uniqueidentifier`: upper case;
-- `datetime2` and `time`: six digits of the second, as with style 121 today and as the metadata declares the columns.
+- `datetime2` and `time`: six digits of the second, as with style 121 and as the metadata declares the columns.
+
+A text of a number or a `uniqueidentifier` that is longer than the type is an error, and NULL under TRY_, where a text or a date is cut. So these
+functions return a type of their own, `TSQL_WHOLE_TEXT`, which the casts know.
 
 The dialect writes the function only for `varchar`, `nvarchar`, `char` and `nchar`. DuckDB's `VARCHAR` in `QUACK` stays DuckDB's.
 
@@ -124,7 +128,8 @@ The functions read values only. Under a platform (acl) they have to be allowed, 
 
 1. Whole numbers, and texts to numbers. **Built**: 75 texts in ten types compared with SQL Server 2025 one by one, and 401 queries through a linked
    server.
-2. Numbers and `uniqueidentifier` to text.
+2. Numbers and `uniqueidentifier` to text. **Built**: 416 conversions compared with SQL Server 2025 one by one, and 413 queries through a linked
+   server. A `float` as text takes 130 ns a value where DuckDB's cast takes 40 to 60, a `uniqueidentifier` 60 for 14, a `datetime2` 50 for 30.
 3. The precision of times, the missing conversions, NaN.
 
 ## Known differences
@@ -139,6 +144,8 @@ The functions read values only. Under a platform (acl) they have to be allowed, 
 - Only the blank counts as one around a number: SQL Server takes a tab or a no-break space before a `float`, and a line's end after `money`. Of
   the currency signs only `$` is taken. `money` holds more digits than SQL Server's, whose limit is 922337203685477.5807.
 - A text too large for `int` and its like is error 245, not 244 or 248.
+- CONCAT and other functions that take any type make DuckDB's text of a number: only a written cast is SQL Server's.
+- Styles 128 and 129 of a `float`, made for old XML, are style 0. A number below 2.2e-308 is one here and 0 in SQL Server.
 - A `sql_variant` is converted by DuckDB, which rounds. So is what no cast is written for: a `decimal` put into an `int` column.
 - Numbers other than whole ones, and dates, to `varbinary` stay an error.
 - `uniqueidentifier` in `<`, `>`, MIN and MAX has DuckDB's order (spec 007).

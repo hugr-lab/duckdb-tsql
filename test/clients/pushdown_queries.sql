@@ -401,3 +401,15 @@ SELECT id FROM T1 WHERE TRY_CAST(SUBSTRING(code, 3, 9) AS money) = 0
 SELECT id, CAST(data AS int), CAST(data AS bigint), CAST(data AS tinyint) FROM T1 WHERE id BETWEEN 250 AND 270
 SELECT id FROM T1 WHERE CAST(data AS int) = 300
 SELECT id, CAST(CAST(amount AS money) AS int) FROM T1 WHERE id < 40
+SELECT id, CAST(f AS varchar(30)), CONVERT(varchar(30), f, 1), CONVERT(varchar(30), f * 1000000, 2), CONVERT(varchar(30), f / 3, 3), CAST(f / 3 AS nvarchar(30)) FROM T1 WHERE id < 40
+SELECT id, CAST(CAST(f AS real) / 3 AS varchar(30)), CAST(f * 1000000 AS varchar(30)), CAST(f / 100000 AS varchar(30)) FROM T1 WHERE id < 40
+SELECT id FROM T1 WHERE CAST(f AS varchar(30)) = '3'
+SELECT CAST(f AS varchar(30)), COUNT(*) FROM T1 WHERE id < 100 GROUP BY CAST(f AS varchar(30))
+SELECT id, CAST(CAST(amount AS money) AS varchar(30)), CONVERT(varchar(30), CAST(amount * 1000 AS money), 1), CONVERT(varchar(30), CAST(-amount AS money), 2) FROM T1 WHERE id < 40
+SELECT id FROM T1 WHERE CAST(CAST(amount AS money) AS varchar(30)) = '1.50'
+SELECT id, CAST(uid AS varchar(36)), CAST(uid AS nvarchar(40)), CONVERT(char(36), uid) FROM T1 WHERE id < 40
+SELECT id FROM T1 WHERE LEFT(CAST(uid AS varchar(36)), 2) = 'AB'
+SELECT LEFT(CAST(uid AS varchar(36)), 1), COUNT(*) FROM T1 GROUP BY LEFT(CAST(uid AS varchar(36)), 1)
+SELECT id, CAST(created AS varchar(40)), CAST(d AS varchar(40)), CAST(created AS varchar(10)), CAST(amount AS varchar(40)), CAST(big AS varchar(40)), CAST(flag AS varchar(5)) FROM T1 WHERE id < 40
+SELECT id FROM T1 WHERE CAST(created AS varchar(40)) = '2024-01-05 00:00:00.000'
+SELECT id, TRY_CAST(f AS varchar(2)), TRY_CAST(uid AS varchar(35)), TRY_CAST(CAST(amount AS money) AS varchar(4)) FROM T1 WHERE id < 40

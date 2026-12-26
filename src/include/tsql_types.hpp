@@ -27,6 +27,8 @@ LogicalType TsqlText(const TsqlTextInfo &text);
 LogicalType TsqlNvarchar(int32_t length);
 //! The bytes of the longest prefix of a value the type has room for
 idx_t TsqlTextPrefix(const string &value, const TsqlTextInfo &text);
+//! A text of a number or a uniqueidentifier: a cast to a shorter one does not cut it but fails
+LogicalType TsqlWholeText();
 //! False for any other type
 bool TryGetTsqlText(const LogicalType &type, TsqlTextInfo &result);
 //! The types a text may have, by their names

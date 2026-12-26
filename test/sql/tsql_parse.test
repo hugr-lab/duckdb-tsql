@@ -60,7 +60,7 @@ SELECT CAST(tsql_global('spid') AS SMALLINT) AS "CAST(tsql_global('spid') AS SMA
 query I
 SELECT tsql_transpile($tsql$SELECT CAST(a AS varchar(max)), CAST(b AS nvarchar(20)), CAST(c AS bit), CAST(d AS varbinary(max)) FROM t$tsql$)
 ----
-SELECT CAST(tsql_1 AS TSQL_VARCHAR('max')) AS "CAST(a AS TSQL_VARCHAR('max'))", CAST(tsql_2 AS TSQL_NVARCHAR(20)) AS "CAST(b AS TSQL_NVARCHAR(20))", CAST(tsql_number_text(tsql_3, 'bit') AS BOOLEAN) AS "CAST(tsql_number_text(c, 'bit') AS BOOLEAN)", CAST(tsql_4 AS TSQL_VARBINARY('max')) AS "CAST(d AS TSQL_VARBINARY('max'))" FROM (SELECT a AS tsql_1, b AS tsql_2, c AS tsql_3, d AS tsql_4 FROM t) AS tsql_q
+SELECT CAST(tsql_format(tsql_1) AS TSQL_VARCHAR('max')) AS "CAST(tsql_format(a) AS TSQL_VARCHAR('max'))", CAST(tsql_format(tsql_2) AS TSQL_NVARCHAR(20)) AS "CAST(tsql_format(b) AS TSQL_NVARCHAR(20))", CAST(tsql_number_text(tsql_3, 'bit') AS BOOLEAN) AS "CAST(tsql_number_text(c, 'bit') AS BOOLEAN)", CAST(tsql_4 AS TSQL_VARBINARY('max')) AS "CAST(d AS TSQL_VARBINARY('max'))" FROM (SELECT a AS tsql_1, b AS tsql_2, c AS tsql_3, d AS tsql_4 FROM t) AS tsql_q
 
 # batch without semicolons
 query I

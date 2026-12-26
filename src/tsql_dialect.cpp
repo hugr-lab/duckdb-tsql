@@ -302,12 +302,13 @@ LogicalType CastTarget(const LogicalType &type, ParseResult &written) {
 //===--------------------------------------------------------------------===//
 
 constexpr const char *DATE_TEXT = "tsql_date_text";
+constexpr const char *FORMAT = "tsql_format";
 
 //! What applies a style on the way to a type, empty for a type that has none (tsql_convert.hpp)
 string StyleFunction(const LogicalType &type) {
 	TsqlTextInfo text;
 	if (TryGetTsqlText(type, text)) {
-		return "tsql_format";
+		return FORMAT;
 	}
 	TsqlBinaryInfo binary;
 	if (TryGetTsqlBinary(type, binary)) {
@@ -423,6 +424,35 @@ unique_ptr<ParsedExpression> AsNumber(unique_ptr<ParsedExpression> expression, T
 	                                     std::move(arguments));
 }
 
+//! CAST(x AS money) as the query writes it: a column of money is a decimal for DuckDB
+bool IsMoney(const ParsedExpression &expression) {
+	if (expression.GetExpressionClass() != ExpressionClass::CAST) {
+		return false;
+	}
+	const auto type = NumberNamed(expression.Cast<CastExpression>().TargetType());
+	return type == TsqlNumber::MONEY || type == TsqlNumber::SMALLMONEY;
+}
+
+//! A text, a whole number or a decimal, by the query itself: DuckDB writes them as SQL Server does
+bool KeepsItsText(const ParsedExpression &expression) {
+	string text;
+	bool unicode;
+	if (TsqlReadLiteral(expression, text, unicode)) {
+		return true;
+	}
+	if (expression.GetExpressionClass() == ExpressionClass::CONSTANT) {
+		auto type = expression.Cast<ConstantExpression>().GetLiteral().ToValue().type();
+		return type.id() != LogicalTypeId::DOUBLE;
+	}
+	if (expression.GetExpressionClass() != ExpressionClass::CAST) {
+		return false;
+	}
+	auto &type = expression.Cast<CastExpression>().TargetType();
+	const auto number = NumberNamed(type);
+	return TsqlIsWhole(number) || number == TsqlNumber::BIT || number == TsqlNumber::DECIMAL ||
+	       (StringUtil::StartsWith(type.GetTypeName().GetIdentifierName(), "TSQL_") && type.GetSchema().empty());
+}
+
 //! CAST(tsql_date_text(x, style) AS type) and its like. Without a style a text is read as with style 0, but a function
 //! in the query keeps DuckDB from offering it to an attached database. So a literal is read here, and only TRY_CAST,
 //! which would give NULL without a word, gets the function: CAST of a column fails instead
@@ -432,7 +462,17 @@ unique_ptr<ParsedExpression> CastTo(const LogicalType &type, unique_ptr<ParsedEx
 	if (number != TsqlNumber::NONE) {
 		return make_uniq<CastExpression>(type, AsNumber(std::move(expression), number, try_cast), try_cast);
 	}
-	const string function = StyleFunction(type);
+	string function = StyleFunction(type);
+	if (function == FORMAT) {
+		if (IsMoney(*expression)) {
+			function = "tsql_money_text";
+			style = style ? std::move(style) : ConstantExpression::Integer(0);
+		} else if (!style && !KeepsItsText(*expression)) {
+			vector<unique_ptr<ParsedExpression>> argument;
+			argument.push_back(std::move(expression));
+			expression = make_uniq<FunctionExpression>(Identifier(function), std::move(argument));
+		}
+	}
 	if (!style && function == DATE_TEXT) {
 		string written;
 		string text;
