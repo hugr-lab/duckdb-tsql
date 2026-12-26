@@ -1,6 +1,7 @@
 #pragma once
 
 #include "tds_login.hpp"
+#include "tds_memory.hpp"
 #include "tds_platform_link.hpp"
 #include "tds_wire.hpp"
 #include "tsql_dialect.hpp"
@@ -24,7 +25,7 @@ bool IsDoorThread();
 //! How many strong references to the instance the door itself holds. When there are no others the database was closed
 class TdsReferences {
 public:
-	explicit TdsReferences(weak_ptr<DatabaseInstance> instance);
+	explicit TdsReferences(DatabaseInstance &database);
 
 public:
 	shared_ptr<DatabaseInstance> Lock() const {
@@ -33,13 +34,25 @@ public:
 	void Add();
 	void Remove();
 	bool OnlyOurs();
+	//! Counts `new_size` bytes in `charge`. Up to `granted` it is never refused, beyond that OutOfMemoryException
+	void Reserve(TdsCharge &charge, idx_t new_size, idx_t granted);
+	//! The same for the capacity of a buffer
+	void Reserve(TdsBuffer &buffer, idx_t new_capacity, idx_t granted);
+	const shared_ptr<TdsMemory> &Memory() const {
+		return memory;
+	}
 	//! A number for a client that signed in. Never used again
 	int64_t NextClient() {
 		return ++last_client;
 	}
 
 private:
+	//! The database's buffers, which stay open meanwhile
+	void WithBuffers(const std::function<void(BufferManager &)> &run);
+
+private:
 	weak_ptr<DatabaseInstance> instance;
+	shared_ptr<TdsMemory> memory;
 	atomic<int64_t> last_client {0};
 	mutex lock;
 	idx_t count = 0;
@@ -96,6 +109,7 @@ public:
 //! What a handle of the client stands for
 struct TdsPrepared {
 	string text;
+	TdsCharge charge;
 	vector<parser::TsqlVariable> variables;
 };
 
@@ -140,6 +154,8 @@ struct TdsDuckConnection {
 	shared_ptr<TdsReferences> references;
 	unique_ptr<Connection> connection;
 	shared_ptr<TdsConnectionState> state;
+	//! How the rows of a client's query wait for it
+	shared_ptr<ResultFormat> format;
 	//! Null without a platform, and until the client signed in
 	shared_ptr<TdsPlatformLink> platform;
 	unordered_map<int32_t, TdsPlan> plans;
@@ -182,6 +198,9 @@ public:
 	string Database();
 	//! From any thread: the database of the last USE, and whether a request runs
 	void Describe(string &database, bool &runs);
+	TdsReferences &References() const {
+		return *references;
+	}
 	//! The number clients see as @@SPID
 	uint16_t Spid();
 	//! From any thread, once the session is open: whether the platform ended it

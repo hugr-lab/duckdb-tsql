@@ -122,6 +122,7 @@ build_extension_library(
   src/tds_door.cpp
   src/tds_lane.cpp
   src/tds_login.cpp
+  src/tds_memory.cpp
   src/tds_session.cpp
   src/tds_socket.cpp
   src/tds_thread.cpp

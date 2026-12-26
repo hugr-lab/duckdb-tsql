@@ -21,8 +21,12 @@ public:
 public:
 	//! Tokens not sent yet
 	TdsWriter tokens;
+	//! Counts them
+	TdsCharge charge;
 
 public:
+	//! Room for that many bytes of rows. `refusable`: OutOfMemoryException when DuckDB has none
+	void Reserve(BufferManager &buffers, idx_t size, bool refusable);
 	//! Sends what is ready once there is enough of it
 	virtual void Flush() = 0;
 	//! Rows are encoded in pieces of about this size
@@ -58,6 +62,8 @@ struct TdsRequest {
 	//! The number of the refusal's error
 	uint32_t error = 50000;
 	vector<TdsCall> calls;
+	//! Counts the text and the values of the calls
+	TdsCharge charge;
 	TdsTransactionRequest transaction;
 	bool reset = false;
 	bool keep_transaction = false;

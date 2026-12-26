@@ -97,34 +97,44 @@ They take the sizes DuckDB takes for `memory_limit`. The times of the queue are 
 and the one for the encrypted bytes stay with the connection while an answer is sent. The vector
 of packets and the joined copy go away, and OpenSSL never holds more than one block. MARS frames go the same way, within the client's window.
 
-### Buffers come from DuckDB
+### Everything the door allocates is counted by DuckDB
 
-`TdsBuffer` takes its bytes from the database's `BlockAllocator`, which is DuckDB's own allocator and not the extension's copy, and counts them in the
-buffer pool under the tag EXTENSION, as duckdb-acl does. It is used for the body of a request, received and waiting, for the buffers a connection
-sends from, and for the chunks the door makes itself.
+By the owner, 2026-12-26. All of it is counted in the buffer pool under the tag EXTENSION and seen in `duckdb_memory()` (`tds_memory.cpp`):
 
-Encoded rows stay in a `vector<uint8_t>`: mssql-extension's encoder writes into nothing else. They are counted beside it, by the larger of the
-door's estimate and the encoder's, corrected to the vector's capacity afterwards. The vector gets its capacity before the rows are encoded, so
-it does not double. A piece of rows is `tsql_answer_piece_size`, for a single value as much as it needs.
+| What | How |
+| --- | --- |
+| a request being received or waiting, the packet being read, the block being sent, TLS's bytes in and out | `TdsBuffer`: DuckDB's allocator, counted by its capacity |
+| rows that wait for their reader, and the copy of values that SQL Server has no type for | chunks made with an allocator that counts each allocation of a vector and of its strings |
+| encoded rows | a `vector<uint8_t>`, since mssql-extension's encoder writes into nothing else: counted by its capacity, with room made before |
+| the text of a request, the values of its calls, the texts of handles, the login, the memory of scrypt | counted by their size while they live |
+
+DuckDB copies the rows of a stream past its pool. The door submits a query with a `ResultFormat` of its own, `TdsChunkFormat`, that makes
+the same chunks in counted memory; a result kept whole goes to DuckDB's buffer manager, and may go to disk. OpenSSL reads and writes the
+door's buffers through a BIO of the door, without copies of its own, and gives its own ones back between requests
+(`SSL_MODE_RELEASE_BUFFERS`).
+
+The allocator and the pool are shared pointers of the database's configuration. A buffer holds them, not the database: it neither keeps a
+closed database open nor is left without its allocator.
 
 **What may be refused, and what may not.** `ReserveMemory` makes DuckDB drop its caches and fails when that is not enough.
 
-- The body of a request, and a value over `tsql_answer_piece_size`, are refused then: error 701.
-- A piece of rows up to that size and the buffers to send it are counted all the same, without a refusal. An answer that has begun does not
-  fail for one piece, and a request has one at most.
+- A request beyond its first packet, a value over `tsql_answer_piece_size`, the text of a handle and a chunk of rows that is to wait for its
+  reader are refused then: error 701. The chunk ends the query, as any operator of DuckDB without memory does.
+- A request of one packet, which may be a COMMIT, a piece of rows up to that size and the buffers to send it are counted all the same,
+  without a refusal. An answer that has begun does not fail for one piece, and a request has one at most.
 
-### The extension has no allocator of its own
-
-By the owner, 2026-12-26: there must be no second allocator. It is built with `ENABLE_JEMALLOC=FALSE`, an option of DuckDB's own build, so no jemalloc is
-linked into it, and `smoke_load.sh` fails if one is there.
+### One allocator
 
 When it loads, the extension points its `Allocator::DefaultAllocatorReference()` to the allocator of the database, `DBConfig::default_allocator`.
 What DuckDB's code inside of the extension allocates goes to DuckDB's heap then. duckdb-acl is about to do the same.
 
+The code of jemalloc is still in the Linux binaries: the distribution links DuckDB's prebuilt static library, which has it, whatever
+`ENABLE_JEMALLOC` says. After the load nothing of the door is allocated there.
+
 ### What DuckDB keeps for a reader
 
-It is DuckDB's buffer, bounded by `max_streaming_buffer_size` and by what each of its threads holds beyond that. The door sets nothing by
-itself: an administrator's setting holds for its connections too. Whether a smaller value is worth it is measured in step 1.
+Its size is DuckDB's `max_streaming_buffer_size`, and what each of its threads holds beyond that. The door sets nothing by itself: an
+administrator's setting holds for its connections too.
 
 ### Refusal
 
@@ -172,9 +182,8 @@ sources are linked, and what happens when `tsql` is loaded beside such an acl, i
 
 ### The end of the database
 
-A buffer of the pool must not outlive the database, and the door must not keep a closed one open. A buffer is taken only together with a
-count in `TdsReferences`, as the door's DuckDB connections are. A connection that waits for a request holds none. One that has received half of
-a request does, and gives it up when the database closes: the client is disconnected. The memory is freed before the count is.
+A buffer holds the allocator and the pool, so it may be freed after the database. Asking for more needs the database: `TdsReferences` counts
+that moment as it counts the door's DuckDB connections, and when the database is gone the client is disconnected.
 
 ## Enforcement & security
 
@@ -198,15 +207,20 @@ login packet only, which is limited to 128 KB. The message of 701 names no sizes
 1. The settings, packets in place, one allocator in the process. **Built.** Measured against the build before it, both doors at once and in turns:
    the four answers of the speed table from 2% slower to 6% faster, `SELECT 1` the same; a client that does not read rows of 8 KB costs 59 MB in
    place of 99, a value of 100 MB 428 in place of 1188. MARS was not measured for speed.
-2. `TdsBuffer`, the reservation for rows, error 701, the end of the database.
+2. Everything counted, error 701, the end of the database. **Built.** The live heap on macOS against `duckdb_memory()`: a client that does not
+   read rows of 8 KB 58.6 MB and 57.3, in place of 85 and 8 before; a value of 100 MB 356 and 228, where 128 are the constant in DuckDB's
+   plan. Against step 1 the four answers of the speed table are 2 to 13% faster, `SELECT 1` the same, from one client and from 60 at once. MARS was not measured for speed.
 3. The contract: the queue and the metrics.
 
 ## Known differences
 
 - **Parsing is not counted.** DuckDB's parser allocates through DuckDB's default allocator, which `memory_limit` does not see: 1.3 to 2.6 KB for a
   token, for DuckDB's own SQL too. That is how DuckDB is, and the door adds nothing to it.
-- The rows DuckDB keeps for a reader are not counted by DuckDB.
-- OpenSSL, the threads and their stacks are not counted; `tsql_max_connections` bounds them.
+- What a request becomes in DuckDB - its parsed statements, plans and their constants - is DuckDB's, and not counted by it.
+- What malloc adds to a block is not counted: 33 KB take 48 on macOS.
+- OpenSSL's own structures, the threads and their stacks, and small texts such as names are not counted, about 75 KB for an idle connection
+  with its DuckDB connection; `tsql_max_connections` bounds them.
+- Clients that do not read get 701 where the door took more than `memory_limit` before.
 - SQL Server waits for memory before it gives 701; the door refuses at once.
 
 ## Alternatives considered

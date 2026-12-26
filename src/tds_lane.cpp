@@ -24,19 +24,20 @@ int32_t Distance(uint32_t from, uint32_t to) {
 } // namespace
 
 bool AppendTdsPacket(const TdsBytes &body, idx_t &position, bool last, idx_t packet_size, uint16_t spid,
-                     uint8_t &packet_id, TdsWriter &out) {
+                     uint8_t &packet_id, TdsBuffer &out) {
 	const auto count = MinValue<idx_t>(packet_size - TDS_PACKET_HEADER, body.size() - position);
 	const auto length = count + TDS_PACKET_HEADER;
 	const bool ends = last && position + count == body.size();
-	out.WriteByte(static_cast<uint8_t>(TdsPacketType::RESPONSE));
-	out.WriteByte(ends ? TDS_STATUS_LAST : 0);
-	out.WriteByte(UnsafeNumericCast<uint8_t>(length >> 8));
-	out.WriteByte(UnsafeNumericCast<uint8_t>(length & 0xFF));
-	out.WriteByte(UnsafeNumericCast<uint8_t>(spid >> 8));
-	out.WriteByte(UnsafeNumericCast<uint8_t>(spid & 0xFF));
-	out.WriteByte(packet_id++);
-	out.WriteByte(0);
-	out.WriteBytes(body.data() + position, count);
+	const uint8_t header[TDS_PACKET_HEADER] = {static_cast<uint8_t>(TdsPacketType::RESPONSE),
+	                                           ends ? TDS_STATUS_LAST : uint8_t(0),
+	                                           UnsafeNumericCast<uint8_t>(length >> 8),
+	                                           UnsafeNumericCast<uint8_t>(length & 0xFF),
+	                                           UnsafeNumericCast<uint8_t>(spid >> 8),
+	                                           UnsafeNumericCast<uint8_t>(spid & 0xFF),
+	                                           packet_id++,
+	                                           0};
+	out.Append(header, sizeof(header));
+	out.Append(body.data() + position, count);
 	position += count;
 	return ends;
 }
@@ -47,13 +48,20 @@ bool AppendTdsPacket(const TdsBytes &body, idx_t &position, bool last, idx_t pac
 
 class TdsLane::Answer : public TdsAnswer {
 public:
-	explicit Answer(TdsLane &lane_p) : lane(lane_p) {
+	explicit Answer(TdsLane &lane_p) : lane(lane_p), block(lane_p.Memory()) {
+		charge = TdsCharge(lane_p.Memory());
 	}
 
 	void Flush() override {
 		if (tokens.bytes.size() >= lane.context.sizes.send_buffer) {
+			charge.Set(tokens.bytes.capacity());
 			lane.Send(tokens.bytes, false, packet_id, block);
+			if (tokens.bytes.capacity() / 2 > PieceSize()) {
+				// one value was that large, and the next ones need not be
+				TdsBytes(tokens.bytes).swap(tokens.bytes);
+			}
 		}
+		charge.Set(tokens.bytes.capacity());
 	}
 
 	idx_t PieceSize() const override {
@@ -102,10 +110,10 @@ private:
 	TdsLane &lane;
 	uint8_t packet_id = 1;
 	//! The packets on their way: kept for the whole answer
-	TdsWriter block;
+	TdsBuffer block;
 };
 
-void TdsLane::Send(TdsBytes &tokens, bool last, uint8_t &packet_id, TdsWriter &block) {
+void TdsLane::Send(TdsBytes &tokens, bool last, uint8_t &packet_id, TdsBuffer &block) {
 	idx_t position = 0;
 	const idx_t payload = context.packet_size - TDS_PACKET_HEADER;
 	const idx_t packet_space = context.packet_size + (mars ? SMP_HEADER : 0);
@@ -121,26 +129,35 @@ void TdsLane::Send(TdsBytes &tokens, bool last, uint8_t &packet_id, TdsWriter &b
 			}
 			room = UnsafeNumericCast<idx_t>(distance);
 		}
-		block.bytes.clear();
+		block.Clear();
+		block.Grow(MinValue<idx_t>(MaxValue<idx_t>(context.sizes.send_buffer, packet_space),
+		                           tokens.size() - position + packet_space * (tokens.size() / payload + 1)));
 		lock_guard<mutex> sending(send_lock);
 		do {
 			if (mars) {
 				lock_guard<mutex> guard(lock);
 				auto length = TDS_PACKET_HEADER + MinValue<idx_t>(payload, tokens.size() - position);
-				block.WriteByte(SMP_MAGIC);
-				block.WriteByte(SMP_DATA);
-				block.WriteUInt16(id);
-				block.WriteUInt32(UnsafeNumericCast<uint32_t>(SMP_HEADER + length));
-				block.WriteUInt32(++sent);
-				block.WriteUInt32(window);
+				auto frame = Frame(SMP_DATA, SMP_HEADER + length, ++sent);
+				block.Append(frame.bytes.data(), frame.bytes.size());
 			}
 			complete = AppendTdsPacket(tokens, position, last, context.packet_size, context.spid, packet_id, block);
 			room--;
 		} while (!complete && room > 0 && (last || tokens.size() - position >= payload) &&
-		         block.bytes.size() + packet_space <= context.sizes.send_buffer);
-		context.channel.Write(block.bytes);
+		         block.Size() + packet_space <= context.sizes.send_buffer);
+		context.channel.Write(block.Data(), block.Size());
 	}
 	tokens.erase(tokens.begin(), tokens.begin() + UnsafeNumericCast<int64_t>(position));
+}
+
+TdsWriter TdsLane::Frame(uint8_t flags, idx_t length, uint32_t sequence) const {
+	TdsWriter frame;
+	frame.WriteByte(SMP_MAGIC);
+	frame.WriteByte(flags);
+	frame.WriteUInt16(id);
+	frame.WriteUInt32(UnsafeNumericCast<uint32_t>(length));
+	frame.WriteUInt32(sequence);
+	frame.WriteUInt32(window);
+	return frame;
 }
 
 void TdsLane::SendFrame(uint8_t flags) {
@@ -148,14 +165,9 @@ void TdsLane::SendFrame(uint8_t flags) {
 	TdsWriter frame;
 	{
 		lock_guard<mutex> guard(lock);
-		frame.WriteByte(SMP_MAGIC);
-		frame.WriteByte(flags);
-		frame.WriteUInt16(id);
-		frame.WriteUInt32(SMP_HEADER);
-		frame.WriteUInt32(sent);
-		frame.WriteUInt32(window);
+		frame = Frame(flags, SMP_HEADER, sent);
 	}
-	context.channel.Write(frame.bytes);
+	context.channel.Write(frame.bytes.data(), frame.bytes.size());
 }
 
 void TdsLane::Acknowledge() {
@@ -178,8 +190,8 @@ void TdsLane::Acknowledge() {
 //===--------------------------------------------------------------------===//
 
 TdsLane::TdsLane(TdsLaneContext &context_p, uint16_t id_p, bool mars_p, uint32_t client_window_p)
-    : context(context_p), id(id_p), mars(mars_p), worker(context.session, mars), client_window(client_window_p),
-      window(WINDOW) {
+    : context(context_p), id(id_p), mars(mars_p), worker(context.session, mars), incoming(Memory()),
+      client_window(client_window_p), window(WINDOW) {
 }
 
 TdsLane::~TdsLane() {
@@ -202,29 +214,52 @@ void TdsLane::OpenWindow(uint32_t client_window_p) {
 	}
 }
 
-void TdsLane::Receive(const TdsBytes &packet) {
+const shared_ptr<TdsMemory> &TdsLane::Memory() const {
+	return context.session.References().Memory();
+}
+
+void TdsLane::Receive(const_data_ptr_t packet, idx_t size) {
 	auto type = static_cast<TdsPacketType>(packet[0]);
 	const auto status = packet[1];
-	const auto length = packet.size() - TDS_PACKET_HEADER;
+	const auto length = size - TDS_PACKET_HEADER;
 	if (type == TdsPacketType::ATTENTION) {
 		owed_reset |= incoming.status & RESET_STATUS;
-		incoming = Message();
+		incoming = Message(Memory());
 		Cancel();
 		Acknowledge();
 		return;
 	}
-	if (incoming.body.empty()) {
+	if (incoming.size == 0) {
 		incoming.type = type;
 		incoming.status = status;
 	} else if (incoming.type != type) {
 		throw TdsDisconnect("a packet of another message");
 	}
-	if (incoming.body.size() + length > context.sizes.max_request) {
+	if (incoming.size + length > context.sizes.max_request) {
 		throw TdsDisconnect("a request over " + StringUtil::BytesToHumanReadableString(context.sizes.max_request));
 	}
-	incoming.body.insert(incoming.body.end(), packet.begin() + TDS_PACKET_HEADER, packet.end());
+	incoming.size += length;
+	if (!incoming.dropped) {
+		try {
+			auto &body = incoming.body;
+			if (incoming.size > body.Capacity()) {
+				// a request of one packet is never refused: it may be the end of a transaction
+				auto &references = context.session.References();
+				const auto doubled = MinValue<idx_t>(body.Capacity() * 2, context.sizes.max_request);
+				try {
+					references.Reserve(body, MaxValue<idx_t>(incoming.size, doubled), context.packet_size);
+				} catch (OutOfMemoryException &) {
+					references.Reserve(body, incoming.size, context.packet_size);
+				}
+			}
+			body.Append(packet + TDS_PACKET_HEADER, length);
+		} catch (OutOfMemoryException &) {
+			incoming.body.Free();
+			incoming.dropped = true;
+		}
+	}
 	if (status & TDS_STATUS_LAST) {
-		Message complete;
+		Message complete(Memory());
 		std::swap(complete, incoming);
 		// a status of the last packet: the client changed its mind while sending
 		complete.status |= status & TDS_STATUS_IGNORE;
@@ -249,7 +284,7 @@ void TdsLane::Cancel() {
 		return;
 	}
 	// the answer was already complete: the client still waits for the confirmation
-	Message confirmation;
+	Message confirmation(Memory());
 	confirmation.type = TdsPacketType::ATTENTION;
 	Start(std::move(confirmation));
 }
@@ -341,7 +376,7 @@ void TdsLane::Work() {
 	bool close = false;
 	try {
 		while (true) {
-			Message message;
+			Message message(Memory());
 			{
 				lock_guard<mutex> guard(lock);
 				if (waiting.empty() || context.dead) {
@@ -389,7 +424,13 @@ void TdsLane::Work() {
 
 void TdsLane::Handle(Message &message) {
 	Answer answer(*this);
-	auto request = ParseRequest(message);
+	TdsRequest request;
+	try {
+		request = ParseRequest(message);
+	} catch (OutOfMemoryException &) {
+		message.dropped = true;
+		request = ParseRequest(message);
+	}
 	worker.Run(request, context.utf8, answer);
 }
 
@@ -402,11 +443,19 @@ TdsRequest TdsLane::ParseRequest(Message &message) {
 		request.kind = TdsRequest::Kind::NOTHING;
 		return request;
 	}
+	if (message.dropped) {
+		message.body.Free();
+		request.error = TdsError::NO_MEMORY;
+		request.text = TdsError::NO_MEMORY_TEXT;
+		return request;
+	}
 	if (message.type == TdsPacketType::BULK_LOAD) {
 		request.text = "Bulk load is not supported.";
 		return request;
 	}
-	TdsReader reader(message.body);
+	auto &references = context.session.References();
+	request.charge = TdsCharge(references.Memory());
+	TdsReader reader(message.body.Data(), message.body.Size());
 	if (message.type != TdsPacketType::SQL_BATCH && message.type != TdsPacketType::RPC &&
 	    message.type != TdsPacketType::TRANSACTION_MANAGER) {
 		throw TdsDisconnect("an unknown message");
@@ -437,14 +486,18 @@ TdsRequest TdsLane::ParseRequest(Message &message) {
 			throw TdsDisconnect("a batch that ends inside a character");
 		}
 		request.kind = TdsRequest::Kind::BATCH;
+		references.Reserve(request.charge, reader.Remaining(), context.packet_size);
 		request.text = reader.ReadText(reader.Remaining() / 2);
-		TdsBytes().swap(message.body);
+		request.charge.Set(request.text.capacity());
+		message.body.Free();
 		break;
 	case TdsPacketType::TRANSACTION_MANAGER:
 		request.kind = TdsRequest::Kind::TRANSACTION;
 		request.transaction = TdsTransactionRequest::Parse(reader);
 		break;
 	default:
+		// their values, which are copies
+		references.Reserve(request.charge, reader.Remaining(), context.packet_size);
 		try {
 			request.calls = TdsCall::Parse(reader);
 			request.kind = TdsRequest::Kind::CALLS;
@@ -452,7 +505,7 @@ TdsRequest TdsLane::ParseRequest(Message &message) {
 			request.error = ex.number;
 			request.text = ex.what();
 		}
-		TdsBytes().swap(message.body);
+		message.body.Free();
 		break;
 	}
 	return request;

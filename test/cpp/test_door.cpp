@@ -1864,6 +1864,127 @@ static void TestLimits() {
 	Check(next.SignIn().login_ack, "a client waits while a hundred are before their login");
 }
 
+//! What DuckDB counts for the door
+static int64_t Held(Server &server) {
+	auto result = Run(*server.con, "SELECT memory_usage_bytes::BIGINT FROM duckdb_memory() WHERE tag = 'EXTENSION'");
+	return result->Fetch()->GetValue(0, 0).GetValue<int64_t>();
+}
+
+//! Whether the door comes to hold between these many bytes, soon
+static bool Holds(Server &server, int64_t least, int64_t most) {
+	for (idx_t i = 0; i < 500; i++) {
+		auto held = Held(server);
+		if (held >= least && held <= most) {
+			return true;
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	}
+	std::cerr << "held: " << Held(server) << " bytes" << std::endl;
+	return false;
+}
+
+//! All the door holds for its clients is counted by DuckDB, bounded by memory_limit, and given back
+static void TestMemory() {
+	const int64_t mb = 1000000;
+	const string rows = "QUACK SELECT repeat('x', 8000) || range AS x FROM range(100000)";
+	// the counter of a thread may keep back this much
+	const int64_t slack = 2 * mb;
+	Server server("SET threads = 2");
+	{
+		Client client(server.port);
+		client.SignIn();
+		Check(Holds(server, -slack, slack), "a client that does nothing holds nothing");
+		client.SendBatch(rows);
+		Check(Holds(server, 10 * mb, 80 * mb), "rows that wait for their reader are counted");
+	}
+	Check(Holds(server, -slack, slack), "nothing is left of a client that went");
+	{
+		Client client(server.port);
+		client.SignIn();
+		client.SendBatch("QUACK SELECT repeat('x', 50000000) AS x");
+		Check(Holds(server, 50 * mb, 180 * mb), "a large value is counted");
+	}
+	Check(Holds(server, -slack, slack), "nothing is left of a large value");
+	{
+		Client client(server.port);
+		client.SignIn();
+		client.SendBatch(rows);
+		client.SendPacket(6, TdsBytes());
+		client.ReadMessage();
+		Check(client.Batch("SELECT 1::INTEGER AS x").rows == 1, "a query after a cancel");
+		Check(Holds(server, -slack, slack), "nothing is left of a cancelled query");
+	}
+	{
+		Client client(server.port);
+		client.SignIn();
+		// half of a request
+		auto body = Client::BatchMessage("SELECT 1 AS x --" + string(5000000, 'x'));
+		for (idx_t at = 0; at + 4000 <= body.size() / 2; at += 4000) {
+			auto from = body.begin() + static_cast<int64_t>(at);
+			client.SendPacket(1, TdsBytes(from, from + 4000), 0);
+		}
+		Check(Holds(server, 5 * mb, 12 * mb), "a request on its way is counted");
+	}
+	Check(Holds(server, -slack, slack), "nothing is left of half a request");
+	{
+		Client client(server.port);
+		client.SignIn();
+		auto prepared = client.Call(
+		    Rpc("sp_prepare").AddNull("", 1).Add("").Add("SELECT 1::INTEGER AS x --" + string(4000000, 'x')));
+		Check(prepared.errors.empty() && Holds(server, 4 * mb, 12 * mb), "the text of a handle is counted");
+	}
+	Check(Holds(server, -slack, slack), "nothing is left of a handle");
+}
+
+//! Where DuckDB has no room the client gets an error and stays
+static void TestNoMemory() {
+	using numbers = vector<uint32_t>;
+	Server server("SET threads = 2; SET memory_limit = '60MB'; SET temp_directory = ''");
+	Client client(server.port);
+	client.SignIn();
+	auto text = "SELECT 1::INTEGER AS x --" + string(6000000, 'x');
+	Check(client.Batch(text).errors.empty(), "a request DuckDB has room for");
+	Check(client.Batch(text + string(24000000, 'x')).errors == numbers {701}, "a request without room");
+	Check(client.Batch("SELECT 1::INTEGER AS x").rows == 1, "a query after a refused request");
+	auto large = client.Batch("QUACK SELECT repeat('x', 70000000) AS x");
+	Check(large.errors == numbers {701}, "a value without room: " + large.error_text);
+	Check(client.Batch("SELECT 1::INTEGER AS x").rows == 1, "a query after a refused value");
+	// clients that do not read cannot take more than there is
+	vector<unique_ptr<Client>> slow;
+	for (idx_t i = 0; i < 8; i++) {
+		slow.push_back(make_uniq<Client>(server.port));
+		slow.back()->SignIn();
+		slow.back()->SendBatch("QUACK SELECT repeat('x', 8000) || range AS x FROM range(100000)");
+	}
+	std::this_thread::sleep_for(std::chrono::seconds(1));
+	Check(Held(server) < 80000000, "clients that do not read stay within the limit");
+	Check(client.Batch("BEGIN TRANSACTION; COMMIT").errors.empty(), "a transaction without room");
+	slow.clear();
+	Check(Holds(server, -2000000, 2000000), "nothing is left of them");
+	Check(client.Batch(MANY_ROWS).rows == 100000, "there is room again");
+}
+
+//! A database that closes meanwhile
+static void TestMemoryAtTheEnd() {
+	const string rows = "QUACK SELECT repeat('x', 8000) || range AS x FROM range(100000)";
+	for (idx_t i = 0; i < 3; i++) {
+		auto server = make_uniq<Server>();
+		Client reads(server->port);
+		reads.SignIn();
+		reads.SendBatch(rows);
+		Client sends(server->port);
+		sends.SignIn();
+		for (idx_t packet = 0; packet < 500; packet++) {
+			sends.SendPacket(1, TdsBytes(4000, 'x'), 0);
+		}
+		if (i == 0) {
+			Check(Holds(*server, 5000000, 80000000), "both hold memory");
+		}
+		server.reset();
+		Check(HangsUp(sends), "the end of the database ends a request");
+	}
+}
+
 //! The sizes change how an answer is cut, not what is in it
 static void TestSizes() {
 	const vector<string> queries = {
@@ -3377,6 +3498,9 @@ int main(int argc, char **argv) {
 	                                                           {"descriptors", TestDescriptors},
 	                                                           {"limits", TestLimits},
 	                                                           {"sizes", TestSizes},
+	                                                           {"memory", TestMemory},
+	                                                           {"no_memory", TestNoMemory},
+	                                                           {"memory_end", TestMemoryAtTheEnd},
 	                                                           {"declarations", TestDeclarations},
 	                                                           {"calls", TestCalls},
 	                                                           {"quack", TestQuack},

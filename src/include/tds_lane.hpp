@@ -23,7 +23,7 @@ struct TdsSizes {
 //! Writes one packet with what `body` has from `position` on. `last`: the message ends with the body. True when the
 //! packet ends the message
 bool AppendTdsPacket(const TdsBytes &body, idx_t &position, bool last, idx_t packet_size, uint16_t spid,
-                     uint8_t &packet_id, TdsWriter &out);
+                     uint8_t &packet_id, TdsBuffer &out);
 
 constexpr uint8_t SMP_MAGIC = 0x53;
 constexpr idx_t SMP_HEADER = 16;
@@ -62,7 +62,7 @@ public:
 
 public:
 	//! One packet with its header
-	void Receive(const TdsBytes &packet);
+	void Receive(const_data_ptr_t packet, idx_t size);
 	//! A frame's sequence number, before Receive
 	void CheckSequence(uint32_t sequence);
 	//! The client can take packets up to this sequence number
@@ -75,9 +75,16 @@ public:
 
 private:
 	struct Message {
+		explicit Message(const shared_ptr<TdsMemory> &memory) : body(memory) {
+		}
+
 		TdsPacketType type = TdsPacketType::PRELOGIN;
 		uint8_t status = 0;
-		TdsBytes body;
+		TdsBuffer body;
+		//! With what was dropped
+		idx_t size = 0;
+		//! There was no memory for all of it: it is read to its end, and refused
+		bool dropped = false;
 	};
 	class Answer;
 
@@ -86,12 +93,15 @@ private:
 	//! Runs the waiting messages, on a thread that exists meanwhile
 	void Work();
 	void Handle(Message &message);
-	static TdsRequest ParseRequest(Message &message);
+	TdsRequest ParseRequest(Message &message);
+	const shared_ptr<TdsMemory> &Memory() const;
 	//! Waits for the running request, and interrupts it when nobody waits for its answer
 	void Join();
 	//! Packets of an answer, as the window allows. Returns when all are sent
-	void Send(TdsBytes &tokens, bool last, uint8_t &packet_id, TdsWriter &block);
+	void Send(TdsBytes &tokens, bool last, uint8_t &packet_id, TdsBuffer &block);
 	void SendFrame(uint8_t flags);
+	//! The header of a frame. Under `lock`
+	TdsWriter Frame(uint8_t flags, idx_t length, uint32_t sequence) const;
 	//! Tells the client it may send more
 	void Acknowledge();
 

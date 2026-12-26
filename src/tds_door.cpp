@@ -422,7 +422,7 @@ void ServeFunction(ClientContext &context, TableFunctionInput &input, DataChunk 
 		throw InvalidInputException("tsql_serve: a door already listens on %s", address.ToString());
 	}
 	if (!doors->references) {
-		doors->references = make_shared_ptr<TdsReferences>(weak_ptr<DatabaseInstance>(instance.shared_from_this()));
+		doors->references = make_shared_ptr<TdsReferences>(instance);
 	}
 	TdsSizes sizes;
 	sizes.answer_piece = DoorSize(context, ANSWER_PIECE_SETTING);

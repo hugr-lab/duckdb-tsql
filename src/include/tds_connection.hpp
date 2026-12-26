@@ -105,6 +105,10 @@ private:
 	//! While the client is signed in
 	optional<TdsClientInfo> info;
 	TdsLaneContext lane_context;
+	//! Counts the messages of the login
+	TdsCharge login_charge;
+	//! The packet being read
+	TdsBuffer packet;
 	//! One for each MARS session, or a single one
 	map<uint16_t, unique_ptr<TdsLane>> lanes;
 };

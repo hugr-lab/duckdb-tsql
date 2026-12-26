@@ -26,10 +26,6 @@ export VCPKG_BINARY_SOURCES := $(VCPKG_BINARY_SOURCES);files,$(CI_CCACHE_DIR)/vc
 endif
 endif
 
-# The extension has no allocator of its own: it uses that of the DuckDB that loads it (src/tsql_extension.cpp). With this on,
-# a Linux build links a second jemalloc into it, whose memory DuckDB neither counts nor returns.
-EXT_FLAGS += -DENABLE_JEMALLOC=FALSE
-
 # Include the Makefile from extension-ci-tools
 include extension-ci-tools/makefiles/duckdb_extension.Makefile
 

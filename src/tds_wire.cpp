@@ -56,6 +56,9 @@ TdsReader::TdsReader(const TdsBytes &bytes, idx_t position_p) : data(bytes.data(
 	Seek(position_p);
 }
 
+TdsReader::TdsReader(const_data_ptr_t data_p, idx_t size_p) : data(data_p), size(size_p), position(0) {
+}
+
 void TdsReader::Require(idx_t count) const {
 	if (count > size - position) {
 		throw TdsDisconnect("a message is shorter than it says");

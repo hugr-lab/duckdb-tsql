@@ -40,7 +40,8 @@ bool IsDoorThread() {
 // References
 //===--------------------------------------------------------------------===//
 
-TdsReferences::TdsReferences(weak_ptr<DatabaseInstance> instance_p) : instance(std::move(instance_p)) {
+TdsReferences::TdsReferences(DatabaseInstance &database)
+    : instance(database.shared_from_this()), memory(make_shared_ptr<TdsMemory>(DBConfig::GetConfig(database))) {
 }
 
 void TdsReferences::Add() {
@@ -57,6 +58,42 @@ bool TdsReferences::OnlyOurs() {
 	// under the lock every counted connection is alive, so a reference beyond them is somebody else's
 	lock_guard<mutex> guard(lock);
 	return UnsafeNumericCast<idx_t>(instance.use_count()) <= count;
+}
+
+void TdsReferences::WithBuffers(const std::function<void(BufferManager &)> &run) {
+	struct Counted {
+		explicit Counted(TdsReferences &references_p) : references(references_p) {
+			references.Add();
+			database = references.Lock();
+		}
+		~Counted() {
+			database.reset();
+			references.Remove();
+		}
+
+		TdsReferences &references;
+		shared_ptr<DatabaseInstance> database;
+	} counted(*this);
+	if (!counted.database) {
+		throw TdsDisconnect("the database is closed");
+	}
+	run(BufferManager::GetBufferManager(*counted.database));
+}
+
+void TdsReferences::Reserve(TdsCharge &charge, idx_t new_size, idx_t granted) {
+	if (new_size <= granted) {
+		charge.Set(new_size);
+		return;
+	}
+	WithBuffers([&](BufferManager &buffers) { charge.Reserve(buffers, new_size); });
+}
+
+void TdsReferences::Reserve(TdsBuffer &buffer, idx_t new_capacity, idx_t granted) {
+	if (new_capacity <= granted) {
+		buffer.Grow(new_capacity);
+		return;
+	}
+	WithBuffers([&](BufferManager &buffers) { buffer.Reserve(buffers, new_capacity); });
 }
 
 uint16_t TsqlSpid(ClientContext &context) {
@@ -90,6 +127,7 @@ TdsDuckConnection::TdsDuckConnection(shared_ptr<TdsReferences> references_p, Dat
                                      const string &login, uint16_t spid)
     : references(std::move(references_p)), connection(make_uniq<Connection>(instance)),
       state(make_shared_ptr<TdsConnectionState>(login, spid)) {
+	format = make_shared_ptr<TdsChunkFormat>(references->Memory(), BufferManager::GetBufferManager(instance));
 	connection->context->registered_state->Insert(TdsConnectionState::NAME, state);
 	references->Add();
 }
