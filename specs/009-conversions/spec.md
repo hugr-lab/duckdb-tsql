@@ -85,12 +85,13 @@ The dialect writes the function only for `varchar`, `nvarchar`, `char` and `ncha
 
 `datetime2(n)`, `datetimeoffset(n)` and `time(n)` with n under 6 round to n digits, `smalldatetime` to the minute. A `time` never passes
 midnight: `23:59:59.9999` as `time(3)` is `23:59:59.999`, while a `datetime2(3)` goes to the next day. With 6 and 7 there is no
-function.
+function, nor around a literal that has no more digits than the type.
 
 ### Conversions that are missing
 
-`tsql_date_text` takes a number (days since 1900-01-01) and a `time` (on that day) on the way to a `datetime`; SQL Server allows a number for
-`datetime` and `smalldatetime` only. `datetimeoffset` to `time` gives the local time of the value, which is UTC here.
+`tsql_datetime(x)` under a cast to `datetime` or `smalldatetime` takes a number (days since 1900-01-01) and a `time` (on that day), and
+`tsql_time(x)` under a cast to `time` takes a `datetimeoffset`, whose time is the one in UTC here. Anything else they give back as it is
+when the query is bound. SQL Server allows a number for these two types only.
 
 ### NaN and infinity
 
@@ -130,7 +131,8 @@ The functions read values only. Under a platform (acl) they have to be allowed, 
    server.
 2. Numbers and `uniqueidentifier` to text. **Built**: 416 conversions compared with SQL Server 2025 one by one, and 413 queries through a linked
    server. A `float` as text takes 130 ns a value where DuckDB's cast takes 40 to 60, a `uniqueidentifier` 60 for 14, a `datetime2` 50 for 30.
-3. The precision of times, the missing conversions, NaN.
+3. The precision of times, the missing conversions, NaN. **Built**: 393 conversions compared with SQL Server 2025 one by one, and 419 queries
+   through a linked server. Rounding a `datetime2` takes about 1 ns a value.
 
 ## Known differences
 
@@ -140,7 +142,11 @@ The functions read values only. Under a platform (acl) they have to be allowed, 
 - The text of a `datetime2(3)` has six digits, not three: a value does not know its precision.
 - `datetime2(7)` keeps microseconds, so `=` with a TIMESTAMP_NS column misses the rest. TIMESTAMP_NS ends in 2262, and a comparison with
   `'9999-12-31'` would fail.
-- `datetimeoffset` keeps no offset; its text is in UTC.
+- `datetimeoffset` keeps no offset; its text and its time are in UTC.
+- Only a written cast rounds a time: a value put into a `datetime2(0)` column or variable keeps its microseconds. The seventh digit of a text is cut.
+- The first and the last day of `datetime` and `smalldatetime` are checked for a number on the way to `datetime` only. A `time` to `datetime2` or
+  `datetimeoffset` is an error.
+- The door looks for NaN in columns of `float` and `real`, not within a `sql_variant`.
 - Only the blank counts as one around a number: SQL Server takes a tab or a no-break space before a `float`, and a line's end after `money`. Of
   the currency signs only `$` is taken. `money` holds more digits than SQL Server's, whose limit is 922337203685477.5807.
 - A text too large for `int` and its like is error 245, not 244 or 248.

@@ -413,3 +413,9 @@ SELECT LEFT(CAST(uid AS varchar(36)), 1), COUNT(*) FROM T1 GROUP BY LEFT(CAST(ui
 SELECT id, CAST(created AS varchar(40)), CAST(d AS varchar(40)), CAST(created AS varchar(10)), CAST(amount AS varchar(40)), CAST(big AS varchar(40)), CAST(flag AS varchar(5)) FROM T1 WHERE id < 40
 SELECT id FROM T1 WHERE CAST(created AS varchar(40)) = '2024-01-05 00:00:00.000'
 SELECT id, TRY_CAST(f AS varchar(2)), TRY_CAST(uid AS varchar(35)), TRY_CAST(CAST(amount AS money) AS varchar(4)) FROM T1 WHERE id < 40
+SELECT id, CAST(created AS datetime2(0)), CAST(DATEADD(millisecond, id * 37, created) AS datetime2(1)), CAST(DATEADD(millisecond, id * 37, created) AS datetime2(3)), CAST(DATEADD(millisecond, id * 1037, created) AS smalldatetime) FROM T1 WHERE id < 40
+SELECT id, CAST(DATEADD(millisecond, id * 37, created) AS time(0)), CAST(DATEADD(millisecond, id * 37, created) AS time(1)), CAST(DATEADD(millisecond, id * 37, created) AS time(3)) FROM T1 WHERE id < 40
+SELECT CAST(DATEADD(millisecond, id * 37, created) AS datetime2(0)), COUNT(*) FROM T1 WHERE id < 100 GROUP BY CAST(DATEADD(millisecond, id * 37, created) AS datetime2(0))
+SELECT id FROM T1 WHERE CAST(DATEADD(millisecond, id * 37, created) AS smalldatetime) = '2024-01-05T00:00:00'
+SELECT id, CAST(id AS datetime), CAST(id AS smalldatetime), CAST(CAST(created AS time) AS datetime) FROM T1 WHERE id < 40
+SELECT id FROM T1 WHERE CAST(id AS datetime) < '1900-01-10T00:00:00'

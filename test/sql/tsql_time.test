@@ -1,0 +1,109 @@
+# name: test/sql/tsql_time.test
+# description: the precision of times, and numbers and times as a datetime
+# group: [sql]
+
+require tsql
+
+require icu
+
+statement ok
+SET TimeZone = 'UTC'
+
+statement ok
+CREATE TABLE t AS SELECT row_number() OVER () AS n, x FROM (SELECT unnest([TIMESTAMP '2024-02-29 10:20:30.009771', TIMESTAMP '2024-02-29 10:20:30.5', TIMESTAMP '2024-12-31 23:59:59.999999', TIMESTAMP '2024-12-31 23:59:59.499999', TIMESTAMP '1969-12-31 23:59:58.55', TIMESTAMP '2024-02-29 10:20:29.999', TIMESTAMP '2024-02-29 10:20:30', TIMESTAMP '0001-01-01 00:00:00.55', TIMESTAMP '9999-12-31 23:59:59.99', NULL]) AS x)
+
+statement ok
+CREATE TABLE forever AS SELECT 'infinity'::TIMESTAMP AS d, 'nan'::DOUBLE AS nan
+
+# the values are SQL Server 2025's
+query ITTTT
+TSQL $$SELECT n, CAST(CAST(x AS datetime2(0)) AS varchar(40)), CAST(CAST(x AS datetime2(1)) AS varchar(40)), CAST(CAST(x AS datetime2(3)) AS varchar(40)), CAST(CAST(x AS datetime2(5)) AS varchar(40)) FROM t ORDER BY n$$
+----
+1	2024-02-29 10:20:30.000000	2024-02-29 10:20:30.000000	2024-02-29 10:20:30.010000	2024-02-29 10:20:30.009770
+2	2024-02-29 10:20:31.000000	2024-02-29 10:20:30.500000	2024-02-29 10:20:30.500000	2024-02-29 10:20:30.500000
+3	2025-01-01 00:00:00.000000	2025-01-01 00:00:00.000000	2025-01-01 00:00:00.000000	2025-01-01 00:00:00.000000
+4	2024-12-31 23:59:59.000000	2024-12-31 23:59:59.500000	2024-12-31 23:59:59.500000	2024-12-31 23:59:59.500000
+5	1969-12-31 23:59:59.000000	1969-12-31 23:59:58.600000	1969-12-31 23:59:58.550000	1969-12-31 23:59:58.550000
+6	2024-02-29 10:20:30.000000	2024-02-29 10:20:30.000000	2024-02-29 10:20:29.999000	2024-02-29 10:20:29.999000
+7	2024-02-29 10:20:30.000000	2024-02-29 10:20:30.000000	2024-02-29 10:20:30.000000	2024-02-29 10:20:30.000000
+8	0001-01-01 00:00:01.000000	0001-01-01 00:00:00.600000	0001-01-01 00:00:00.550000	0001-01-01 00:00:00.550000
+9	9999-12-31 23:59:59.000000	9999-12-31 23:59:59.900000	9999-12-31 23:59:59.990000	9999-12-31 23:59:59.990000
+10	NULL	NULL	NULL	NULL
+
+query ITTTT
+TSQL $$SELECT n, CAST(CAST(x AS time(0)) AS varchar(40)), CAST(CAST(x AS time(1)) AS varchar(40)), CAST(CAST(x AS time(3)) AS varchar(40)), CAST(CAST(x AS time(5)) AS varchar(40)) FROM t ORDER BY n$$
+----
+1	10:20:30.000000	10:20:30.000000	10:20:30.010000	10:20:30.009770
+2	10:20:31.000000	10:20:30.500000	10:20:30.500000	10:20:30.500000
+3	23:59:59.000000	23:59:59.900000	23:59:59.999000	23:59:59.999990
+4	23:59:59.000000	23:59:59.500000	23:59:59.500000	23:59:59.500000
+5	23:59:59.000000	23:59:58.600000	23:59:58.550000	23:59:58.550000
+6	10:20:30.000000	10:20:30.000000	10:20:29.999000	10:20:29.999000
+7	10:20:30.000000	10:20:30.000000	10:20:30.000000	10:20:30.000000
+8	00:00:01.000000	00:00:00.600000	00:00:00.550000	00:00:00.550000
+9	23:59:59.000000	23:59:59.900000	23:59:59.990000	23:59:59.990000
+10	NULL	NULL	NULL	NULL
+
+query IT
+TSQL $$SELECT n, CAST(CAST(x AS smalldatetime) AS varchar(40)) FROM t WHERE n BETWEEN 1 AND 7 ORDER BY n$$
+----
+1	2024-02-29 10:21:00.000000
+2	2024-02-29 10:21:00.000000
+3	2025-01-01 00:00:00.000000
+4	2025-01-01 00:00:00.000000
+5	1970-01-01 00:00:00.000000
+6	2024-02-29 10:20:00.000000
+7	2024-02-29 10:21:00.000000
+
+# a number is days since 1900-01-01, a time is one of that day
+query TTTTTTTTTT
+TSQL $$SELECT CONVERT(varchar(40), CAST(0 AS datetime), 121), CONVERT(varchar(40), CAST(1 AS datetime), 121), CONVERT(varchar(40), CAST(-1 AS datetime), 121), CONVERT(varchar(40), CAST(1.5 AS datetime), 121), CONVERT(varchar(40), CAST(1.5e0 AS datetime), 121), CONVERT(varchar(40), CAST(1.123456 AS datetime), 121), CONVERT(varchar(40), CAST(2958463 AS datetime), 121), CONVERT(varchar(40), CAST(-53690 AS datetime), 121), CONVERT(varchar(40), CAST(CAST(45000 AS money) AS datetime), 121), CONVERT(varchar(40), CAST(CAST(1 AS bit) AS datetime), 121)$$
+----
+1900-01-01 00:00:00.000000	1900-01-02 00:00:00.000000	1899-12-31 00:00:00.000000	1900-01-02 12:00:00.000000	1900-01-02 12:00:00.000000	1900-01-02 02:57:46.600000	9999-12-31 00:00:00.000000	1753-01-01 00:00:00.000000	2023-03-17 00:00:00.000000	1900-01-02 00:00:00.000000
+
+query TTTT
+TSQL $$SELECT CAST(c AS datetime), CAST(c AS smalldatetime), CONVERT(datetime, c, 121), TRY_CAST(CAST(c AS datetime2) AS datetime) FROM (SELECT x AS c FROM t WHERE n = 2) q$$
+----
+2024-02-29 10:20:30.5	2024-02-29 10:21:00	2024-02-29 10:20:30.5	2024-02-29 10:20:30.5
+
+query TTTT
+TSQL $$SELECT CAST(CAST('10:20:30' AS time) AS datetime), CAST(CAST('10:20:30' AS time) AS smalldatetime), CAST(CAST('2024-02-29 10:20:30 +02:00' AS datetimeoffset) AS time), CAST(CAST('2024-02-29 10:20:30.6 +02:00' AS datetimeoffset) AS time(0))$$
+----
+1900-01-01 10:20:30	1900-01-01 10:21:00	08:20:30	08:20:31
+
+query TTTT
+TSQL $$SELECT TRY_CAST(3000000 AS datetime), TRY_CONVERT(datetime, -53691), CAST(CAST(NULL AS int) AS datetime), TRY_CAST(nan AS datetime) FROM forever$$
+----
+NULL	NULL	NULL	NULL
+
+foreach days 3000000 -53691
+
+statement error
+TSQL $$SELECT CAST(CAST({days} AS int) AS datetime)$$
+----
+Arithmetic overflow error converting expression to data type datetime
+
+endloop
+
+# a number is no datetime2 in SQL Server either
+statement error
+TSQL $$SELECT CAST(CAST(1 AS int) AS datetime2)$$
+----
+Unimplemented type for cast
+
+# one group, not two
+query TI
+TSQL $$SELECT CAST(x AS datetime2(0)) AS s, COUNT(*) FROM (SELECT CAST('2024-01-01 00:00:00.1' AS datetime2) AS x UNION ALL SELECT '2024-01-01 00:00:00.2') q GROUP BY CAST(x AS datetime2(0))$$
+----
+2024-01-01 00:00:00	2
+
+query T
+TSQL $$SELECT CAST(d AS datetime2(3)) FROM forever$$
+----
+infinity
+
+# no function where the type keeps all digits, or a literal has no more of them
+query T
+SELECT tsql_transpile($t$UPDATE t SET a = CAST(x AS datetime2(3)), b = CAST(x AS datetime2), c = CAST(x AS datetime2(6)), d = CONVERT(time(0), x, 121), e = CAST(x AS smalldatetime), f = CAST('2026-01-05T00:00:00.120' AS datetime2(3)), g = CAST('2026-01-05T00:00:00.1204' AS datetime2(3)), h = CAST('2026-01-05 10:20:00' AS smalldatetime), i = TRY_CAST(x AS datetime), j = CAST(x AS date), k = CAST(CAST(x AS datetime2) AS datetime), l = CAST(CAST(x AS time(3)) AS datetime)$t$)
+----
+UPDATE t SET a = tsql_time_scale(CAST(x AS datetime2(3)), 3), b = CAST(x AS datetime2), c = CAST(x AS datetime2(6)), d = tsql_time_scale(CAST(tsql_time(tsql_date_text(x, 121)) AS TIME), 0), e = tsql_time_scale(CAST(tsql_datetime(tsql_date_text(x, 0)) AS smalldatetime), -1), f = CAST('2026-01-05 00:00:00.120' AS datetime2(3)), g = tsql_time_scale(CAST('2026-01-05 00:00:00.1204' AS datetime2(3)), 3), h = CAST('2026-01-05 10:20:00' AS smalldatetime), i = TRY_CAST(tsql_datetime(tsql_date_text(x, 0, true), true) AS datetime), j = CAST(x AS date), k = CAST(CAST(x AS datetime2) AS datetime), l = CAST(tsql_datetime(tsql_date_text(tsql_time_scale(CAST(tsql_time(tsql_date_text(x, 0)) AS TIME), 3), 0)) AS datetime)

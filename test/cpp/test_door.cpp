@@ -1239,6 +1239,12 @@ static void TestBatches() {
 	Check(number("SELECT CAST(CAST('x' AS money) AS int)") == 235, "235");
 	Check(number("SELECT CAST(CAST('x' AS smallmoney) AS int)") == 293, "293");
 	Check(number("SELECT 1/0") == 8134, "8134");
+	Check(number("SELECT CAST(3000000 AS datetime)") == 8115, "a day that no datetime has");
+	for (auto value : {"'nan'::DOUBLE", "'-infinity'::DOUBLE", "'nan'::FLOAT"}) {
+		auto sql = "QUACK SELECT 1.5::DOUBLE AS a, " + string(value) + " AS b";
+		Check(number(sql) == 50000, "a number SQL Server has not");
+	}
+	Check(client.Batch("SELECT 1::INTEGER AS x").values == vector<string> {"1"}, "and the connection goes on");
 	Check(number("SELECT SUM(x) FROM (SELECT 2147483647 AS x UNION ALL SELECT 1) q") == 8115, "8115");
 	Check(number("EXEC nosuch") == 2812, "2812");
 	Check(number("SELECT nosuch(1)") == 195, "195");

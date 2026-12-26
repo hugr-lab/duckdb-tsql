@@ -1205,3 +1205,25 @@
 -- SELECT "Tbl1001"."id" "Col1005","Tbl1001"."amount" "Col1006","Tbl1001"."uid" "Col1007","Tbl1001"."f" "Col1008",TRY_CAST("Tbl1001"."f" AS varchar(2)) "Expr1002",TRY_CAST("Tbl1001"."uid" AS varchar(35)) "Expr1003",TRY_CAST(CONVERT(money,"Tbl1001"."amount",0) AS varchar(4)) "Expr1004" FROM "tsql_pushdown"."dbo"."t1" "Tbl1001" WHERE "Tbl1001"."id"<(40)
 39 rows of int, Decimal, UUID, float, str, NULL, str
   ee8f4dcda80e0511 from 1 | 1.5000 | c4ca4238-a0b9-2382-0dcc-509a6f75849b | 0.25 | None | None | 1.50
+-- SELECT "Tbl1001"."id" "Col1006","Tbl1001"."created" "Col1007" FROM "tsql_pushdown"."dbo"."t1" "Tbl1001" WHERE "Tbl1001"."id"<(40)
+39 rows of int, datetime
+  e49f78f356d589d4 from 1 | 2024-01-02 00:00:00
+-- SELECT "Tbl1001"."id" "Col1005","Tbl1001"."created" "Col1006" FROM "tsql_pushdown"."dbo"."t1" "Tbl1001" WHERE "Tbl1001"."id"<(40)
+39 rows of int, datetime
+  e49f78f356d589d4 from 1 | 2024-01-02 00:00:00
+-- SELECT "Tbl1001"."id" "Col1006","Tbl1001"."created" "Col1007" FROM "tsql_pushdown"."dbo"."t1" "Tbl1001" WHERE "Tbl1001"."id"<(100)
+99 rows of int, datetime
+  f2ac963b768d09d6 from 1 | 2024-01-02 00:00:00
+-- SELECT "Tbl1001"."id" "Col1005","Tbl1001"."created" "Col1006",CONVERT(datetime,"Tbl1001"."id",0) "Expr1002",CONVERT(smalldatetime,"Tbl1001"."id",0) "Expr1003",CONVERT(datetime,CONVERT(time(7),"Tbl1001"."created",0),0) "Expr1004" FROM "tsql_pushdown"."dbo"."t1" "Tbl1001" WHERE "Tbl1001"."id"<(40)
+39 rows of int, datetime, datetime, datetime, datetime
+  8717f5529808892c from 1 | 2024-01-02 00:00:00 | 1900-01-02 00:00:00 | 1900-01-02 00:00:00 | 1900-01-01 00:00:00
+-- SELECT "Tbl1001"."id" "Col1002" FROM "tsql_pushdown"."dbo"."t1" "Tbl1001" WHERE CONVERT(datetime,"Tbl1001"."id",0)<convert(datetime, '1900-01-10T00:00:00')
+8 rows of int
+  1
+  2
+  3
+  4
+  5
+  6
+  7
+  8

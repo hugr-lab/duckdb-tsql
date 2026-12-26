@@ -12,6 +12,7 @@
 #include "tsql_operators.hpp"
 #include "tsql_statement.hpp"
 #include "tsql_text.hpp"
+#include "tsql_time.hpp"
 #include "tsql_types.hpp"
 
 #include "duckdb/common/string_util.hpp"
@@ -165,6 +166,7 @@ void Register(ExtensionLoader &loader) {
 	RegisterTsqlAggregates(loader);
 	RegisterTsqlOperators(loader);
 	RegisterTsqlNumber(loader);
+	RegisterTsqlTime(loader);
 	RegisterTsqlMetadata(loader);
 	door::RegisterTsqlDoor(loader);
 

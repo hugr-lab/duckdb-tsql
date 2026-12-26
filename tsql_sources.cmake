@@ -88,6 +88,7 @@ set(TSQL_SOURCES
     tsql_binary.cpp
     tsql_convert.cpp
     tsql_text.cpp
+    tsql_time.cpp
     tsql_metadata.cpp
     tsql_statement.cpp
     tsql_types.cpp
