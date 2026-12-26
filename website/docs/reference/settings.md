@@ -1,0 +1,20 @@
+# Settings
+
+All are global, and a door reads them **when it starts**: set them before `tsql_serve`.
+
+| Setting | Default | What |
+| --- | --- | --- |
+| `tsql_max_connections` | `1000` | clients a door serves at once |
+| `tsql_login_timeout` | `15` | seconds a client has to sign in |
+| `tsql_token_timeout` | `300` | seconds a client has to get a token, when it signs in by one and has none |
+| `tsql_max_request_size` | `'64MB'` | the largest request a client may send |
+| `tsql_answer_piece_size` | `'1MB'` | rows of an answer are encoded and sent in pieces of about this size |
+| `tsql_send_buffer_size` | `'64KB'` | packets are encrypted and sent in blocks of this size |
+
+```sql
+SET GLOBAL tsql_max_connections = 200;
+SET GLOBAL tsql_max_request_size = '256MB';
+CALL tsql_serve(...);
+```
+
+DuckDB's own settings that matter for a door: `memory_limit`, which holds for the door's memory too, and `threads`.

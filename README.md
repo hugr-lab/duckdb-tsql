@@ -3,6 +3,8 @@
 T-SQL for DuckDB: a dialect for DuckDB's PEG parser that parses T-SQL into DuckDB's own AST, and a TDS
 server so that SQL Server, Power BI, SSMS and Azure SQL Elastic Query talk to DuckDB as to a SQL Server.
 
+**Documentation**: https://hugr-lab.github.io/duckdb-tsql/, built from [`website/docs/`](website/docs/index.md).
+
 ```sql
 LOAD tsql;
 
@@ -22,8 +24,8 @@ FROM tsql_doors();                                                              
 CALL tsql_stop('tds://127.0.0.1:1433');
 ```
 
-**Every login has all the rights of the DuckDB instance**, its files and its other secrets included. Until the
-platform contract exists (spec 002), serve only people you would give the process itself.
+**Every login has all the rights of the DuckDB instance**, its files and its other secrets included, unless
+a platform decides about them (spec 002): serve only people you would give the process itself.
 
 **Status**: a prototype (2026-12). The dialect parses most of T-SQL's query and DML surface (CTEs, subqueries, TOP,
 OFFSET/FETCH, MERGE, EXEC). The door is being built ([spec 002](specs/002-tds-door/spec.md)): clients sign in,
@@ -39,6 +41,7 @@ Built against DuckDB v2.0.1.
 | `test/sql/` | sqllogictests: parsing (`tsql_transpile`) and execution through the `TSQL` statement |
 | `test/cpp/` | C++ tests of what SQL cannot reach |
 | `docs/design.md` | the design: dialect, door, authentication, acl and hugr integration, SQL Server recipes, what clients send |
+| `website/` | the documentation site (Docusaurus); its versions are made from the release tags |
 | `specs/` | one spec per feature: [specs/README.md](specs/README.md) |
 | `bench/` | a logging TDS proxy, SQL Server scenarios, Entra and Azure recipes, captures - see [bench/README.md](bench/README.md) |
 

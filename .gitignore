@@ -33,3 +33,12 @@ bench/.env.*
 bench/tls/
 bench/logs/
 bench/logs-*/
+
+# the docs site (website/): installed and built locally, deployed by pages.yml; its versions come from the tags
+website/node_modules/
+website/.docusaurus/
+website/build/
+website/build-ionos/
+website/versioned_docs/
+website/versioned_sidebars/
+website/versions.json

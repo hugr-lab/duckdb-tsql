@@ -264,6 +264,22 @@ EXEC sp_serveroption N'HUGR', 'rpc out', 'true';
 
   The text of `EXEC ... AT` arrives as it is written, so all of it runs in DuckDB. In a query over four-part names SQL Server decides what to
   send: it sends CAST, `FLOOR` and `CEILING`, and computes `ROUND` itself. A third argument of `ROUND` is not supported yet.
+- **An answer of `EXEC ... AT` in a query of SQL Server.** `EXEC` cannot stand in FROM (error 156), so there is no
+  `SELECT ... INTO t FROM (EXEC ...)` and no join with one. Two ways round it, run on SQL Server 2025 on 2026-12-26:
+
+  ```sql
+  -- a literal text: OPENQUERY stands wherever a table does, and SELECT INTO makes the table by DuckDB's types
+  SELECT * INTO t FROM OPENQUERY(srv, 'QUACK SELECT grp, sum(x) AS total FROM db.main.src GROUP BY ALL');
+  SELECT l.name, r.total FROM l LEFT JOIN OPENQUERY(srv, 'QUACK SELECT grp, sum(x) AS total FROM db.main.src GROUP BY ALL') r ON r.grp = l.id;
+
+  -- with parameters: into a table that is there. Here the keys of a local table go along, so that only their rows come back
+  EXEC sp_serveroption 'srv', 'remote proc transaction promotion', 'false';  -- once; else "Distributed transactions are not supported"
+  DECLARE @ids varchar(max) = (SELECT STRING_AGG(CAST(id AS varchar(max)), ',') FROM l);
+  INSERT #r EXEC ('QUACK SELECT id, x FROM db.main.src WHERE id IN (SELECT unnest(string_split(?, '','')::INTEGER[]))', @ids) AT srv;
+  ```
+
+  A VARCHAR comes as `varchar(max)`; a cast in the outer list gives a length. A ROLLBACK around `INSERT ... EXEC` takes back the rows in SQL
+  Server only.
 - **SSMS shows the tree of a linked server** (spec 008): databases, tables and views, a nested schema as `a.b`. `sp_catalogs`,
   `sp_tables_ex` and `sp_columns_ex` answer too.
 
