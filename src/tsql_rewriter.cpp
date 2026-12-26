@@ -18,6 +18,7 @@
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/operator_expression.hpp"
 #include "duckdb/parser/expression/parameter_expression.hpp"
+#include "duckdb/parser/expression/star_expression.hpp"
 #include "duckdb/parser/expression/subquery_expression.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/parser/query_node/delete_query_node.hpp"
@@ -1584,6 +1585,193 @@ private:
 	}
 };
 
+//! TOP n PERCENT rounds up, DuckDB's LIMIT n% down: the rows are numbered and counted instead
+class PercentTaker : public StatementWalk {
+protected:
+	void Visit(expr_ptr &) override {
+	}
+
+	void Enter(QueryNode &node) override {
+		if (node.type != QueryNodeType::SELECT_NODE) {
+			return;
+		}
+		auto &modifiers = node.modifiers;
+		for (idx_t i = 0; i < modifiers.size(); i++) {
+			if (modifiers[i]->type != ResultModifierType::LIMIT_MODIFIER) {
+				continue;
+			}
+			auto &limit = modifiers[i]->Cast<LimitModifier>();
+			if (limit.limit_type == LimitValueType::PERCENTAGE && !limit.offset) {
+				auto percent = std::move(limit.limit);
+				modifiers.erase_at(i);
+				Take(node.Cast<SelectNode>(), std::move(percent));
+			}
+			return;
+		}
+	}
+
+private:
+	//! SELECT TOP 10 PERCENT a FROM t ORDER BY b -> SELECT a FROM t QUALIFY row_number() OVER (ORDER BY b) <=
+	//! tsql_top_percent(count(*) OVER (), 10) ORDER BY b
+	static void Take(SelectNode &node, expr_ptr percent) {
+		optional_ptr<OrderModifier> order;
+		bool is_distinct = false;
+		for (auto &modifier : node.modifiers) {
+			if (modifier->type == ResultModifierType::ORDER_MODIFIER) {
+				order = modifier->Cast<OrderModifier>();
+			} else if (modifier->type == ResultModifierType::DISTINCT_MODIFIER) {
+				is_distinct = true;
+			}
+		}
+		// QUALIFY comes before DISTINCT, and a window orders neither by another one nor by a random value
+		bool goes_around = is_distinct || node.qualify;
+		if (order) {
+			for (auto &key : order->orders) {
+				auto selected = Selected(*key.expression, node.select_list);
+				if (!selected && key.expression->GetExpressionClass() == ExpressionClass::CONSTANT) {
+					// in a window it would be a value, which orders nothing
+					throw ParserException("TOP ... PERCENT with * cannot be ordered by the position of a column: write "
+					                      "its name");
+				}
+				auto &value = selected ? *selected : *key.expression;
+				goes_around = goes_around || HoldsWindow(value) || MustStayOne(value);
+			}
+		}
+		if (goes_around) {
+			order = GoAround(node, order, is_distinct);
+		}
+		auto number = Window("row_number");
+		if (order) {
+			for (auto &key : order->orders) {
+				auto selected = Selected(*key.expression, node.select_list);
+				auto expr = selected ? selected->Copy() : key.expression->Copy();
+				expr->ClearAlias();
+				number->OrderByMutable().emplace_back(key.type, key.null_order, std::move(expr));
+			}
+		}
+		auto rows = Function("tsql_top_percent", Window("count_star"), std::move(percent));
+		node.qualify = make_uniq<ComparisonExpression>(ExpressionType::COMPARE_LESSTHANOREQUALTO, std::move(number),
+		                                               std::move(rows));
+	}
+
+	static unique_ptr<WindowExpression> Window(const char *name) {
+		auto result = make_uniq<WindowExpression>("", "", name);
+		// the frame of a window that names none
+		result->WindowStartMutable() = WindowBoundary::UNBOUNDED_PRECEDING;
+		result->WindowEndMutable() = WindowBoundary::CURRENT_ROW_RANGE;
+		return result;
+	}
+
+	static bool HoldsWindow(const ParsedExpression &expr) {
+		bool result = expr.GetExpressionClass() == ExpressionClass::WINDOW;
+		ParsedExpressionIterator::EnumerateChildren(
+		    expr, [&](const ParsedExpression &child) { result = result || HoldsWindow(child); });
+		return result;
+	}
+
+	//! Makes the node a query around what it was, ordered by columns of that. Returns the new order
+	static optional_ptr<OrderModifier> GoAround(SelectNode &node, optional_ptr<OrderModifier> order, bool is_distinct) {
+		bool has_star = false;
+		for (auto &expr : node.select_list) {
+			has_star = has_star || HoldsStar(*expr);
+		}
+		auto inner = make_uniq<SelectNode>();
+		auto keys = make_uniq<OrderModifier>();
+		expr_list hidden;
+		if (order) {
+			for (auto &key : order->orders) {
+				auto selected = Selected(*key.expression, node.select_list);
+				expr_ptr column;
+				for (idx_t i = 0; i < node.select_list.size() && !column; i++) {
+					auto &item = *node.select_list[i];
+					// DISTINCT takes a key only as it stands in the select list
+					if (selected ? &item == selected.get() : is_distinct && SameValue(item, *key.expression)) {
+						column = make_uniq<ColumnRefExpression>(has_star ? item.GetName() : ColumnName(i));
+					}
+				}
+				if (!column && is_distinct) {
+					if (!has_star || key.expression->GetExpressionClass() != ExpressionClass::COLUMN_REF) {
+						throw ParserException("ORDER BY items must appear in the select list if SELECT DISTINCT is "
+						                      "specified");
+					}
+					column =
+					    make_uniq<ColumnRefExpression>(key.expression->Cast<ColumnRefExpression>().GetColumnName());
+				}
+				if (!column) {
+					Identifier name("tsql_key_" + to_string(hidden.size() + 1));
+					hidden.push_back(key.expression->Copy());
+					hidden.back()->SetAlias(name);
+					column = make_uniq<ColumnRefExpression>(name);
+				}
+				keys->orders.emplace_back(key.type, key.null_order, std::move(column));
+			}
+		}
+		expr_list outer;
+		if (has_star) {
+			auto star = make_uniq<StarExpression>();
+			for (auto &key : hidden) {
+				star->ExcludeListMutable().insert(QualifiedColumnName(key->GetAlias()));
+			}
+			outer.push_back(std::move(star));
+		} else {
+			for (idx_t i = 0; i < node.select_list.size(); i++) {
+				auto column = make_uniq<ColumnRefExpression>(ColumnName(i));
+				column->SetAlias(node.select_list[i]->GetName());
+				outer.push_back(std::move(column));
+				node.select_list[i]->SetAlias(ColumnName(i));
+			}
+		}
+		inner->select_list = std::move(node.select_list);
+		for (auto &key : hidden) {
+			inner->select_list.push_back(std::move(key));
+		}
+		inner->from_table = std::move(node.from_table);
+		inner->where_clause = std::move(node.where_clause);
+		inner->groups = std::move(node.groups);
+		inner->having = std::move(node.having);
+		inner->qualify = std::move(node.qualify);
+		inner->sample = std::move(node.sample);
+		inner->aggregate_handling = node.aggregate_handling;
+		for (auto &modifier : node.modifiers) {
+			if (modifier->type != ResultModifierType::ORDER_MODIFIER) {
+				inner->modifiers.push_back(std::move(modifier));
+			}
+		}
+		node.modifiers.clear();
+		node.groups = GroupByNode();
+		node.aggregate_handling = AggregateHandling::STANDARD_HANDLING;
+		node.select_list = std::move(outer);
+		auto statement = make_uniq<SelectStatement>();
+		statement->node = std::move(inner);
+		node.from_table = make_uniq<SubqueryRef>(std::move(statement), Identifier("tsql_q"));
+		if (keys->orders.empty()) {
+			return nullptr;
+		}
+		optional_ptr<OrderModifier> result = *keys;
+		node.modifiers.push_back(std::move(keys));
+		return result;
+	}
+
+	static Identifier ColumnName(idx_t index) {
+		return Identifier("tsql_" + to_string(index + 1));
+	}
+
+	//! An item of the select list and a key of ORDER BY, whatever the item is called: t.x is x too
+	static bool SameValue(const ParsedExpression &item, const ParsedExpression &key) {
+		if (item.GetExpressionClass() == ExpressionClass::COLUMN_REF &&
+		    key.GetExpressionClass() == ExpressionClass::COLUMN_REF) {
+			auto &left = item.Cast<ColumnRefExpression>();
+			auto &right = key.Cast<ColumnRefExpression>();
+			if (!left.IsQualified() || !right.IsQualified()) {
+				return left.GetColumnName() == right.GetColumnName();
+			}
+		}
+		auto copy = item.Copy();
+		copy->ClearAlias();
+		return copy->Equals(key);
+	}
+};
+
 class VariableReplacer : public StatementWalk {
 public:
 	VariableReplacer(const vector<TsqlArgument> &arguments_p, optional_ptr<vector<string>> undeclared_p)
@@ -1726,6 +1914,8 @@ void TsqlRewriteStatement(SQLStatement &statement) {
 	rewriter.Statement(statement);
 	Shaper shaper;
 	shaper.Statement(statement);
+	PercentTaker taker;
+	taker.Statement(statement);
 }
 
 } // namespace parser

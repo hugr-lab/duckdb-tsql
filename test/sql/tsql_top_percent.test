@@ -1,0 +1,190 @@
+# name: test/sql/tsql_top_percent.test
+# description: TOP n PERCENT takes as many rows as SQL Server: rounded up
+# group: [sql]
+
+require tsql
+
+statement ok
+CREATE TABLE t AS SELECT i::INTEGER AS x, (i % 2)::INTEGER AS g FROM range(1, 8) r(i)
+
+query T
+SELECT tsql_transpile('SELECT TOP (10) PERCENT * FROM t ORDER BY x DESC')
+----
+SELECT * FROM t QUALIFY (row_number() OVER (ORDER BY x DESC NULLS LAST) <= tsql_top_percent(count_star() OVER (), 10)) ORDER BY x DESC NULLS LAST
+
+# as recorded from SQL Server 2025
+query IIIII
+SELECT tsql_top_percent(7, 0), tsql_top_percent(7, 0.0001), tsql_top_percent(7, 33.34), tsql_top_percent(7, 50), tsql_top_percent(7, 100)
+----
+0	1	3	4	7
+
+# where the order of the arithmetic shows
+query IIIII
+SELECT tsql_top_percent(100, 7), tsql_top_percent(750, 14.8), tsql_top_percent(2500, 64.4), tsql_top_percent(1900, 83), tsql_top_percent(1325, 68)
+----
+7	111	1610	1577	901
+
+query I
+TSQL 'SELECT TOP 10 PERCENT x FROM t ORDER BY x DESC'
+----
+7
+
+query I
+TSQL 'SELECT TOP (33.34) PERCENT x FROM t ORDER BY x'
+----
+1
+2
+3
+
+query I
+TSQL 'SELECT COUNT(*) FROM (SELECT TOP 50 PERCENT x FROM t) q'
+----
+4
+
+query I
+TSQL 'SELECT TOP (@p) PERCENT x FROM t ORDER BY x' (p := 15)
+----
+1
+2
+
+query I
+TSQL 'SELECT TOP ((SELECT 15)) PERCENT x FROM t ORDER BY x'
+----
+1
+2
+
+query I
+TSQL 'SELECT TOP 10 PERCENT x FROM t WHERE x > 100 ORDER BY x'
+----
+
+# by an alias, a position, a column that is not selected, a random value, a subquery
+query II
+TSQL 'SELECT TOP 20 PERCENT x * -1 AS y, g FROM t ORDER BY y'
+----
+-7	1
+-6	0
+
+query I
+TSQL 'SELECT TOP 20 PERCENT x FROM t ORDER BY 1 DESC'
+----
+7
+6
+
+query I
+TSQL 'SELECT TOP 20 PERCENT x FROM t ORDER BY g, x DESC'
+----
+6
+4
+
+query I
+TSQL 'SELECT COUNT(*) FROM (SELECT TOP 20 PERCENT * FROM t ORDER BY NEWID()) q'
+----
+2
+
+query I
+TSQL 'SELECT TOP 20 PERCENT x FROM t ORDER BY (SELECT -t.x)'
+----
+7
+6
+
+# around the query: by a window, by a value that must be made once, DISTINCT
+query II
+TSQL 'SELECT TOP 20 PERCENT x, ROW_NUMBER() OVER (ORDER BY x DESC) AS n FROM t ORDER BY n'
+----
+7	1
+6	2
+
+query II
+TSQL 'SELECT TOP 20 PERCENT * FROM t ORDER BY ROW_NUMBER() OVER (ORDER BY x DESC)'
+----
+7	1
+6	0
+
+query I
+TSQL 'SELECT COUNT(*) FROM (SELECT TOP 20 PERCENT NEWID() AS n, x FROM t ORDER BY n, g) q'
+----
+2
+
+query I
+TSQL 'SELECT DISTINCT TOP 50 PERCENT g FROM t ORDER BY g DESC'
+----
+1
+
+query II
+TSQL 'SELECT DISTINCT TOP 30 PERCENT * FROM t ORDER BY x DESC'
+----
+7	1
+6	0
+5	1
+
+query I
+TSQL 'SELECT DISTINCT TOP 30 PERCENT x + 1 FROM t ORDER BY x + 1 DESC'
+----
+8
+7
+6
+
+query I
+TSQL 'SELECT DISTINCT TOP 30 PERCENT x AS y FROM t ORDER BY t.x DESC'
+----
+7
+6
+5
+
+statement error
+TSQL 'SELECT TOP 10 PERCENT * FROM t ORDER BY 1'
+----
+cannot be ordered by the position of a column
+
+statement error
+TSQL 'SELECT DISTINCT TOP 30 PERCENT g FROM t ORDER BY x'
+----
+ORDER BY items must appear in the select list if SELECT DISTINCT is specified
+
+# groups, a union, a query for each row
+query II
+TSQL 'SELECT TOP 50 PERCENT g, SUM(x) AS s FROM t GROUP BY g ORDER BY SUM(x) DESC'
+----
+1	16
+
+query II
+TSQL 'SELECT TOP 51 PERCENT g, SUM(x) / 2 AS s FROM t GROUP BY g ORDER BY s'
+----
+0	6
+1	8
+
+query I
+TSQL 'SELECT x FROM (SELECT TOP 10 PERCENT x FROM t ORDER BY x) a UNION ALL SELECT x FROM (SELECT TOP 10 PERCENT x FROM t ORDER BY x DESC) b ORDER BY x'
+----
+1
+7
+
+query II
+TSQL 'SELECT x, (SELECT COUNT(*) FROM (SELECT TOP 40 PERCENT i.x FROM t i WHERE i.x <= t.x ORDER BY i.x) q) AS n FROM t WHERE x > 4 ORDER BY x'
+----
+5	2
+6	3
+7	3
+
+statement ok
+TSQL 'INSERT INTO t SELECT TOP 1 PERCENT 100, g FROM t ORDER BY x'
+
+query I
+SELECT count(*) FROM t WHERE x = 100
+----
+1
+
+statement error
+TSQL 'SELECT TOP 101 PERCENT x FROM t'
+----
+Percent values must be between 0 and 100.
+
+statement error
+TSQL 'SELECT TOP (-1) PERCENT x FROM t'
+----
+Percent values must be between 0 and 100.
+
+statement error
+TSQL 'SELECT TOP (NULL) PERCENT x FROM t'
+----
+A TOP or FETCH clause contains an invalid value.

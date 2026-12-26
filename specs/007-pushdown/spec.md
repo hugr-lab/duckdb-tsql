@@ -118,6 +118,22 @@ own. So a SELECT is divided (the owner, 2026-12-25):
   with `NEWID()` inside. Their answers are the same, but the query is not offered as a whole where a type of ours is in it. Neither is
   one that has ours inside: `GROUP BY UPPER(t)`, a cast to `varchar(n)`, a division, `^` or a `LIKE` with a set in a condition.
 
+### `TOP n PERCENT` rounds up
+
+SQL Server takes `ceil(n * rows / 100)` rows, DuckDB's `LIMIT n%` rounds down: of three rows `TOP 10 PERCENT` was none instead of one
+(found on 2026-12-26). DuckDB has no setting for it, so the rows are numbered and counted:
+
+    SELECT TOP 10 PERCENT a FROM t ORDER BY b
+
+    SELECT a FROM t QUALIFY row_number() OVER (ORDER BY b) <= tsql_top_percent(count(*) OVER (), 10) ORDER BY b
+
+- The arithmetic is SQL Server's, in this order and in `float`: it gave the same number of rows in 150 cases chosen so that five other
+  ways to compute it differ. A percent outside of 0 to 100 and NULL are errors, as there.
+- With `DISTINCT`, and ordered by a window or by a value that must be made once (`NEWID()`, a subquery), the query goes into a subquery and
+  this around it. With `*` over a join, two columns of one name are then `id` and `id_1`. With `*`, a position in `ORDER BY` is an error.
+- It works in a correlated subquery too, where DuckDB has no `LIMIT n%`. It costs a sort more: 0.8 s instead of 0.5 s for a tenth of ten
+  million rows.
+
 Who needs a certain query to run at the source writes it in DuckDB's SQL: `QUACK` (spec 005).
 
 ### Operators, functions and forms
