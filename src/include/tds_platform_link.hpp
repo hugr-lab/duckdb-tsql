@@ -1,6 +1,6 @@
 #pragma once
 
-#include "tds_platform.hpp"
+#include "tds_ticket.hpp"
 
 #include "duckdb.hpp"
 
@@ -11,6 +11,9 @@ namespace door {
 //! The database's platform, or null when there is none. An exception when duckdb-acl is loaded and cannot be one: a
 //! door that ignored it would let its clients do anything
 shared_ptr<TdsPlatform> FindTdsPlatform(DatabaseInstance &instance);
+
+//! Lets nothing thrown through
+void TellDoorStarts(TdsPlatform &platform, const shared_ptr<const TdsDoorView> &door);
 
 //! A client's session of the platform. Lets nothing thrown through: a call that fails is a refusal
 class TdsPlatformLink {
@@ -31,7 +34,10 @@ public:
 	void BeginUse();
 	void BeginInternal(ClientContext &context);
 
-	void EndUse();
+	void EndUse(const TdsUsed &used);
+	//! `why`: for the client. What the platform throws is a refusal whose reason only the log has
+	TdsAdmission Admit(const shared_ptr<TdsTicket> &ticket, std::chrono::milliseconds &again, string &why);
+	void Leave(const shared_ptr<TdsTicket> &ticket);
 	void EndInternal(ClientContext &context);
 	//! Which schema dbo is. False when the platform does not say
 	bool DboSchema(ClientContext &context, const string &database, string &schema);
@@ -40,6 +46,8 @@ public:
 	void Close(TdsSessionEnd end);
 	//! Ends the session: the client is disconnected, and no request runs any more
 	[[noreturn]] void Refuse(const string &what, const string &why);
+	//! The same without the exception, from another thread
+	void End(const string &why);
 
 private:
 	TdsPlatformLink(shared_ptr<TdsPlatformSession> session, log_t log);
@@ -54,14 +62,15 @@ private:
 //! While it lives the client's session is in use
 class TdsPlatformUse {
 public:
-	explicit TdsPlatformUse(const shared_ptr<TdsPlatformLink> &link_p) : link(link_p) {
+	//! `used` is told at the end
+	TdsPlatformUse(const shared_ptr<TdsPlatformLink> &link_p, const TdsUsed &used_p) : link(link_p), used(used_p) {
 		if (link) {
 			link->BeginUse();
 		}
 	}
 	~TdsPlatformUse() {
 		if (link) {
-			link->EndUse();
+			link->EndUse(used);
 		}
 	}
 	TdsPlatformUse(const TdsPlatformUse &) = delete;
@@ -69,6 +78,7 @@ public:
 
 private:
 	const shared_ptr<TdsPlatformLink> link;
+	const TdsUsed &used;
 };
 
 struct TdsDuckConnection;

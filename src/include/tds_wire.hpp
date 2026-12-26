@@ -25,9 +25,12 @@ public:
 	static constexpr uint32_t NO_MEMORY = 701;
 	static constexpr const char *NO_MEMORY_TEXT = "There is insufficient system memory to run this query.";
 
+	//! The platform has no place for a request: Azure's number for a busy service, after which libraries try again
+	static constexpr uint32_t BUSY = 40501;
+
 	//! The severity: 15 for an error of the text, 17 for the lack of a resource
 	uint8_t Severity() const {
-		if (number == NO_MEMORY) {
+		if (number == NO_MEMORY || number == BUSY) {
 			return 17;
 		}
 		return number >= 100 && number < 200 ? 15 : 16;

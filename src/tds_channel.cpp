@@ -279,13 +279,18 @@ void TdsChannel::Read(data_ptr_t buffer, idx_t size) {
 	}
 }
 
-void TdsChannel::Write(const_data_ptr_t bytes, idx_t size) {
+void TdsChannel::Write(const_data_ptr_t bytes, idx_t size, optional_ptr<TdsReading> reading) {
 	if (size == 0) {
 		return;
 	}
-	lock_guard<mutex> writing(write_lock);
+	std::unique_lock<mutex> writing(write_lock, std::try_to_lock);
+	if (!writing.owns_lock()) {
+		// another MARS session waits for the same client
+		TdsReading::Wait waiting(reading);
+		writing.lock();
+	}
 	if (!tls) {
-		socket->Send(bytes, size);
+		socket->Send(bytes, size, reading);
 		return;
 	}
 	std::unique_lock<mutex> guard(tls_lock);
@@ -297,7 +302,7 @@ void TdsChannel::Write(const_data_ptr_t bytes, idx_t size) {
 	}
 	TdsBuffer encrypted(std::move(outgoing));
 	guard.unlock();
-	socket->Send(encrypted.Data(), encrypted.Size());
+	socket->Send(encrypted.Data(), encrypted.Size(), reading);
 }
 
 } // namespace door

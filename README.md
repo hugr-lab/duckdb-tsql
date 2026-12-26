@@ -18,6 +18,7 @@ The door:
 CREATE SECRET reader (TYPE tsql_login, USER 'reader', PASSWORD '...');   -- keeps a scrypt verifier, not the password
 CALL tsql_serve('tds://127.0.0.1:1433', cert := 'cert.pem', key := 'key.pem');   -- always encrypted
 FROM tsql_connections();                                                         -- who is signed in
+FROM tsql_doors();                                                               -- what each door does and did
 CALL tsql_stop('tds://127.0.0.1:1433');
 ```
 

@@ -157,22 +157,29 @@ statements in it take none.
   platform calls `ticket.Wake()` from any thread, and the door asks again; it also asks by itself after the time that
   came with WAIT, since nothing tells the platform that the pool has room again.
 - The door's own thread of the request waits, so a cancel by the client, the end of the session and the stop of the door end the wait.
-- `Leave(ticket)` comes exactly once for every `Admit`, however it ended: after WAIT, or after READY when the request is over.
+- `Leave(ticket)` comes exactly once for every ticket that `Admit` saw, however it ended: after WAIT, after REFUSED, or after READY when the
+  request is over. It comes before `EndUse`.
+- What a client's library asks for outside of T-SQL takes no place: BEGIN, COMMIT, ROLLBACK, `sp_reset_connection`, `sp_unprepare`. A request
+  that brings a reset and is refused or cancelled in the queue resets all the same, since the client takes it for done.
 - A ticket tells the kind of the request, whether a transaction is open, and whether another request of the same session has a place already. With
-  MARS a second one must not wait for the first, which waits for its reader. What a session may use (`operator_memory_limit`) the platform reads from
-  its connection. Order, priorities, the time limit and all numbers are the platform's.
-- A refusal ends the request with an error, and neither the connection nor the open transaction.
-- `ticket.Yield(patience)`: the platform asks for the place of an answer its client does not read. The door interrupts the query and ends the answer with an
-  error, as when the query fails half way; if the client still reads nothing for the time given, it is disconnected.
+  MARS a second one must not wait for the first, which waits for its reader; when the first gets its place, the door asks for the second again.
+  What a session may use (`operator_memory_limit`) the platform reads from its connection. Order, priorities, the time limit and all numbers are the platform's.
+- A refusal ends the request with error 40501, class 17, and the platform's reason: Azure's number for a busy service, after which libraries try
+  again. It ends neither the connection nor the open transaction. What a platform throws is a refusal too, but its text goes to the log only.
+- `ticket.YieldPlace(patience)`: the platform asks for the place of an answer its client does not read. The door interrupts the query and ends the
+  answer with error 50000, as when the query fails half way; if the client still reads nothing for the time given, it is disconnected. The door looks five
+  times a second. A value that is on its way is sent to its end first, since TDS cannot break one off.
 
 **The metrics.**
 
 - `EndUse` gets what the request was: rows, bytes in and out, the time to the first row, the time in the queue, the time the client did not read,
   the outcome (complete, cancelled, yielded, refused, failed), the number of the error and its class. Never its text, which may hold values.
-- While it runs: the bytes held for it, and when the client last read.
-- A snapshot of a door, which the platform reads when it wants to: the door's address; now - connections, requests that run and that wait, bytes held;
-  since the start - connections, requests by outcome, rows, bytes in and out, refusals for memory and by the queue, failed logins. Without a
-  platform a table function shows the same.
+  Bytes are those of the messages, without the headers of packets and the last token, which leaves after `EndUse`.
+- While it runs, by its ticket: the bytes held for it, and how long its answer has been waiting for the client to read, 0 when it does not wait.
+- A snapshot of a door, which the platform reads when it wants to (`DoorStarts` gives it the door; it may keep it after the end): the address;
+  now - connections, requests that run and that wait, bytes held;
+  since the start - connections, requests by outcome, rows, bytes in and out, refusals for memory and by the queue, failed logins.
+  `tsql_doors()` shows the same as a table, a row for each door, with a platform or without. It cannot be called through a door.
 - The counters are atomics that change once for a piece of rows, never for a row.
 
 **Memory.** Nothing of the door's has to be parked: a client that does not read costs one piece. What a query takes, its scan above all, only the
@@ -221,7 +228,9 @@ login packet only, which is limited to 128 KB. The message of 701 names no sizes
    | two values of 60 MB | 776 to 979 | 549 to 710 | 248 |
    | they have left | 234 to 416 | 4 to 182 | 0 |
    | 12 seconds of rest | 416 | 208 | 0 |
-3. The contract: the queue and the metrics.
+3. The contract, version 3: the queue and the metrics. **Built.** Against step 2, both doors in turns: the four answers of the speed table within
+   2%, `SELECT 1` from one client between 2% slower and 3% faster, from 60 at once about 1% slower, which is the
+   noise of six runs. MARS was not measured for speed.
 
 ## Known differences
 

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "duckdb/common/allocator.hpp"
+#include "duckdb/common/atomic.hpp"
 #include "duckdb/main/result_format.hpp"
 #include "duckdb/storage/buffer/buffer_pool.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
@@ -11,15 +12,31 @@ struct DBConfig;
 namespace tsql {
 namespace door {
 
-//! DuckDB's allocator and the pool that memory_limit bounds. Does not keep the database open, and may outlive it
+//! DuckDB's allocator and the pool that memory_limit bounds. Does not keep the database open, and may outlive it.
+//! A door, a DuckDB connection and a MARS session have one of their own over it, which knows what is held for them
 struct TdsMemory {
 	explicit TdsMemory(DBConfig &config);
+	explicit TdsMemory(shared_ptr<TdsMemory> outer);
+	TdsMemory(const TdsMemory &) = delete;
+	TdsMemory &operator=(const TdsMemory &) = delete;
 
-	shared_ptr<Allocator> allocator;
-	shared_ptr<BufferPool> pool;
+	const shared_ptr<TdsMemory> outer;
+	const shared_ptr<Allocator> allocator;
+	const shared_ptr<BufferPool> pool;
 	//! `allocator` for DuckDB's own structures, vectors above all: what they take is counted as they take it, and never
 	//! refused. They must not outlive this
 	Allocator counted;
+
+	//! Tells the pool, and all levels
+	void Count(int64_t size);
+	//! For what the pool knows already
+	void Hold(int64_t size);
+	idx_t Held() const {
+		return UnsafeNumericCast<idx_t>(MaxValue<int64_t>(held, 0));
+	}
+
+private:
+	atomic<int64_t> held {0};
 };
 
 //! Bytes the pool counts for the door, under the tag EXTENSION, until this goes away

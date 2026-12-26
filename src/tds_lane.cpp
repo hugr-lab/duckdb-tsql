@@ -48,14 +48,15 @@ bool AppendTdsPacket(const TdsBytes &body, idx_t &position, bool last, idx_t pac
 
 class TdsLane::Answer : public TdsAnswer {
 public:
-	explicit Answer(TdsLane &lane_p) : lane(lane_p), block(lane_p.Memory()) {
+	Answer(TdsLane &lane_p, shared_ptr<TdsRequestTicket> ticket_p) : lane(lane_p), block(lane_p.Memory()) {
+		ticket = std::move(ticket_p);
 		charge = TdsCharge(lane_p.Memory());
 	}
 
 	void Flush() override {
 		if (tokens.bytes.size() >= lane.context.sizes.send_buffer) {
 			charge.Set(tokens.bytes.capacity());
-			lane.Send(tokens.bytes, false, packet_id, block);
+			lane.Send(tokens.bytes, false, packet_id, block, *ticket);
 			if (tokens.bytes.capacity() / 2 > PieceSize()) {
 				// one value was that large, and the next ones need not be
 				TdsBytes(tokens.bytes).swap(tokens.bytes);
@@ -68,7 +69,7 @@ public:
 		return lane.context.sizes.answer_piece;
 	}
 
-	bool Cancelled() override {
+	bool CancelledByClient() override {
 		lock_guard<mutex> guard(lane.lock);
 		return lane.cancelled || lane.ended || lane.context.dead;
 	}
@@ -90,7 +91,7 @@ public:
 		} else {
 			tokens.WriteDone(status, command, rows, token);
 		}
-		lane.Send(tokens.bytes, true, packet_id, block);
+		lane.Send(tokens.bytes, true, packet_id, block, *ticket);
 		{
 			lock_guard<mutex> guard(lane.lock);
 			lane.answering = false;
@@ -103,7 +104,7 @@ public:
 		TdsWriter confirmation;
 		confirmation.WriteDone(TDS_DONE_ATTENTION);
 		packet_id = 1;
-		lane.Send(confirmation.bytes, true, packet_id, block);
+		lane.Send(confirmation.bytes, true, packet_id, block, *ticket);
 	}
 
 private:
@@ -113,7 +114,7 @@ private:
 	TdsBuffer block;
 };
 
-void TdsLane::Send(TdsBytes &tokens, bool last, uint8_t &packet_id, TdsBuffer &block) {
+void TdsLane::Send(TdsBytes &tokens, bool last, uint8_t &packet_id, TdsBuffer &block, TdsRequestTicket &ticket) {
 	idx_t position = 0;
 	const idx_t payload = context.packet_size - TDS_PACKET_HEADER;
 	const idx_t packet_space = context.packet_size + (mars ? SMP_HEADER : 0);
@@ -122,7 +123,13 @@ void TdsLane::Send(TdsBytes &tokens, bool last, uint8_t &packet_id, TdsBuffer &b
 		idx_t room = NumericLimits<idx_t>::Maximum();
 		if (mars) {
 			std::unique_lock<mutex> guard(lock);
-			changed.wait(guard, [&] { return context.dead || ended || Distance(sent, client_window) > 0; });
+			auto ready = [&] {
+				return context.dead || ended || Distance(sent, client_window) > 0;
+			};
+			if (!ready()) {
+				TdsReading::Wait waiting(ticket.reading);
+				changed.wait(guard, ready);
+			}
 			auto distance = Distance(sent, client_window);
 			if (context.dead || distance <= 0) {
 				throw TdsDisconnect("nobody reads the answer");
@@ -144,8 +151,9 @@ void TdsLane::Send(TdsBytes &tokens, bool last, uint8_t &packet_id, TdsBuffer &b
 			room--;
 		} while (!complete && room > 0 && (last || tokens.size() - position >= payload) &&
 		         block.Size() + packet_space <= context.sizes.send_buffer);
-		context.channel.Write(block.Data(), block.Size());
+		context.channel.Write(block.Data(), block.Size(), ticket.reading);
 	}
+	ticket.CountSent(position);
 	tokens.erase(tokens.begin(), tokens.begin() + UnsafeNumericCast<int64_t>(position));
 }
 
@@ -190,8 +198,8 @@ void TdsLane::Acknowledge() {
 //===--------------------------------------------------------------------===//
 
 TdsLane::TdsLane(TdsLaneContext &context_p, uint16_t id_p, bool mars_p, uint32_t client_window_p)
-    : context(context_p), id(id_p), mars(mars_p), worker(context.session, mars), incoming(Memory()),
-      client_window(client_window_p), window(WINDOW) {
+    : context(context_p), id(id_p), mars(mars_p), memory(make_shared_ptr<TdsMemory>(context.meters->memory)),
+      worker(context.session, mars), incoming(Memory()), client_window(client_window_p), window(WINDOW) {
 }
 
 TdsLane::~TdsLane() {
@@ -212,10 +220,6 @@ void TdsLane::OpenWindow(uint32_t client_window_p) {
 		client_window = client_window_p;
 		changed.notify_all();
 	}
-}
-
-const shared_ptr<TdsMemory> &TdsLane::Memory() const {
-	return context.session.References().Memory();
 }
 
 void TdsLane::Receive(const_data_ptr_t packet, idx_t size) {
@@ -423,7 +427,7 @@ void TdsLane::Work() {
 }
 
 void TdsLane::Handle(Message &message) {
-	Answer answer(*this);
+	const auto size = message.size;
 	TdsRequest request;
 	try {
 		request = ParseRequest(message);
@@ -431,6 +435,13 @@ void TdsLane::Handle(Message &message) {
 		message.dropped = true;
 		request = ParseRequest(message);
 	}
+	auto kind = TdsRequestKind::SESSION;
+	if (request.kind != TdsRequest::Kind::NOTHING) {
+		kind = message.type == TdsPacketType::RPC                   ? TdsRequestKind::CALL
+		       : message.type == TdsPacketType::TRANSACTION_MANAGER ? TdsRequestKind::TRANSACTION
+		                                                            : TdsRequestKind::BATCH;
+	}
+	Answer answer(*this, make_shared_ptr<TdsRequestTicket>(context.meters, memory, kind, size));
 	worker.Run(request, context.utf8, answer);
 }
 
@@ -454,7 +465,7 @@ TdsRequest TdsLane::ParseRequest(Message &message) {
 		return request;
 	}
 	auto &references = context.session.References();
-	request.charge = TdsCharge(references.Memory());
+	request.charge = TdsCharge(Memory());
 	TdsReader reader(message.body.Data(), message.body.Size());
 	if (message.type != TdsPacketType::SQL_BATCH && message.type != TdsPacketType::RPC &&
 	    message.type != TdsPacketType::TRANSACTION_MANAGER) {

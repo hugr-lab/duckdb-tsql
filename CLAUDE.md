@@ -50,7 +50,7 @@ src/
   tsql_types.cpp         # MSSQL_VARCHAR(n), TSQL_[N]VARCHAR(n), TSQL_[N]CHAR(n): casts and common types; tsql_length
   tsql_variables.cpp     # the types and checks of the declarations beside a text
   tsql_row_stream.cpp    # the door's values: DuckDB chunks to TDS rows, over mssql-extension's codecs
-  tds_door.cpp           # tsql_serve, tsql_stop, tsql_connections, the settings; the listener, and the end with the database
+  tds_door.cpp           # tsql_serve, tsql_stop, tsql_connections, tsql_doors, the settings; the listener, and the end with the database
   tds_connection.cpp     # one client: login, then its frames and packets go to the lanes
   tds_lane.cpp           # one MARS session: packets, windows, one request at a time, cancel; knows no DuckDB
   tds_worker.cpp         # its requests: batches, transactions, results, error numbers; knows no packets
@@ -61,6 +61,7 @@ src/
   tds_platform_link.cpp  # a client's session of the platform (acl), over the contract in include/tds_platform.hpp
   tds_login.cpp          # the tsql_login secret: a scrypt verifier
   tds_memory.cpp         # what the door allocates, counted in DuckDB's buffer pool: buffers, rows that wait for the client (spec 010)
+  tds_ticket.cpp         # one request for the platform's queue, and what a door counts (spec 010)
   tds_channel.cpp        # TLS, inside PRELOGIN (TDS 7.x) or first (TDS 8)
   tds_socket.cpp         # sockets on Linux, macOS and Windows
   tds_thread.cpp         # threads with a stack DuckDB's planner fits in

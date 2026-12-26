@@ -26,8 +26,7 @@ struct Prepaid {
 };
 
 struct CountedData : public PrivateAllocatorData {
-	CountedData(shared_ptr<Allocator> allocator_p, shared_ptr<BufferPool> pool_p)
-	    : allocator(std::move(allocator_p)), pool(std::move(pool_p)) {
+	explicit CountedData(TdsMemory &memory_p) : memory(memory_p) {
 	}
 
 	void Count(int64_t size) const {
@@ -35,29 +34,29 @@ struct CountedData : public PrivateAllocatorData {
 		if (prepaid && size > 0) {
 			prepaid->Set(prepaid->Size() - MinValue<idx_t>(prepaid->Size(), UnsafeNumericCast<idx_t>(size)));
 		}
-		pool->UpdateUsedMemory(MemoryTag::EXTENSION, size);
+		memory.Count(size);
 	}
 
-	const shared_ptr<Allocator> allocator;
-	const shared_ptr<BufferPool> pool;
+	//! Which has the allocator over this
+	TdsMemory &memory;
 };
 
 data_ptr_t CountedAllocate(PrivateAllocatorData *data, idx_t size) {
 	auto &counted = data->Cast<CountedData>();
-	auto result = counted.allocator->AllocateData(size);
+	auto result = counted.memory.allocator->AllocateData(size);
 	counted.Count(UnsafeNumericCast<int64_t>(size));
 	return result;
 }
 
 void CountedFree(PrivateAllocatorData *data, data_ptr_t pointer, idx_t size) {
 	auto &counted = data->Cast<CountedData>();
-	counted.allocator->FreeData(pointer, size);
+	counted.memory.allocator->FreeData(pointer, size);
 	counted.Count(-UnsafeNumericCast<int64_t>(size));
 }
 
 data_ptr_t CountedReallocate(PrivateAllocatorData *data, data_ptr_t pointer, idx_t old_size, idx_t size) {
 	auto &counted = data->Cast<CountedData>();
-	auto result = counted.allocator->ReallocateData(pointer, old_size, size);
+	auto result = counted.memory.allocator->ReallocateData(pointer, old_size, size);
 	counted.Count(UnsafeNumericCast<int64_t>(size) - UnsafeNumericCast<int64_t>(old_size));
 	return result;
 }
@@ -66,7 +65,24 @@ data_ptr_t CountedReallocate(PrivateAllocatorData *data, data_ptr_t pointer, idx
 
 TdsMemory::TdsMemory(DBConfig &config)
     : allocator(config.default_allocator), pool(config.buffer_pool),
-      counted(CountedAllocate, CountedFree, CountedReallocate, make_uniq<CountedData>(allocator, pool)) {
+      counted(CountedAllocate, CountedFree, CountedReallocate, make_uniq<CountedData>(*this)) {
+}
+
+TdsMemory::TdsMemory(shared_ptr<TdsMemory> outer_p)
+    : outer(std::move(outer_p)), allocator(outer->allocator), pool(outer->pool),
+      counted(CountedAllocate, CountedFree, CountedReallocate, make_uniq<CountedData>(*this)) {
+}
+
+void TdsMemory::Count(int64_t size) {
+	pool->UpdateUsedMemory(MemoryTag::EXTENSION, size);
+	Hold(size);
+}
+
+void TdsMemory::Hold(int64_t size) {
+	held += size;
+	for (optional_ptr<TdsMemory> level = outer.get(); level; level = level->outer.get()) {
+		level->held += size;
+	}
 }
 
 //===--------------------------------------------------------------------===//
@@ -94,8 +110,7 @@ void TdsCharge::Set(idx_t new_size) {
 	if (new_size == size) {
 		return;
 	}
-	memory->pool->UpdateUsedMemory(MemoryTag::EXTENSION,
-	                               UnsafeNumericCast<int64_t>(new_size) - UnsafeNumericCast<int64_t>(size));
+	memory->Count(UnsafeNumericCast<int64_t>(new_size) - UnsafeNumericCast<int64_t>(size));
 	size = new_size;
 }
 
@@ -105,6 +120,7 @@ void TdsCharge::Reserve(BufferManager &buffers, idx_t new_size) {
 		return;
 	}
 	buffers.ReserveMemory(new_size - size);
+	memory->Hold(UnsafeNumericCast<int64_t>(new_size - size));
 	size = new_size;
 }
 

@@ -217,14 +217,18 @@ TdsWorker::Done TdsWorker::Calls(const vector<TdsCall> &calls, TdsAnswer &answer
 		}
 		done = Call(calls[next++], answer);
 	}
+	OwedReset(calls, next, answer);
+	return done;
+}
+
+void TdsWorker::OwedReset(const vector<TdsCall> &calls, idx_t next, TdsAnswer &answer) {
 	for (; next < calls.size(); next++) {
 		// the client takes a reset for done whatever became of the call before
 		if (calls[next].system_procedure == RESET_PROCEDURE) {
 			Reset(false, answer);
-			break;
+			return;
 		}
 	}
-	return done;
 }
 
 TdsWorker::Done TdsWorker::Call(const TdsCall &call, TdsAnswer &answer) {
@@ -325,7 +329,7 @@ uint32_t TdsWorker::PrepareCall(const TdsCall &call, optional<int32_t> &handle, 
 	RequireArgument(call, 1, "params");
 	prepared->variables = Variables(session.grammars, call, 1);
 	prepared->text = RequireText(call, 2, "stmt");
-	prepared->charge = TdsCharge(session.references->Memory());
+	prepared->charge = TdsCharge(session.Memory());
 	session.references->Reserve(prepared->charge, prepared->text.capacity(), 0);
 	TdsValues values;
 	const bool executes = call.system_procedure == "sp_prepexec";
@@ -592,7 +596,7 @@ void TdsWorker::DescribeResult(const string &text, const vector<parser::TsqlVari
 			WithText(text, [&] { Columns(*place.duck, std::move(statements[i]), types, names); });
 		}
 	}
-	WriteTable(DescribeTdsResult(types, names, utf8), answer, session.references->Memory()->counted);
+	WriteTable(DescribeTdsResult(types, names, utf8), answer, session.Memory()->counted);
 }
 
 void TdsWorker::DescribeParameters(const string &text, const vector<parser::TsqlVariable> &variables,
@@ -639,7 +643,7 @@ void TdsWorker::DescribeParameters(const string &text, const vector<parser::Tsql
 			}
 		}
 	}
-	WriteTable(DescribeTdsParameters(types, names), answer, session.references->Memory()->counted);
+	WriteTable(DescribeTdsParameters(types, names), answer, session.Memory()->counted);
 }
 
 } // namespace door

@@ -121,6 +121,17 @@ SELECT string_agg(column_type, ',') FROM (DESCRIBE FROM tsql_connections())
 ----
 BIGINT,INTEGER,VARCHAR,VARCHAR,VARCHAR,VARCHAR,VARCHAR,TIMESTAMP WITH TIME ZONE
 
+# no door
+query I
+SELECT count(*) FROM tsql_doors()
+----
+0
+
+query I
+SELECT string_agg(column_name, ',') FROM (DESCRIBE FROM tsql_doors())
+----
+address,connections,running,waiting,bytes_held,connections_total,failed_logins,requests_complete,requests_cancelled,requests_yielded,requests_refused,requests_failed,out_of_memory,rows_sent,bytes_in,bytes_out
+
 # serving
 statement error
 CALL tsql_serve('tds://127.0.0.1:0')

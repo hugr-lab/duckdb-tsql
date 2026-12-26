@@ -34,13 +34,14 @@ constexpr uint8_t SMP_DATA = 8;
 
 //! What the lanes of a connection share
 struct TdsLaneContext {
-	TdsLaneContext(TdsChannel &channel, TdsSession &session, const TdsSizes &sizes)
-	    : channel(channel), session(session), sizes(sizes) {
+	TdsLaneContext(TdsChannel &channel, TdsSession &session, const TdsSizes &sizes, shared_ptr<TdsDoorMeters> meters)
+	    : channel(channel), session(session), sizes(sizes), meters(std::move(meters)) {
 	}
 
 	TdsChannel &channel;
 	TdsSession &session;
 	const TdsSizes sizes;
+	const shared_ptr<TdsDoorMeters> meters;
 	std::function<void(const string &)> log;
 	idx_t packet_size = 4096;
 	bool utf8 = false;
@@ -94,11 +95,13 @@ private:
 	void Work();
 	void Handle(Message &message);
 	TdsRequest ParseRequest(Message &message);
-	const shared_ptr<TdsMemory> &Memory() const;
+	const shared_ptr<TdsMemory> &Memory() const {
+		return memory;
+	}
 	//! Waits for the running request, and interrupts it when nobody waits for its answer
 	void Join();
 	//! Packets of an answer, as the window allows. Returns when all are sent
-	void Send(TdsBytes &tokens, bool last, uint8_t &packet_id, TdsBuffer &block);
+	void Send(TdsBytes &tokens, bool last, uint8_t &packet_id, TdsBuffer &block, TdsRequestTicket &ticket);
 	void SendFrame(uint8_t flags);
 	//! The header of a frame. Under `lock`
 	TdsWriter Frame(uint8_t flags, idx_t length, uint32_t sequence) const;
@@ -109,6 +112,8 @@ private:
 	TdsLaneContext &context;
 	const uint16_t id;
 	const bool mars;
+	//! What this MARS session's requests and answers take
+	const shared_ptr<TdsMemory> memory;
 	TdsWorker worker;
 	//! The message being received
 	Message incoming;

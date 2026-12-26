@@ -2926,6 +2926,47 @@ struct ToyPlatform : public TdsPlatform {
 	vector<string> catalogs;
 	//! The databases it was asked about: which schema is dbo there
 	vector<string> asked;
+	//! Its queue: what it answers, and after which time it wants to be asked again
+	atomic<TdsAdmission> admission {TdsAdmission::READY};
+	atomic<bool> admit_throws {false};
+	atomic<idx_t> again {0};
+	//! Lets in one that has a place beside it
+	atomic<bool> beside_passes {false};
+	atomic<idx_t> admits {0};
+	//! Then every place is given back before its request ends
+	bool one_client = false;
+	//! In the order they came
+	vector<shared_ptr<TdsTicket>> tickets;
+	vector<shared_ptr<TdsTicket>> left;
+	//! Without what is no request
+	vector<TdsUsed> used;
+	vector<shared_ptr<const TdsDoorView>> doors;
+
+	//! The number-th ticket, once it came
+	shared_ptr<TdsTicket> Ticket(idx_t number) {
+		for (idx_t i = 0; i < 250; i++) {
+			{
+				lock_guard<mutex> guard(lock);
+				if (tickets.size() > number) {
+					return tickets[number];
+				}
+			}
+			std::this_thread::sleep_for(std::chrono::milliseconds(20));
+		}
+		throw InvalidInputException("no ticket came");
+	}
+	idx_t Tickets() {
+		lock_guard<mutex> guard(lock);
+		return tickets.size();
+	}
+	TdsUsed LastUsed() {
+		lock_guard<mutex> guard(lock);
+		return used.back();
+	}
+	void DoorStarts(const shared_ptr<const TdsDoorView> &door) override {
+		lock_guard<mutex> guard(lock);
+		doors.push_back(door);
+	}
 
 	void Wrong(const string &what) {
 		lock_guard<mutex> guard(lock);
@@ -3073,8 +3114,46 @@ struct ToySession : public TdsPlatformSession {
 		uses++;
 		return true;
 	}
-	void EndUse() override {
+	void EndUse(const TdsUsed &used) override {
 		uses--;
+		lock_guard<mutex> guard(platform.lock);
+		if (uses == 0 && platform.left.size() != platform.tickets.size() && platform.one_client) {
+			platform.wrong.push_back("a request ended before its place");
+		}
+		if (used.kind != TdsRequestKind::SESSION) {
+			platform.used.push_back(used);
+		}
+	}
+	TdsAdmission Admit(const shared_ptr<TdsTicket> &ticket, std::chrono::milliseconds &again, string &why) override {
+		platform.admits++;
+		if (uses == 0) {
+			platform.Wrong("asked for a place outside of a request");
+		}
+		{
+			lock_guard<mutex> guard(platform.lock);
+			if (std::find(platform.left.begin(), platform.left.end(), ticket) != platform.left.end()) {
+				platform.wrong.push_back("asked after it left");
+			}
+			if (std::find(platform.tickets.begin(), platform.tickets.end(), ticket) == platform.tickets.end()) {
+				platform.tickets.push_back(ticket);
+			}
+		}
+		if (platform.admit_throws) {
+			throw IOException("toy: the queue is broken");
+		}
+		if (platform.beside_passes && ticket->BesideAnother()) {
+			return TdsAdmission::READY;
+		}
+		again = std::chrono::milliseconds(platform.again.load());
+		why = "toy: too many";
+		return platform.admission;
+	}
+	void Leave(const shared_ptr<TdsTicket> &ticket) override {
+		lock_guard<mutex> guard(platform.lock);
+		if (std::find(platform.left.begin(), platform.left.end(), ticket) != platform.left.end()) {
+			platform.wrong.push_back("left twice");
+		}
+		platform.left.push_back(ticket);
 	}
 	bool BeginInternal(ClientContext &context, string &why) override {
 		if (platform.no_internal) {
@@ -3473,9 +3552,9 @@ static void TestPlatform() {
 		Check(result->HasError() && StringUtil::Contains(result->GetError(), reason), "no door starts: " + reason);
 	};
 	refuses("does not join the door", [](DuckDB &db) { db.LoadStaticExtension<AclExtension>(); });
-	refuses("version 3 of the tds_platform contract", [](DuckDB &db) {
+	refuses("version 4 of the tds_platform contract", [](DuckDB &db) {
 		string why;
-		TdsPlatformRegistry::Reach(db.instance->GetObjectCache(), why)->contract_version = 3;
+		TdsPlatformRegistry::Reach(db.instance->GetObjectCache(), why)->contract_version = 4;
 	});
 	for (bool joins : {false, true}) {
 		Server server(logging);
@@ -3494,6 +3573,295 @@ static void TestPlatform() {
 	}
 }
 
+//! Until it is so, for 5 seconds
+static bool Becomes(const std::function<bool()> &ready) {
+	for (idx_t i = 0; i < 500; i++) {
+		if (ready()) {
+			return true;
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	}
+	return false;
+}
+
+//! A query whose answer no socket takes at once
+static constexpr const char *LARGE_ANSWER = "QUACK SELECT repeat('x', 8000) || range AS x FROM range(100000)";
+
+//! The platform's queue
+static void TestQueue() {
+	using numbers = vector<uint32_t>;
+	using texts = vector<string>;
+	const auto none = std::chrono::milliseconds(0);
+	auto toy = make_shared_ptr<ToyPlatform>();
+	Server server("CALL enable_logging(level := 'warning')", [&](DuckDB &db) { Register(db, toy); });
+	auto numbers_now = [&] {
+		return toy->doors[0]->Read();
+	};
+	{
+		toy->one_client = true;
+		Client client(server.port);
+		client.SignIn();
+		Check(toy->Tickets() == 0 && toy->used.empty(), "a login takes no place");
+		Check(client.Batch("SELECT x FROM sales.o").values == texts {"7"} && toy->Tickets() == 1 && toy->admits == 1,
+		      "a batch takes one");
+		auto first = toy->Ticket(0);
+		Check(first->Kind() == TdsRequestKind::BATCH && !first->InTransaction() && !first->BesideAnother(),
+		      "what the platform learns of it");
+		first->Wake();
+		first->YieldPlace(none);
+		Check(first->BytesHeld() == 0 && client.Batch("SELECT 1::INTEGER AS x SELECT 2::INTEGER AS x").rows == 2,
+		      "a ticket whose request is over does nothing");
+		Check(toy->Tickets() == 2, "a batch takes one place, whatever is in it");
+
+		// waits until it is woken
+		toy->admission = TdsAdmission::WAIT;
+		client.SendBatch("SELECT x FROM sales.o");
+		auto waiting = toy->Ticket(2);
+		Check(Becomes([&] { return numbers_now().waiting == 1 && numbers_now().running == 0; }), "one waits");
+		std::this_thread::sleep_for(std::chrono::milliseconds(200));
+		Check(toy->admits == 3, "nobody is asked again without a time");
+		waiting->Wake();
+		Check(Becomes([&] { return toy->admits == 4; }), "a ticket that is woken asks again");
+		toy->admission = TdsAdmission::READY;
+		waiting->Wake();
+		Check(client.ReadAnswer().values == texts {"7"}, "then it runs");
+		auto used = toy->LastUsed();
+		Check(used.outcome == TdsOutcome::COMPLETE && used.queued >= std::chrono::milliseconds(200) &&
+		          used.first_row >= used.queued,
+		      "the time in the queue");
+		Check(numbers_now().waiting == 0 && numbers_now().running == 0, "nobody waits");
+
+		// asks by itself
+		toy->admission = TdsAdmission::WAIT;
+		toy->again = 20;
+		client.SendBatch("SELECT x FROM sales.o");
+		toy->Ticket(3);
+		std::this_thread::sleep_for(std::chrono::milliseconds(100));
+		toy->admission = TdsAdmission::READY;
+		Check(client.ReadAnswer().values == texts {"7"} && toy->admits > 6, "asks again after the time");
+		toy->again = 0;
+
+		// refused
+		client.Batch("CREATE TABLE #t (x INTEGER)");
+		client.Transaction(5);
+		client.Batch("INSERT INTO sales.o VALUES (8)");
+		Check(toy->Ticket(toy->Tickets() - 1)->InTransaction(), "a transaction is open");
+		toy->admission = TdsAdmission::REFUSED;
+		auto refused = client.Batch("SELECT x FROM sales.o");
+		Check(refused.errors == numbers {40501} && refused.error_text == "toy: too many",
+		      "a refusal: " + refused.error_text);
+		used = toy->LastUsed();
+		Check(used.outcome == TdsOutcome::REFUSED && used.error == 40501 && used.error_class == 17, "is told so");
+		Check(client.Call(Rpc("sp_executesql").Add("SELECT 1 AS x")).errors == numbers {40501}, "of a call too");
+		auto before = toy->Tickets();
+		Check(client.Transaction(7).errors.empty() && toy->Tickets() == before, "a commit takes no place");
+		Check(toy->LastUsed().kind == TdsRequestKind::TRANSACTION, "and is a request");
+		toy->admit_throws = true;
+		refused = client.Batch("SELECT x FROM sales.o");
+		Check(refused.errors == numbers {40501} && !StringUtil::Contains(refused.error_text, "toy"),
+		      "what a platform throws is not for the client: " + refused.error_text);
+		Check(LogSays(server, "toy: the queue is broken"), "but for the log");
+		toy->admit_throws = false;
+		// the client takes the reset for done
+		Check(client.Batch("SELECT 1 AS x", TDS_STATUS_LAST | TDS_STATUS_RESET).errors == numbers {40501},
+		      "a refused request with a reset");
+		toy->admission = TdsAdmission::READY;
+		Check(client.Batch("SELECT x FROM #t").errors == numbers {208}, "was reset");
+		Check(client.Batch("SELECT count(*) AS x FROM sales.o").values == texts {"2"}, "the transaction lived on");
+
+		// cancelled
+		client.Batch("CREATE TABLE #t (x INTEGER)");
+		toy->admission = TdsAdmission::WAIT;
+		before = toy->Tickets();
+		client.SendBatch("INSERT INTO sales.o VALUES (9)");
+		toy->Ticket(before);
+		client.SendPacket(6, TdsBytes());
+		Check(client.ReadAnswer().done.back() == TDS_DONE_ATTENTION, "a cancel ends the wait");
+		Check(toy->LastUsed().outcome == TdsOutcome::CANCELLED, "is told so");
+		client.SendPacket(3, Rpc("sp_reset_connection").Message(0));
+		Check(client.ReadAnswer().errors.empty() && toy->Tickets() == before + 1, "a reset takes no place");
+		toy->admission = TdsAdmission::READY;
+		Check(client.Batch("SELECT x FROM #t").errors == numbers {208}, "and resets");
+		Check(client.Batch("SELECT count(*) AS x FROM sales.o").values == texts {"2"},
+		      "what was cancelled did not run");
+
+		// yields
+		before = toy->Tickets();
+		client.SendBatch(LARGE_ANSWER);
+		auto unread = toy->Ticket(before);
+		Check(Becomes([&] { return unread->Unread() > std::chrono::milliseconds(50); }), "nobody reads");
+		Check(unread->BytesHeld() > 100000 && numbers_now().bytes_held >= unread->BytesHeld(),
+		      "what is held for it: " + to_string(unread->BytesHeld()));
+		unread->YieldPlace(std::chrono::seconds(60));
+		auto cut = client.ReadAnswer();
+		Check(cut.errors == numbers {50000} && cut.rows < 100000 &&
+		          StringUtil::Contains(cut.error_text, "other requests wait"),
+		      "an answer that was cut short: " + cut.error_text);
+		used = toy->LastUsed();
+		Check(used.outcome == TdsOutcome::YIELDED && used.error == 50000 &&
+		          used.unread > std::chrono::milliseconds(50) && used.rows == cut.rows,
+		      "is told so");
+		before = toy->Tickets();
+		client.SendBatch(LONG_QUERY);
+		auto running = toy->Ticket(before);
+		std::this_thread::sleep_for(std::chrono::milliseconds(100));
+		Check(running->Unread() == none, "a query that computes waits for nobody");
+		Check(Seconds([&] {
+			      running->YieldPlace(none);
+			      Check(client.ReadAnswer().errors == numbers {50000}, "yields too");
+		      }) < 5,
+		      "soon");
+		toy->admission = TdsAdmission::WAIT;
+		before = toy->Tickets();
+		client.SendBatch("SELECT 1 AS x");
+		toy->Ticket(before)->YieldPlace(none);
+		Check(client.ReadAnswer().errors == numbers {50000}, "and one that waits");
+		toy->admission = TdsAdmission::READY;
+		Check(client.Batch("SELECT x FROM sales.o WHERE x = 7").values == texts {"7"}, "the client stays");
+	}
+	Check(toy->Ends(1) == vector<TdsSessionEnd> {TdsSessionEnd::CLIENT}, "the client left");
+	toy->one_client = false;
+	{
+		// has no patience any more
+		Client client(server.port);
+		client.SignIn();
+		auto before = toy->Tickets();
+		client.SendBatch(LARGE_ANSWER);
+		auto unread = toy->Ticket(before);
+		Check(Becomes([&] { return unread->Unread() > none; }), "nobody reads");
+		unread->YieldPlace(std::chrono::milliseconds(300));
+		Check(toy->Ends(2).size() == 2 && toy->Ends(2).back() == TdsSessionEnd::PLATFORM, "it is disconnected");
+		Check(toy->LastUsed().outcome == TdsOutcome::YIELDED && LogSays(server, "the client does not read"),
+		      "and the log says so");
+	}
+	{
+		// a MARS session whose place waits for the client's reader does not stop another one
+		MarsClient mars(server.port);
+		toy->admission = TdsAdmission::WAIT;
+		toy->beside_passes = true;
+		auto before = toy->Tickets();
+		mars.SendBatch(0, LARGE_ANSWER);
+		auto first = toy->Ticket(before);
+		mars.SendBatch(1, "SELECT x FROM sales.o WHERE x = 7");
+		auto second = toy->Ticket(before + 1);
+		std::this_thread::sleep_for(std::chrono::milliseconds(100));
+		Check(!second->BesideAnother(), "both wait");
+		toy->admission = TdsAdmission::READY;
+		first->Wake();
+		Check(mars.ReadAnswer(1).values == texts {"7"} && second->BesideAnother(), "the second one is asked at once");
+		Check(Becomes([&] { return first->Unread() > none; }), "the first one waits for its reader");
+		first->YieldPlace(std::chrono::seconds(60));
+		Check(mars.ReadAnswer(0).errors == numbers {50000}, "yields");
+		Check(mars.Batch(0, "SELECT x FROM sales.o WHERE x = 7").values == texts {"7"}, "and goes on");
+		toy->beside_passes = false;
+	}
+	Check(toy->Ends(3).size() == 3, "the MARS client left");
+	toy->admission = TdsAdmission::WAIT;
+	{
+		Client client(server.port);
+		client.SignIn();
+		auto before = toy->Tickets();
+		client.SendBatch("SELECT 1 AS x");
+		toy->Ticket(before);
+	}
+	Check(toy->Ends(4).size() == 4 && toy->Ends(4).back() == TdsSessionEnd::CLIENT, "a client that waits may leave");
+	Client last(server.port);
+	last.SignIn();
+	auto before = toy->Tickets();
+	last.SendBatch("SELECT 1 AS x");
+	auto kept = toy->Ticket(before);
+	Check(Seconds([&] { server.Stop(); }) < 5, "a door stops while one waits");
+	Check(toy->Ends(5).size() == 5 && toy->Ends(5).back() == TdsSessionEnd::STOPPED, "by the door");
+	Check(!numbers_now().open && numbers_now().connections == 0 && numbers_now().bytes_held == 0,
+	      "nothing is left of the door: " + to_string(numbers_now().bytes_held));
+	Check(toy->left.size() == toy->tickets.size(), "every place was given back");
+	Check(toy->AllWrong().empty(), toy->AllWrong());
+
+	// the database is closed while one waits
+	auto platform = make_shared_ptr<ToyPlatform>();
+	platform->admission = TdsAdmission::WAIT;
+	unique_ptr<Client> client;
+	{
+		Server closed("", [&](DuckDB &db) { Register(db, platform); });
+		client = make_uniq<Client>(closed.port);
+		client->SignIn();
+		client->SendBatch("SELECT 1 AS x");
+		platform->Ticket(0);
+	}
+	Check(platform->Ends(1) == vector<TdsSessionEnd> {TdsSessionEnd::STOPPED} && platform->left.size() == 1 &&
+	          platform->AllWrong().empty(),
+	      "the database was closed: " + platform->AllWrong());
+	platform->Ticket(0)->YieldPlace(none);
+	kept->Wake();
+	Check(!platform->doors[0]->Read().open, "its door can still be read");
+}
+
+//! What a door says of itself, with a platform and without
+static void TestMeters() {
+	auto toy = make_shared_ptr<ToyPlatform>();
+	Server server("", [&](DuckDB &db) { Register(db, toy); });
+	{
+		Client client(server.port);
+		client.SignIn();
+		const string sql = "SELECT 1::INTEGER AS x SELECT 2::INTEGER AS x";
+		client.SendBatch(sql);
+		auto body = client.ReadMessage();
+		auto used = toy->LastUsed();
+		const idx_t last_token = 13;
+		Check(used.kind == TdsRequestKind::BATCH && used.rows == 2 && used.error == 0 &&
+		          used.bytes_in == Client::BatchMessage(sql).size() && used.bytes_out == body.size() - last_token,
+		      "a small answer: " + to_string(used.bytes_out) + " of " + to_string(body.size()));
+		auto many = client.Call(Rpc("sp_executesql").Add(MANY_ROWS));
+		used = toy->LastUsed();
+		Check(used.kind == TdsRequestKind::CALL && used.rows == many.rows && used.first_row.count() > 0 &&
+		          used.queued.count() == 0,
+		      "a large one");
+		client.Batch("SELECT nothing FROM nowhere");
+		used = toy->LastUsed();
+		Check(used.outcome == TdsOutcome::FAILED && used.error == 208 && used.error_class == 16 && used.rows == 0 &&
+		          used.first_row.count() == 0,
+		      "a failed one");
+	}
+	Check(toy->AllWrong().empty(), toy->AllWrong());
+
+	Server plain;
+	auto number = [&](const string &column) {
+		return Run(*plain.con, "SELECT " + column + " FROM tsql_doors()")->Fetch()->GetValue(0, 0).ToString();
+	};
+	Check(number("address") == plain.address, "the door's address");
+	{
+		Client stranger(plain.port);
+		LoginOptions options;
+		options.password = "a guess";
+		stranger.SignIn(options);
+		Client client(plain.port);
+		client.SignIn();
+		Client gone(plain.port);
+		gone.SignIn();
+		Check(number("concat_ws(' ', connections, connections_total, failed_logins)") == "2 2 1", "who came");
+		client.Batch(MANY_ROWS);
+		client.Batch("SELECT nothing FROM nowhere");
+		client.Transaction(5);
+		client.Transaction(7);
+		client.SendBatch(LONG_QUERY);
+		Check(Becomes([&] { return number("running") == "1"; }), "one runs");
+		client.SendPacket(6, TdsBytes());
+		client.ReadAnswer();
+		Check(number("concat_ws(' ', running, waiting, requests_complete, requests_cancelled, requests_yielded, "
+		             "requests_refused, requests_failed, rows_sent)") == "0 0 3 1 0 0 1 100000",
+		      "what they did");
+		Check(number("bytes_in > 100 AND bytes_out > 400000") == "true", "the bytes");
+		gone.SendBatch(LARGE_ANSWER);
+		Check(Becomes([&] { return std::stoull(number("bytes_held")) > 100000; }), "an answer nobody reads");
+		Check(client.Batch("SELECT * FROM tsql_doors()").errors.size() == 1, "not through a door");
+	}
+	Check(Becomes([&] { return number("connections") == "0" && std::stoull(number("bytes_held")) == 0; }),
+	      "nothing is left of them: " + number("bytes_held"));
+	plain.Stop();
+	Check(Run(*plain.con, "SELECT count(*) FROM tsql_doors()")->Fetch()->GetValue(0, 0).ToString() == "0",
+	      "a door that stopped is not listed");
+}
+
 int main(int argc, char **argv) {
 	const vector<string> chosen(argv + 1, argv + argc);
 	const vector<std::pair<const char *, void (*)()>> tests = {{"verifier", TestVerifier},
@@ -3501,6 +3869,8 @@ int main(int argc, char **argv) {
 	                                                           {"passwords", TestPasswords},
 	                                                           {"connections", TestConnections},
 	                                                           {"platform", TestPlatform},
+	                                                           {"queue", TestQueue},
+	                                                           {"meters", TestMeters},
 	                                                           {"batches", TestBatches},
 	                                                           {"cancel", TestCancel},
 	                                                           {"transactions", TestTransactions},

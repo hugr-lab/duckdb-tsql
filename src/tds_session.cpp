@@ -251,8 +251,8 @@ void TdsEnvironment::Apply(ClientContext &context) const {
 //! A client that never drops its handles would fill the memory
 static constexpr idx_t MAX_PREPARED = 100000;
 
-TdsSession::TdsSession(shared_ptr<TdsReferences> references_p, idx_t answer_piece_p)
-    : references(std::move(references_p)), answer_piece(answer_piece_p) {
+TdsSession::TdsSession(shared_ptr<TdsReferences> references_p, shared_ptr<TdsMemory> memory_p, idx_t answer_piece_p)
+    : references(std::move(references_p)), memory(std::move(memory_p)), answer_piece(answer_piece_p) {
 }
 
 TdsSession::~TdsSession() = default;
@@ -263,8 +263,9 @@ unique_ptr<TdsDuckConnection> TdsSession::Connect(uint16_t spid) const {
 		throw TdsDisconnect("the database is closed");
 	}
 	auto result = make_uniq<TdsDuckConnection>(references, *instance, login, spid);
+	result->memory = make_shared_ptr<TdsMemory>(memory);
 	result->format =
-	    make_shared_ptr<TdsChunkFormat>(references->Memory(), BufferManager::GetBufferManager(*instance), answer_piece);
+	    make_shared_ptr<TdsChunkFormat>(result->memory, BufferManager::GetBufferManager(*instance), answer_piece);
 	result->state->utf8 = utf8;
 	if (platform) {
 		platform->Bind(result->Context());
@@ -304,7 +305,8 @@ uint16_t TdsSession::Spid() {
 }
 
 bool TdsSession::OpenDatabase(const string &database) {
-	TdsPlatformUse use(platform);
+	const TdsUsed none;
+	TdsPlatformUse use(platform, none);
 	login_database = database;
 	if (!database.empty() && !shared->Use(database)) {
 		// most clients name master when they were given no database
@@ -468,6 +470,53 @@ bool TdsSession::Enter(TdsWorker &worker, bool exclusive_p, const stop_t &stop) 
 	running++;
 	worker.active = true;
 	return true;
+}
+
+void TdsSession::Queue(const shared_ptr<TdsRequestTicket> &ticket) {
+	lock_guard<mutex> guard(lock);
+	tickets.push_back(ticket);
+}
+
+void TdsSession::Unqueue(const shared_ptr<TdsRequestTicket> &ticket) {
+	lock_guard<mutex> guard(lock);
+	ticket->placed = false;
+	for (idx_t i = 0; i < tickets.size(); i++) {
+		if (tickets[i] == ticket) {
+			tickets.erase_at(i);
+			return;
+		}
+	}
+}
+
+bool TdsSession::PlaceBeside(const TdsRequestTicket &ticket) {
+	lock_guard<mutex> guard(lock);
+	for (auto &other : tickets) {
+		if (other.get() != &ticket && other->placed) {
+			return true;
+		}
+	}
+	return false;
+}
+
+void TdsSession::TakePlace(TdsRequestTicket &ticket) {
+	lock_guard<mutex> guard(lock);
+	ticket.placed = true;
+	for (auto &other : tickets) {
+		if (!other->placed) {
+			other->Wake();
+		}
+	}
+}
+
+bool TdsSession::GiveUp() {
+	lock_guard<mutex> guard(lock);
+	for (auto &ticket : tickets) {
+		if (ticket->Overdue()) {
+			platform->End("the client does not read, and the platform wants the place of its request");
+			return true;
+		}
+	}
+	return false;
 }
 
 void TdsSession::EndExclusive() {

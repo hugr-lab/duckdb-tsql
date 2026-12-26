@@ -32,6 +32,8 @@ constexpr uint8_t ENVIRONMENT_COMMIT = 9;
 constexpr uint8_t ENVIRONMENT_ROLLBACK = 10;
 constexpr uint8_t ENVIRONMENT_RESET = 18;
 constexpr uint8_t ISOLATION_SERIALIZABLE = 4;
+//! The error of an answer that ends because the platform wants the place
+constexpr uint32_t CUT_SHORT = 50000;
 
 struct SqlServerError {
 	uint32_t number;
@@ -151,6 +153,16 @@ private:
 	unique_ptr<QueryResultStream<>> stream;
 };
 
+//! What only tidies up the session waits for nobody
+bool NeedPlace(const vector<TdsCall> &calls) {
+	for (auto &call : calls) {
+		if (call.system_procedure != RESET_PROCEDURE && call.system_procedure != "sp_unprepare") {
+			return true;
+		}
+	}
+	return false;
+}
+
 uint64_t NextDescriptor() {
 	static atomic<uint64_t> last {0};
 	return ++last;
@@ -189,6 +201,23 @@ void TdsAnswer::Reserve(BufferManager &buffers, idx_t size, bool refusable) {
 		charge.Set(needed);
 	}
 	bytes.reserve(needed);
+}
+
+bool TdsAnswer::Cancelled() {
+	if (CancelledByClient()) {
+		return true;
+	}
+	ticket->cut = ticket->cut || ticket->Yielded();
+	return ticket->cut;
+}
+
+bool TdsAnswer::Cut() {
+	return Cancelled() && !CancelledByClient();
+}
+
+void TdsAnswer::WriteError(uint32_t number, uint8_t severity, const string &text) {
+	ticket->CountError(number, severity);
+	tokens.WriteError(number, severity, text);
 }
 
 //! The command in DONE, as SQL Server names it: a client skips the answer of SET and counts rows only outside SELECT
@@ -383,9 +412,16 @@ TdsWorker::~TdsWorker() {
 }
 
 void TdsWorker::Interrupt() {
-	lock_guard<mutex> guard(lock);
-	if (running) {
-		running->Interrupt();
+	shared_ptr<TdsRequestTicket> ticket;
+	{
+		lock_guard<mutex> guard(lock);
+		if (running) {
+			running->Interrupt();
+		}
+		ticket = queued;
+	}
+	if (ticket) {
+		ticket->Wake();
 	}
 }
 
@@ -396,6 +432,30 @@ void TdsWorker::Abandon() {
 
 void TdsWorker::Run(TdsRequest &request, bool utf8_p, TdsAnswer &answer) {
 	utf8 = utf8_p;
+	auto done = RunInSession(request, answer);
+	// only now: the client may count on this request being over
+	answer.Finish(done.status, done.command, done.rows, done.token);
+}
+
+TdsWorker::Done TdsWorker::RunInSession(TdsRequest &request, TdsAnswer &answer) {
+	auto &ticket = *answer.ticket;
+	auto &used = ticket.used;
+	struct Counted {
+		explicit Counted(TdsRequestTicket &ticket_p) : ticket(ticket_p) {
+			ticket.Start();
+		}
+		~Counted() {
+			ticket.End();
+		}
+		TdsRequestTicket &ticket;
+	} counted(ticket);
+	struct Place {
+		~Place() {
+			worker.Leave(ticket);
+		}
+		TdsWorker &worker;
+		const shared_ptr<TdsRequestTicket> ticket;
+	};
 	// a linked server appends it to the call before
 	bool calls_reset = false;
 	for (auto &call : request.calls) {
@@ -408,30 +468,112 @@ void TdsWorker::Run(TdsRequest &request, bool utf8_p, TdsAnswer &answer) {
 		return resets ? answer.Over() : answer.Cancelled();
 	};
 	if (!session.Enter(*this, resets, stop)) {
-		answer.Finish(0, 0, 0, TdsDone::BATCH);
-		return;
+		used.outcome = TdsOutcome::CANCELLED;
+		return Done();
 	}
+	Entered entered(*this);
+	Exclusive only_this(*this, calls_reset);
+	own_ready = false;
+	descriptor = 0;
+	TdsPlatformUse use(session.platform, used);
+	Place place {*this, answer.ticket};
 	Done done;
-	{
-		Entered entered(*this);
-		Exclusive only_this(*this, calls_reset);
-		own_ready = false;
-		descriptor = 0;
-		TdsPlatformUse use(session.platform);
+	bool refused = false;
+	try {
 		try {
 			done = Dispatch(request, answer);
-		} catch (TdsDisconnect &) {
-			throw;
 		} catch (TdsError &ex) {
+			refused = ex.number == TdsError::BUSY;
 			if (!answer.Cancelled()) {
-				answer.tokens.WriteError(ex.number, ex.Severity(), ex.what());
+				answer.WriteError(ex.number, ex.Severity(), ex.what());
 			}
 			done = {TDS_DONE_ERROR, COMMAND_NONE, 0};
 		}
 		done = EndRequest(done, answer);
+	} catch (TdsDisconnect &) {
+		used.outcome = ticket.Yielded() ? TdsOutcome::YIELDED : TdsOutcome::CANCELLED;
+		throw;
 	}
-	// only now: the client may count on this request being over
-	answer.Finish(done.status, done.command, done.rows, done.token);
+	if (ticket.cut && answer.Cut()) {
+		TellCut(answer);
+		done = {TDS_DONE_ERROR, COMMAND_NONE, 0};
+	}
+	used.outcome = answer.CancelledByClient() ? TdsOutcome::CANCELLED
+	               : ticket.cut               ? TdsOutcome::YIELDED
+	               : refused                  ? TdsOutcome::REFUSED
+	               : used.error != 0          ? TdsOutcome::FAILED
+	                                          : TdsOutcome::COMPLETE;
+	used.unread = std::chrono::microseconds(ticket.reading.waited);
+	// they leave with the last token
+	used.bytes_out += answer.tokens.bytes.size();
+	return done;
+}
+
+void TdsWorker::TellCut(TdsAnswer &answer) {
+	if (!answer.ticket->told) {
+		answer.ticket->told = true;
+		answer.WriteError(CUT_SHORT, 16,
+		                  "The query was stopped: other requests wait for its place, and its answer was not read.");
+	}
+}
+
+//===--------------------------------------------------------------------===//
+// The platform's queue
+//===--------------------------------------------------------------------===//
+
+bool TdsWorker::Admit(TdsAnswer &answer) {
+	if (!session.platform) {
+		return true;
+	}
+	auto &ticket = answer.ticket;
+	ticket->Join(*this);
+	{
+		lock_guard<mutex> guard(lock);
+		queued = ticket;
+	}
+	session.Queue(ticket);
+	struct InQueue {
+		~InQueue() {
+			ticket.LeaveQueue();
+		}
+		TdsRequestTicket &ticket;
+	} in_queue {*ticket};
+	while (true) {
+		// first: what happens from here on wakes it
+		ticket->Listen();
+		if (answer.Cancelled()) {
+			return false;
+		}
+		ticket->in_transaction = session.shared->InTransaction();
+		ticket->beside = session.PlaceBeside(*ticket);
+		std::chrono::milliseconds again(0);
+		string why;
+		switch (session.platform->Admit(ticket, again, why)) {
+		case TdsAdmission::READY:
+			session.TakePlace(*ticket);
+			return true;
+		case TdsAdmission::WAIT:
+			ticket->EnterQueue();
+			ticket->Wait(again);
+			break;
+		default:
+			throw TdsError(TdsError::BUSY,
+			               why.empty() ? "The service is currently busy. Retry the request later." : why);
+		}
+	}
+}
+
+void TdsWorker::Leave(const shared_ptr<TdsRequestTicket> &ticket) {
+	{
+		lock_guard<mutex> guard(lock);
+		if (!queued) {
+			return;
+		}
+		queued.reset();
+	}
+	ticket->Part();
+	session.Unqueue(ticket);
+	session.platform->Leave(ticket);
 }
 
 TdsWorker::Done TdsWorker::Dispatch(TdsRequest &request, TdsAnswer &answer) {
@@ -439,6 +581,20 @@ TdsWorker::Done TdsWorker::Dispatch(TdsRequest &request, TdsAnswer &answer) {
 		Exclusive only_this(*this, true);
 		Reset(request.keep_transaction, answer);
 		answer.tokens.WriteEnvironmentChange(ENVIRONMENT_RESET, TdsBytes(), TdsBytes());
+	}
+	const bool batch = request.kind == TdsRequest::Kind::BATCH;
+	if (batch || (request.kind == TdsRequest::Kind::CALLS && NeedPlace(request.calls))) {
+		bool admitted = false;
+		try {
+			admitted = Admit(answer);
+		} catch (TdsError &) {
+			OwedReset(request.calls, 0, answer);
+			throw;
+		}
+		if (!admitted) {
+			OwedReset(request.calls, 0, answer);
+			return Done();
+		}
 	}
 	bool transaction_reset = request.reset && !request.keep_transaction;
 	// once: another MARS session may end the transaction at any moment
@@ -505,7 +661,7 @@ TdsWorker::Done TdsWorker::EndRequest(Done done, TdsAnswer &answer) {
 	auto fail = [&](uint32_t number, const string &text) {
 		if (!answer.Cancelled()) {
 			answer.tokens.WriteDone(done.status | TDS_DONE_MORE, done.command, done.rows, done.token);
-			answer.tokens.WriteError(number, 16, text);
+			answer.WriteError(number, 16, text);
 		}
 		done = {TDS_DONE_ERROR, COMMAND_NONE, 0};
 	};
@@ -535,9 +691,16 @@ TdsWorker::Done TdsWorker::EndRequest(Done done, TdsAnswer &answer) {
 uint32_t TdsWorker::Try(TdsAnswer &answer, const std::function<void()> &run) {
 	SqlServerError error;
 	string text;
+	auto cut = [&] {
+		if (!answer.ticket->cut || !answer.Cut()) {
+			return false;
+		}
+		TellCut(answer);
+		return true;
+	};
 	try {
 		run();
-		return 0;
+		return cut() ? CUT_SHORT : 0;
 	} catch (TdsDisconnect &) {
 		throw;
 	} catch (TdsError &ex) {
@@ -554,7 +717,10 @@ uint32_t TdsWorker::Try(TdsAnswer &answer, const std::function<void()> &run) {
 		}
 	}
 	if (!answer.Cancelled()) {
-		answer.tokens.WriteError(error.number, error.severity, text);
+		answer.WriteError(error.number, error.severity, text);
+	} else if (cut()) {
+		// what interrupted the query is no error of its own
+		return CUT_SHORT;
 	}
 	return error.number;
 }
@@ -769,12 +935,14 @@ TdsWorker::Done TdsWorker::Rows(Place &place, Running &query, unique_ptr<QueryRe
 		}
 		return done;
 	}
+	const auto place_memory = place.duck->memory;
 	if (place.IsShared()) {
 		// the rows are complete: others may use the connection while the client reads them
 		query.End();
 		place.Release();
 	}
 
+	answer.ticket->HoldsRowsIn(place_memory);
 	TdsRowStream encoder(reader.types, reader.names, utf8);
 	encoder.WriteHeader(answer.tokens.bytes);
 	while (!answer.Cancelled()) {
@@ -788,7 +956,7 @@ TdsWorker::Done TdsWorker::Rows(Place &place, Running &query, unique_ptr<QueryRe
 			const auto count = rows.count;
 			answer.Reserve(buffers, rows.bytes, rows.oversized);
 			if (count == size) {
-				encoder.WriteRows(*chunk, answer.tokens.bytes, session.references->Memory()->counted);
+				encoder.WriteRows(*chunk, answer.tokens.bytes, place_memory->counted);
 			} else {
 				DataChunk piece;
 				piece.InitializeEmpty(reader.types);
@@ -797,10 +965,11 @@ TdsWorker::Done TdsWorker::Rows(Place &place, Running &query, unique_ptr<QueryRe
 					rows_of_piece.set_index(i, from + i);
 				}
 				piece.Slice(*chunk, rows_of_piece, count);
-				encoder.WriteRows(piece, answer.tokens.bytes, session.references->Memory()->counted);
+				encoder.WriteRows(piece, answer.tokens.bytes, place_memory->counted);
 			}
 			from += count;
 			done.rows += count;
+			answer.ticket->CountRows(count);
 			answer.Flush();
 		}
 	}

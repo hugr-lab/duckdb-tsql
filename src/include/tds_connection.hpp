@@ -40,6 +40,7 @@ struct TdsDoorServices {
 	//! Connections that have not signed in yet
 	atomic<idx_t> before_login {0};
 	TdsPasswordChecks password_checks;
+	shared_ptr<TdsDoorMeters> meters;
 
 	void Log(const string &text) const;
 };
