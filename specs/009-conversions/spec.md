@@ -1,6 +1,6 @@
 # Spec 009: conversions as SQL Server does them
 
-- **Status**: accepted
+- **Status**: implemented
 - **Date**: 2026-12-26
 - **Author**: hugr lab
 
