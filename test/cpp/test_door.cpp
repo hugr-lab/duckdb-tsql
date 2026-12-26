@@ -1929,11 +1929,14 @@ static void TestMemory() {
 	{
 		Client client(server.port);
 		client.SignIn();
-		auto prepared = client.Call(
-		    Rpc("sp_prepare").AddNull("", 1).Add("").Add("SELECT 1::INTEGER AS x --" + string(4000000, 'x')));
-		Check(prepared.errors.empty() && Holds(server, 4 * mb, 12 * mb), "the text of a handle is counted");
+		const string text = "SELECT 1::INTEGER AS x --" + string(3900, 'x');
+		for (idx_t i = 0; i < 1000; i++) {
+			auto prepared = client.Call(Rpc("sp_prepare").AddNull("", 1).Add("").Add(text));
+			Check(prepared.errors.empty() && prepared.handle, "sp_prepare");
+		}
+		Check(Holds(server, 3 * mb, 6 * mb), "the texts of handles are counted");
 	}
-	Check(Holds(server, -slack, slack), "nothing is left of a handle");
+	Check(Holds(server, -slack, slack), "nothing is left of handles");
 }
 
 //! Where DuckDB has no room the client gets an error and stays

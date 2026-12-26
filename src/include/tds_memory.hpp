@@ -80,6 +80,8 @@ public:
 	//! What is new is not initialized
 	void Resize(idx_t new_size);
 	void Append(const_data_ptr_t bytes, idx_t count);
+	//! Removes the first bytes
+	void Drop(idx_t count);
 
 private:
 	void Allocate(idx_t new_capacity);

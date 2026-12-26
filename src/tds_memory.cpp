@@ -162,6 +162,14 @@ void TdsBuffer::Append(const_data_ptr_t bytes, idx_t count) {
 	size += count;
 }
 
+void TdsBuffer::Drop(idx_t count) {
+	if (count == 0) {
+		return;
+	}
+	size -= count;
+	memmove(data, data + count, size);
+}
+
 //===--------------------------------------------------------------------===//
 // Chunks
 //===--------------------------------------------------------------------===//

@@ -209,7 +209,8 @@ login packet only, which is limited to 128 KB. The message of 701 names no sizes
    place of 99, a value of 100 MB 428 in place of 1188. MARS was not measured for speed.
 2. Everything counted, error 701, the end of the database. **Built.** The live heap on macOS against `duckdb_memory()`: a client that does not
    read rows of 8 KB 58.6 MB and 57.3, in place of 85 and 8 before; a value of 100 MB 356 and 228, where 128 are the constant in DuckDB's
-   plan. Against step 1 the four answers of the speed table are 2 to 13% faster, `SELECT 1` the same, from one client and from 60 at once. MARS was not measured for speed.
+   plan. Against step 1 the four answers of the speed table are 2 to 13% faster, `SELECT 1` the same, from one client and from 60 at once.
+   MARS was not measured for speed.
 3. The contract: the queue and the metrics.
 
 ## Known differences

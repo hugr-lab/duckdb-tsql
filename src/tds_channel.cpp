@@ -272,6 +272,9 @@ void TdsChannel::Read(data_ptr_t buffer, idx_t size) {
 		}
 		auto received = socket->Receive(raw, sizeof(raw));
 		lock_guard<mutex> guard(tls_lock);
+		// TLS stops inside a record: what it has read goes, or the buffer would grow with the request
+		incoming.Drop(incoming_position);
+		incoming_position = 0;
 		incoming.Append(raw, received);
 	}
 }
