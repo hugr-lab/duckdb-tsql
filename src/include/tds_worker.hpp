@@ -23,8 +23,16 @@ public:
 	TdsWriter tokens;
 	//! Counts them
 	TdsCharge charge;
+	//! The request this answers
+	shared_ptr<TdsRequestTicket> ticket;
 
 public:
+	//! The client asked to stop or is gone, or the platform wants the place
+	bool Cancelled();
+	//! The platform wants the place, and the answer was cut short for it
+	bool Cut();
+	//! In one place, so that it is counted
+	void WriteError(uint32_t number, uint8_t severity, const string &text);
 	//! Room for that many bytes of rows. `refusable`: OutOfMemoryException when DuckDB has none
 	void Reserve(BufferManager &buffers, idx_t size, bool refusable);
 	//! Sends what is ready once there is enough of it
@@ -32,7 +40,7 @@ public:
 	//! Rows are encoded in pieces of about this size
 	virtual idx_t PieceSize() const = 0;
 	//! The client asked to stop, or is gone
-	virtual bool Cancelled() = 0;
+	virtual bool CancelledByClient() = 0;
 	//! The client is gone
 	virtual bool Over() = 0;
 	//! The last token: the client may send its next request after it
@@ -100,7 +108,15 @@ private:
 	class Entered;
 	class Exclusive;
 
+	//! Everything but the last token
+	Done RunInSession(TdsRequest &request, TdsAnswer &answer);
 	Done Dispatch(TdsRequest &request, TdsAnswer &answer);
+	//! Waits for a place in the platform's queue. False after a cancel; an exception when the platform refuses
+	bool Admit(TdsAnswer &answer);
+	//! Gives the place back
+	void Leave(const shared_ptr<TdsRequestTicket> &ticket);
+	//! The error of an answer that was cut short, once
+	void TellCut(TdsAnswer &answer);
 	//! Runs a part of the request. An exception becomes an error of the answer, and its number is the result
 	uint32_t Try(TdsAnswer &answer, const std::function<void()> &run);
 	void CheckDoomed(const TdsDuckConnection &duck) const;
@@ -115,6 +131,8 @@ private:
 	Done Rows(Place &place, Running &query, unique_ptr<QueryResult> result, StatementType type, TdsAnswer &answer);
 
 	Done Calls(const vector<TdsCall> &calls, TdsAnswer &answer);
+	//! A reset among the calls from `next` on, which did not run
+	void OwedReset(const vector<TdsCall> &calls, idx_t next, TdsAnswer &answer);
 	//! Its results, the return status and the handle; the call's own DONE is the result
 	Done Call(const TdsCall &call, TdsAnswer &answer);
 	//! The return status is the result
@@ -182,6 +200,8 @@ private:
 	//! Guards the pointer, not the connection
 	mutex lock;
 	optional_ptr<Connection> running;
+	//! Asked for a place, and did not give it back
+	shared_ptr<TdsRequestTicket> queued;
 };
 
 } // namespace door

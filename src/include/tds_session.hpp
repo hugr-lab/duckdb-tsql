@@ -154,6 +154,8 @@ struct TdsDuckConnection {
 	shared_ptr<TdsReferences> references;
 	unique_ptr<Connection> connection;
 	shared_ptr<TdsConnectionState> state;
+	//! What the rows that wait for the client take
+	shared_ptr<TdsMemory> memory;
 	//! How the rows of a client's query wait for it
 	shared_ptr<ResultFormat> format;
 	//! Null without a platform, and until the client signed in
@@ -184,7 +186,7 @@ class TdsWorker;
 class TdsSession {
 public:
 	//! `answer_piece`: what of an answer is never refused for want of memory
-	TdsSession(shared_ptr<TdsReferences> references, idx_t answer_piece);
+	TdsSession(shared_ptr<TdsReferences> references, shared_ptr<TdsMemory> memory, idx_t answer_piece);
 	~TdsSession();
 	TdsSession(const TdsSession &) = delete;
 	TdsSession &operator=(const TdsSession &) = delete;
@@ -207,6 +209,11 @@ public:
 	//! From any thread, once the session is open: whether the platform ended it
 	bool Ended() const {
 		return platform && platform->Ended();
+	}
+	//! From any thread: disconnects a client that does not read although the platform wants its place. True when it did
+	bool GiveUp();
+	const shared_ptr<TdsMemory> &Memory() const {
+		return memory;
 	}
 	//! Rolls back and drops everything. No request may run
 	void Close(TdsSessionEnd end);
@@ -243,6 +250,13 @@ private:
 	bool Enter(TdsWorker &worker, bool exclusive, const stop_t &stop);
 	void EndExclusive();
 	void Leave(TdsWorker &worker);
+	//! A request asks for a place of the platform. From Queue to Unqueue the others know of it
+	void Queue(const shared_ptr<TdsRequestTicket> &ticket);
+	void Unqueue(const shared_ptr<TdsRequestTicket> &ticket);
+	//! Whether another request has a place already
+	bool PlaceBeside(const TdsRequestTicket &ticket);
+	//! It has a place: those that wait may not wait for it any more
+	void TakePlace(TdsRequestTicket &ticket);
 	//! No request may begin until EndExclusive. False when others run already, but for closed MARS sessions it waits
 	bool TryExclusive(TdsWorker &worker);
 	//! The shared connection runs one query at a time
@@ -253,6 +267,8 @@ private:
 
 private:
 	shared_ptr<TdsReferences> references;
+	//! The door's
+	const shared_ptr<TdsMemory> memory;
 	const idx_t answer_piece;
 	string login;
 	shared_ptr<TdsPlatformLink> platform;
@@ -271,6 +287,7 @@ private:
 	std::condition_variable changed;
 	//! One for each MARS session
 	vector<reference<TdsWorker>> workers;
+	vector<shared_ptr<TdsRequestTicket>> tickets;
 	unordered_map<int32_t, shared_ptr<const TdsPrepared>> prepared;
 	//! Never used again, so a handle dropped by one MARS session is not another one's
 	int32_t last_handle = 0;

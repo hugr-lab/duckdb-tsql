@@ -216,7 +216,25 @@ uint8_t TdsSocket::Peek() {
 	}
 }
 
-void TdsSocket::Send(const_data_ptr_t buffer, idx_t size) {
+int64_t TdsReading::Now() {
+	return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch())
+	    .count();
+}
+
+TdsReading::Wait::Wait(optional_ptr<TdsReading> reading_p) : reading(reading_p) {
+	if (reading) {
+		reading->since = Now();
+	}
+}
+
+TdsReading::Wait::~Wait() {
+	if (reading) {
+		reading->waited += Now() - reading->since;
+		reading->since = 0;
+	}
+}
+
+void TdsSocket::Send(const_data_ptr_t buffer, idx_t size, optional_ptr<TdsReading> reading) {
 	while (size > 0) {
 		if (killed) {
 			throw TdsDisconnect("closed by the server");
@@ -232,6 +250,7 @@ void TdsSocket::Send(const_data_ptr_t buffer, idx_t size) {
 			throw TdsDisconnect("the client left while it was being answered");
 		}
 		// a client may read as slowly as it likes
+		TdsReading::Wait waiting(reading);
 		Wait(true);
 	}
 }

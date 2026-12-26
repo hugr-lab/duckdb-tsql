@@ -7,6 +7,28 @@ namespace duckdb {
 namespace tsql {
 namespace door {
 
+//! How the client reads an answer. Written by the thread that sends it, read by any
+struct TdsReading {
+	//! Steady-clock microseconds; 0: nothing waits for the client
+	atomic<int64_t> since {0};
+	//! Microseconds in all, without the wait that goes on
+	atomic<int64_t> waited {0};
+
+	static int64_t Now();
+
+	//! While it lives the answer waits for the client
+	class Wait {
+	public:
+		explicit Wait(optional_ptr<TdsReading> reading);
+		~Wait();
+		Wait(const Wait &) = delete;
+		Wait &operator=(const Wait &) = delete;
+
+	private:
+		optional_ptr<TdsReading> reading;
+	};
+};
+
 //! A connected TCP socket on Linux, macOS and Windows. One thread reads, another may write, any may Kill
 class TdsSocket {
 public:
@@ -24,7 +46,7 @@ public:
 	idx_t Receive(data_ptr_t buffer, idx_t size);
 	//! The next byte, left where it is
 	uint8_t Peek();
-	void Send(const_data_ptr_t buffer, idx_t size);
+	void Send(const_data_ptr_t buffer, idx_t size, optional_ptr<TdsReading> reading = nullptr);
 	//! Ends every read and write, now and later
 	void Kill();
 	//! How many milliseconds to wait for something before asking again. TdsDisconnect after Kill or the deadline

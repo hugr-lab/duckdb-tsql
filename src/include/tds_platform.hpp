@@ -21,6 +21,10 @@
 // database.
 // - The door's own statements, which no client wrote, run between BeginInternal and EndInternal.
 // - Nothing is thrown across it: a call answers false and says why. The reason goes to the log, never to the client.
+//   Only the reason of a refused Admit goes to the client.
+// - The queue is the platform's: order, priorities, limits and times. The door asks Admit before a batch or a call and
+//   waits as long as the answer is WAIT. What a client's library asks for outside of T-SQL (BEGIN,
+//   COMMIT, ROLLBACK, a reset, dropping a handle) takes no place: most of it gives something back.
 // - A call returns promptly: a login, a request or the listening thread waits for it.
 // - Nothing here may keep the database or a ClientContext alive: the door notices by the references that a database was
 //   closed. The platform itself may be destroyed after the database, on a thread of the door.
@@ -36,6 +40,7 @@
 #include "duckdb/common/vector.hpp"
 #include "duckdb/storage/object_cache.hpp"
 
+#include <chrono>
 #include <cstdint>
 #include <mutex>
 #include <utility>
@@ -48,7 +53,7 @@ namespace door {
 
 struct TdsPlatformContract {
 	static constexpr int32_t MAGIC = 0x54445350; // "TDSP"
-	static constexpr int32_t VERSION = 2;
+	static constexpr int32_t VERSION = 3;
 };
 
 //! A client whose password the door has checked
@@ -73,6 +78,110 @@ enum class TdsSessionEnd : uint8_t {
 	LOGIN = 3
 };
 
+enum class TdsRequestKind : uint8_t {
+	//! A text of the client
+	BATCH = 0,
+	//! Procedures, sp_executesql above all
+	CALL = 1,
+	//! BEGIN, COMMIT or ROLLBACK of the client's library
+	TRANSACTION = 2,
+	//! No request: the USE of the login's database, at the login and at a reset, or a cancel that came late
+	SESSION = 3
+};
+
+enum class TdsAdmission : uint8_t { READY = 0, WAIT = 1, REFUSED = 2 };
+
+enum class TdsOutcome : uint8_t {
+	COMPLETE = 0,
+	//! By the client, which may just have left
+	CANCELLED = 1,
+	//! The platform asked for its place
+	YIELDED = 2,
+	//! By Admit
+	REFUSED = 3,
+	//! With an error, though answers before it may be complete
+	FAILED = 4
+};
+
+//! What a request was. Never its text
+struct TdsUsed {
+	TdsRequestKind kind = TdsRequestKind::SESSION;
+	TdsOutcome outcome = TdsOutcome::COMPLETE;
+	//! Of its first error, as the client saw them. 0 without one
+	uint32_t error = 0;
+	uint8_t error_class = 0;
+	//! Rows sent
+	uint64_t rows = 0;
+	//! Without the headers of packets and the last token of the answer
+	uint64_t bytes_in = 0;
+	uint64_t bytes_out = 0;
+	//! From the beginning of the request until its first rows were encoded. 0 without rows
+	std::chrono::microseconds first_row {0};
+	//! In the platform's queue
+	std::chrono::microseconds queued {0};
+	//! The door waited for the client to read
+	std::chrono::microseconds unread {0};
+};
+
+//! A batch or a call, from its first Admit to its Leave. The platform may keep it longer, and use it from any thread:
+//! after Leave it does nothing. None of its calls blocks for long, and none comes back into the platform
+class TdsTicket {
+public:
+	virtual ~TdsTicket() = default;
+
+	virtual TdsRequestKind Kind() const = 0;
+	//! Whether the client has a transaction open
+	virtual bool InTransaction() const = 0;
+	//! Whether another request of the same session has a place. With MARS this one must not wait for that one, which
+	//! waits until the client reads. The door asks Admit again when it becomes true
+	virtual bool BesideAnother() const = 0;
+
+	//! After WAIT: the door asks Admit again, soon
+	virtual void Wake() = 0;
+	//! The place is wanted back. The query is interrupted, and its answer ends with an error. A client that then reads
+	//! nothing for that long is disconnected
+	virtual void Yield(std::chrono::milliseconds patience) = 0;
+
+	//! What the door holds in memory for the request now
+	virtual idx_t BytesHeld() const = 0;
+	//! How long the answer has been waiting for the client to read. 0 when it does not wait
+	virtual std::chrono::milliseconds Unread() const = 0;
+};
+
+//! What a door does, and did since it started
+struct TdsDoorNumbers {
+	string address;
+	//! False once it stopped: nothing changes any more
+	bool open = false;
+
+	//! Now: clients that signed in, requests that run and those that wait for the platform, bytes held for all of them
+	uint64_t connections = 0;
+	uint64_t running = 0;
+	uint64_t waiting = 0;
+	uint64_t bytes_held = 0;
+
+	//! Since the start
+	uint64_t connections_total = 0;
+	uint64_t failed_logins = 0;
+	uint64_t complete = 0;
+	uint64_t cancelled = 0;
+	uint64_t yielded = 0;
+	uint64_t refused = 0;
+	uint64_t failed = 0;
+	//! Errors 701
+	uint64_t out_of_memory = 0;
+	uint64_t rows = 0;
+	uint64_t bytes_in = 0;
+	uint64_t bytes_out = 0;
+};
+
+//! A door, to be read from any thread. It may be kept after the door stopped
+class TdsDoorView {
+public:
+	virtual ~TdsDoorView() = default;
+	virtual TdsDoorNumbers Read() const = 0;
+};
+
 //! One client's connection. Its calls come from several threads at once, but for Close: nothing comes after it
 class TdsPlatformSession {
 public:
@@ -83,7 +192,17 @@ public:
 
 	//! Around each request; those of MARS sessions overlap. After false the client is disconnected, without EndUse
 	virtual bool BeginUse(string &why) = 0;
-	virtual void EndUse() = 0;
+	virtual void EndUse(const TdsUsed &used) = 0;
+
+	//! Whether a batch or a call may run now. It does not block. After WAIT the door asks again when the ticket is
+	//! woken, and after `again` if that is not 0. After REFUSED the client gets an error with `why`, and keeps its
+	//! connection and its transaction. Between BeginUse and EndUse
+	virtual TdsAdmission Admit(const shared_ptr<TdsTicket> &ticket, std::chrono::milliseconds &again, string &why) {
+		return TdsAdmission::READY;
+	}
+	//! Exactly once for each ticket that Admit saw, however it ended
+	virtual void Leave(const shared_ptr<TdsTicket> &ticket) {
+	}
 
 	//! Around the door's own statements on a connection. After false nothing runs, without EndInternal
 	virtual bool BeginInternal(ClientContext &context, string &why) = 0;
@@ -110,6 +229,10 @@ public:
 
 	//! The session of a client that signs in, or null to refuse it
 	virtual shared_ptr<TdsPlatformSession> Open(const TdsPlatformLogin &login, string &why) = 0;
+
+	//! A door of the database is about to take clients
+	virtual void DoorStarts(const shared_ptr<const TdsDoorView> &door) {
+	}
 };
 
 //! Per database, in its ObjectCache

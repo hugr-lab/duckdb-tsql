@@ -40,7 +40,7 @@ public:
 	//! Exactly `size` bytes
 	void Read(data_ptr_t buffer, idx_t size);
 	//! At once: what TLS makes of it waits in memory meanwhile
-	void Write(const_data_ptr_t bytes, idx_t size);
+	void Write(const_data_ptr_t bytes, idx_t size, optional_ptr<TdsReading> reading = nullptr);
 
 private:
 	void ReadRaw(data_ptr_t buffer, idx_t size);

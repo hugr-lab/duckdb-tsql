@@ -48,6 +48,10 @@ void Tell(const std::function<void()> &call) {
 
 } // namespace
 
+void TellDoorStarts(TdsPlatform &platform, const shared_ptr<const TdsDoorView> &door) {
+	Tell([&] { platform.DoorStarts(door); });
+}
+
 TdsPlatformLink::TdsPlatformLink(shared_ptr<TdsPlatformSession> session_p, log_t log_p)
     : session(std::move(session_p)), log(std::move(log_p)) {
 }
@@ -73,10 +77,14 @@ shared_ptr<TdsPlatformLink> TdsPlatformLink::Open(TdsPlatform &platform, const T
 
 void TdsPlatformLink::Refuse(const string &what, const string &why) {
 	auto text = "the platform refused " + what + ": " + why;
-	if (!refused.exchange(true)) {
-		log(text);
-	}
+	End(text);
 	throw TdsDisconnect(text);
+}
+
+void TdsPlatformLink::End(const string &why) {
+	if (!refused.exchange(true)) {
+		log(why);
+	}
 }
 
 void TdsPlatformLink::Bind(ClientContext &context) {
@@ -93,8 +101,30 @@ void TdsPlatformLink::BeginUse() {
 	}
 }
 
-void TdsPlatformLink::EndUse() {
-	Tell([&] { session->EndUse(); });
+void TdsPlatformLink::EndUse(const TdsUsed &used) {
+	Tell([&] { session->EndUse(used); });
+}
+
+TdsAdmission TdsPlatformLink::Admit(const shared_ptr<TdsTicket> &ticket, std::chrono::milliseconds &again,
+                                    string &why) {
+	auto result = TdsAdmission::REFUSED;
+	string thrown;
+	bool answered = Ask(
+	    [&] {
+		    result = session->Admit(ticket, again, why);
+		    return true;
+	    },
+	    thrown);
+	if (!answered) {
+		why.clear();
+		log("the platform failed to admit a request: " + thrown);
+		return TdsAdmission::REFUSED;
+	}
+	return result;
+}
+
+void TdsPlatformLink::Leave(const shared_ptr<TdsTicket> &ticket) {
+	Tell([&] { session->Leave(ticket); });
 }
 
 void TdsPlatformLink::BeginInternal(ClientContext &context) {

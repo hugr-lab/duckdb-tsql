@@ -54,6 +54,7 @@ CALL tsql_stop('tds://127.0.0.1:1433');
   `login`, `database`, `client` (the program's name), `address`, `state` (`idle` or `running`), `started`. Never a statement's text.
   It cannot be called through a door. `client` is what the program says of itself; `database` follows `USE`. A client is listed
   before it has the answer to its login, and no longer once its connection ends.
+- `tsql_doors()` has a row of numbers for each door: spec 010.
 
 ### Layers
 
@@ -96,7 +97,9 @@ an object for the session, which has the other calls.
 | --- | --- | --- |
 | `Open(login)` | after the door's own password check | acl opens a session, or refuses with a reason for the log |
 | `Bind(context)` | for each DuckDB connection the door opens for the client, before anything runs on it | acl decides every statement on it |
-| `BeginUse()`, `EndUse()` | around each request | the session counts as active |
+| `BeginUse()`, `EndUse(used)` | around each request | the session counts as active; what the request was (spec 010) |
+| `Admit(ticket)`, `Leave(ticket)` | before a batch or a call, and when it is over | the platform's queue (spec 010) |
+| `DoorStarts(door)` | when a door is about to take clients | the platform reads its numbers (spec 010) |
 | `Ended()` | several times a second, for each session | whether acl has ended the session: killed, idle, expired |
 | `BeginInternal(context)`, `EndInternal(context)` | around the door's own statements | they run as the node |
 | `Close(reason)` | when the client's connection ends, whatever ended it | exactly once for each `Open` that let in |

@@ -52,12 +52,24 @@ public:
 		services.platform = std::move(platform);
 	}
 
+	//! Set before Start
+	void SetAddress(const string &address) {
+		services.meters->address = address;
+	}
+	const TdsDoorMeters &Meters() const {
+		return *services.meters;
+	}
+
 public:
 	uint16_t Port() const {
 		return port;
 	}
 
 	void Start() {
+		services.meters->open = true;
+		if (services.platform) {
+			TellDoorStarts(*services.platform, services.meters);
+		}
 		auto self = shared_from_this();
 		std::thread([self] {
 			MarkDoorThread();
@@ -126,6 +138,7 @@ private:
 			lock_guard<mutex> guard(clients_lock);
 			clients.clear();
 		}
+		services.meters->open = false;
 		lock_guard<mutex> guard(lock);
 		finished = true;
 		stopped.notify_all();
@@ -432,6 +445,7 @@ void ServeFunction(ClientContext &context, TableFunctionInput &input, DataChunk 
 	                                     address.port, DoorSetting(context, MAX_CONNECTIONS_SETTING),
 	                                     DoorSetting(context, LOGIN_TIMEOUT_SETTING), sizes);
 	address.port = door->Port();
+	door->SetAddress(address.ToString());
 	door->Start();
 	ProcessDoors::Get().Add(door);
 	doors->doors[address.ToString()] = std::move(door);
@@ -483,17 +497,19 @@ unique_ptr<FunctionData> ConnectionsBind(ClientContext &context, TableFunctionBi
 	return make_uniq<TableFunctionData>();
 }
 
-unique_ptr<GlobalTableFunctionState> ConnectionsInit(ClientContext &context, TableFunctionInitInput &) {
+vector<shared_ptr<TdsDoor>> OpenDoors(ClientContext &context) {
 	vector<shared_ptr<TdsDoor>> open;
-	{
-		auto doors = InstanceDoors::Get(context);
-		lock_guard<mutex> guard(doors->lock);
-		for (auto &entry : doors->doors) {
-			open.push_back(entry.second);
-		}
+	auto doors = InstanceDoors::Get(context);
+	lock_guard<mutex> guard(doors->lock);
+	for (auto &entry : doors->doors) {
+		open.push_back(entry.second);
 	}
+	return open;
+}
+
+unique_ptr<GlobalTableFunctionState> ConnectionsInit(ClientContext &context, TableFunctionInitInput &) {
 	auto state = make_uniq<ConnectionsState>();
-	for (auto &door : open) {
+	for (auto &door : OpenDoors(context)) {
 		door->Describe(state->clients);
 	}
 	std::sort(state->clients.begin(), state->clients.end(),
@@ -513,6 +529,74 @@ void ConnectionsFunction(ClientContext &, TableFunctionInput &input, DataChunk &
 		output.data[5].Append(Value(client.address));
 		output.data[6].Append(Value(client.running ? "running" : "idle"));
 		output.data[7].Append(Value::TIMESTAMPTZ(client.started));
+	}
+}
+
+//===--------------------------------------------------------------------===//
+// tsql_doors
+//===--------------------------------------------------------------------===//
+
+struct DoorColumn {
+	const char *name;
+	uint64_t TdsDoorNumbers::*number;
+};
+
+//! After the address
+constexpr DoorColumn DOOR_COLUMNS[] = {{"connections", &TdsDoorNumbers::connections},
+                                       {"running", &TdsDoorNumbers::running},
+                                       {"waiting", &TdsDoorNumbers::waiting},
+                                       {"bytes_held", &TdsDoorNumbers::bytes_held},
+                                       {"connections_total", &TdsDoorNumbers::connections_total},
+                                       {"failed_logins", &TdsDoorNumbers::failed_logins},
+                                       {"requests_complete", &TdsDoorNumbers::complete},
+                                       {"requests_cancelled", &TdsDoorNumbers::cancelled},
+                                       {"requests_yielded", &TdsDoorNumbers::yielded},
+                                       {"requests_refused", &TdsDoorNumbers::refused},
+                                       {"requests_failed", &TdsDoorNumbers::failed},
+                                       {"out_of_memory", &TdsDoorNumbers::out_of_memory},
+                                       {"rows_sent", &TdsDoorNumbers::rows},
+                                       {"bytes_in", &TdsDoorNumbers::bytes_in},
+                                       {"bytes_out", &TdsDoorNumbers::bytes_out}};
+
+struct DoorsState : public GlobalTableFunctionState {
+	vector<TdsDoorNumbers> doors;
+	idx_t next = 0;
+};
+
+unique_ptr<FunctionData> DoorsBind(ClientContext &context, TableFunctionBindInput &, vector<LogicalType> &types,
+                                   vector<Identifier> &names) {
+	CheckOutsideDoor(context, "tsql_doors");
+	names.emplace_back("address");
+	types.push_back(LogicalType::VARCHAR);
+	for (auto &column : DOOR_COLUMNS) {
+		names.emplace_back(column.name);
+		types.push_back(LogicalType::UBIGINT);
+	}
+	return make_uniq<TableFunctionData>();
+}
+
+unique_ptr<GlobalTableFunctionState> DoorsInit(ClientContext &context, TableFunctionInitInput &) {
+	auto state = make_uniq<DoorsState>();
+	for (auto &door : OpenDoors(context)) {
+		auto numbers = door->Meters().Read();
+		if (numbers.open) {
+			state->doors.push_back(std::move(numbers));
+		}
+	}
+	std::sort(state->doors.begin(), state->doors.end(),
+	          [](const TdsDoorNumbers &left, const TdsDoorNumbers &right) { return left.address < right.address; });
+	return std::move(state);
+}
+
+void DoorsFunction(ClientContext &, TableFunctionInput &input, DataChunk &output) {
+	auto &state = input.global_state->Cast<DoorsState>();
+	for (idx_t row = 0; row < STANDARD_VECTOR_SIZE && state.next < state.doors.size(); row++) {
+		auto &door = state.doors[state.next++];
+		idx_t at = 0;
+		output.data[at++].Append(Value(door.address));
+		for (auto &column : DOOR_COLUMNS) {
+			output.data[at++].Append(Value::UBIGINT(door.*column.number));
+		}
 	}
 }
 
@@ -571,6 +655,7 @@ void RegisterTsqlDoor(ExtensionLoader &loader) {
 	    TableFunction("tsql_stop", {LogicalType::VARCHAR}, StopFunction, StopBind, DoorFunctionInit));
 	loader.RegisterFunction(
 	    TableFunction("tsql_connections", {}, ConnectionsFunction, ConnectionsBind, ConnectionsInit));
+	loader.RegisterFunction(TableFunction("tsql_doors", {}, DoorsFunction, DoorsBind, DoorsInit));
 }
 
 } // namespace door

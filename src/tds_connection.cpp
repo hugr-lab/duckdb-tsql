@@ -32,7 +32,8 @@ const TdsBytes &ServerCollation() {
 } // namespace
 
 TdsDoorServices::TdsDoorServices(shared_ptr<TdsReferences> references_p, TdsTlsContext tls_p)
-    : references(std::move(references_p)), tls(std::move(tls_p)) {
+    : references(std::move(references_p)), tls(std::move(tls_p)),
+      meters(make_shared_ptr<TdsDoorMeters>(references->Memory())) {
 }
 
 void TdsDoorServices::Log(const string &text) const {
@@ -42,7 +43,7 @@ void TdsDoorServices::Log(const string &text) const {
 }
 
 void TdsConnection::SendMessage(const TdsBytes &body) {
-	TdsBuffer packets(services.references->Memory());
+	TdsBuffer packets(services.meters->memory);
 	idx_t position = 0;
 	uint8_t packet_id = 1;
 	while (!AppendTdsPacket(body, position, true, lane_context.packet_size, lane_context.spid, packet_id, packets)) {
@@ -55,9 +56,10 @@ void TdsConnection::SendMessage(const TdsBytes &body) {
 //===--------------------------------------------------------------------===//
 
 TdsConnection::TdsConnection(TdsDoorServices &services_p, unique_ptr<TdsSocket> socket)
-    : services(services_p), channel(std::move(socket), services.references->Memory()),
-      session(services.references, services.sizes.answer_piece), lane_context(channel, session, services.sizes),
-      login_charge(services.references->Memory()), packet(services.references->Memory()) {
+    : services(services_p), channel(std::move(socket), services.meters->memory),
+      session(services.references, services.meters->memory, services.sizes.answer_piece),
+      lane_context(channel, session, services.sizes, services.meters), login_charge(services.meters->memory),
+      packet(services.meters->memory) {
 	address = channel.Socket().PeerAddress();
 	lane_context.log = [this](const string &text) {
 		services.Log(address + ": " + text);
@@ -91,6 +93,7 @@ TdsBytes TdsConnection::ReadLoginMessage(TdsPacketType expected, idx_t limit) {
 }
 
 void TdsConnection::Refuse(uint32_t number, const string &text, const string &reason) {
+	services.meters->failed_logins++;
 	TdsWriter answer;
 	answer.WriteError(number, 14, text);
 	answer.WriteDone(TDS_DONE_ERROR);
@@ -141,7 +144,7 @@ bool TdsConnection::CheckPassword(TdsLogin &login, TdsClaims &claims) {
 	};
 	services.password_checks.Begin(channel.Socket());
 	Turn turn {services.password_checks};
-	TdsCharge hashing(services.references->Memory());
+	TdsCharge hashing(services.meters->memory);
 	hashing.Set(TsqlLoginMemory());
 	return session.CheckPassword(login.user, login.password, claims);
 }
@@ -238,6 +241,8 @@ void TdsConnection::SignIn() {
 		info->application = login.application;
 		info->address = address;
 		info->started = timestamp_tz_t(Timestamp::GetCurrentTimestamp());
+		services.meters->connections++;
+		services.meters->connections_total++;
 	}
 	SendMessage(answer.bytes);
 	lane_context.packet_size = asked;
@@ -267,6 +272,9 @@ void TdsConnection::Serve() {
 	}
 	{
 		lock_guard<mutex> guard(info_lock);
+		if (info) {
+			services.meters->connections--;
+		}
 		info.reset();
 	}
 	EndLanes();
@@ -285,7 +293,7 @@ void TdsConnection::Describe(vector<TdsClientInfo> &out) {
 void TdsConnection::CheckPlatform() {
 	// under the lock: the platform hears nothing of a session after its end
 	lock_guard<mutex> guard(info_lock);
-	if (info && session.Ended()) {
+	if (info && (session.Ended() || session.GiveUp())) {
 		lane_context.dead = true;
 		channel.Socket().Kill();
 	}
