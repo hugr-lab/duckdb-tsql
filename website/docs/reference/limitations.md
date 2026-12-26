@@ -11,12 +11,12 @@ An error, never another answer:
 - `CROSS APPLY` and `OUTER APPLY`; `QUACK` has `LATERAL`.
 - The `OUTPUT` clause, OUTPUT parameters, `FOR JSON`, `FOR XML`, `OPENJSON`.
 - `UPDATE c SET ... FROM t c` and `DELETE c FROM t c` by an alias: write the table's name.
+- `TOP n PERCENT` with `*` cannot be ordered by a position (`ORDER BY 2`): write the name of the column.
 - `ROUND(x, n, 1)`, `FORMAT`, `OBJECT_ID`, the views of `sys`.
 - Savepoints and the isolation level SERIALIZABLE: DuckDB has neither.
 
 ## Other answers than SQL Server's
 
-- `TOP n PERCENT` with `*` cannot be ordered by a position (`ORDER BY 2`): write the name of the column.
 - `<`, `>`, `MIN`, `MAX` and `TOP ... ORDER BY` of a `uniqueidentifier` use DuckDB's order.
 - [Conversions](conversions.md#differences-that-stay) and [pushed queries](https://github.com/hugr-lab/duckdb-tsql/blob/main/specs/007-pushdown/spec.md#known-differences)
   have lists of their own.
