@@ -1,9 +1,12 @@
-#include "tsql_extension.hpp"
 #include "tds_door.hpp"
 #include "tds_session.hpp"
 #include "tsql_aggregate.hpp"
 #include "tsql_convert.hpp"
 #include "tsql_dialect.hpp"
+#include "tsql_embedding.hpp"
+#ifndef TSQL_EMBEDDED
+#include "tsql_extension.hpp"
+#endif
 #include "tsql_metadata.hpp"
 #include "tsql_operators.hpp"
 #include "tsql_statement.hpp"
@@ -18,6 +21,7 @@
 #include "duckdb/function/type_constructor.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/config.hpp"
+#include "duckdb/main/extension_callback_manager.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
 
 namespace duckdb {
@@ -110,16 +114,22 @@ void RegisterTypes(ExtensionLoader &loader) {
 	RegisterTsqlSqlVariant(loader);
 }
 
-void TsqlVersionFunction(DataChunk &args, ExpressionState &state, Vector &result) {
-	result.Reference(Value(TsqlExtension().Version()), count_t(args.size()));
+string TsqlVersion() {
+#ifdef EXT_VERSION_TSQL
+	return EXT_VERSION_TSQL;
+#else
+	return "experimental";
+#endif
 }
 
-} // namespace
+void TsqlVersionFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+	result.Reference(Value(TsqlVersion()), count_t(args.size()));
+}
 
 //! What DuckDB's code inside of a loadable extension allocates belongs into the heap of the DuckDB that loads it: that
 //! one is counted, purged and trimmed. Once in a process, and the copy's own allocator stays: memory taken from it
 //! before is given back to it
-static void UseAllocatorOf(const DBConfig &config) {
+void UseAllocatorOf(const DBConfig &config) {
 	static const auto OWN = Allocator::DefaultAllocatorReference();
 	static const bool DONE = [&] {
 		Allocator::DefaultAllocatorReference() = config.default_allocator;
@@ -128,7 +138,14 @@ static void UseAllocatorOf(const DBConfig &config) {
 	(void)DONE;
 }
 
-static void LoadInternal(ExtensionLoader &loader) {
+void CheckNotLoaded(DatabaseInstance &db) {
+	if (IsLoaded(db)) {
+		throw InvalidInputException("tsql is in this database already: as an extension of its own, or built into "
+		                            "another one. There can be only one of them");
+	}
+}
+
+void Register(ExtensionLoader &loader) {
 	auto &config = DBConfig::GetConfig(loader.GetDatabaseInstance());
 	UseAllocatorOf(config);
 	DialectExtension::Register(config, make_shared_ptr<parser::TsqlDialect>());
@@ -158,10 +175,36 @@ static void LoadInternal(ExtensionLoader &loader) {
 	loader.RegisterFunction(global);
 }
 
+} // namespace
+
+bool IsLoaded(DatabaseInstance &db) {
+	return ExtensionCallbackManager::Get(db).GetDialectExtension(parser::TsqlDialect::NAME) != nullptr;
+}
+
+void Load(ExtensionLoader &loader, shared_ptr<door::TdsPlatform> platform) {
+	auto &db = loader.GetDatabaseInstance();
+	CheckNotLoaded(db);
+	if (platform) {
+		string why;
+		auto registry = door::TdsPlatformRegistry::Reach(db.GetObjectCache(), why);
+		if (!registry) {
+			throw InvalidInputException("tsql: %s", why);
+		}
+		if (!registry->Register(std::move(platform))) {
+			throw InvalidInputException("tsql: another platform decides about the clients of this database");
+		}
+	}
+	// one of its own: the embedder's may register into another schema, where the dialect would not find its functions
+	ExtensionLoader own(db, loader.GetRegisteredExtensionName().GetIdentifierName());
+	Register(own);
+}
+
 } // namespace tsql
 
+#ifndef TSQL_EMBEDDED
 void TsqlExtension::Load(ExtensionLoader &loader) {
-	tsql::LoadInternal(loader);
+	tsql::CheckNotLoaded(loader.GetDatabaseInstance());
+	tsql::Register(loader);
 }
 
 std::string TsqlExtension::Name() {
@@ -169,18 +212,17 @@ std::string TsqlExtension::Name() {
 }
 
 std::string TsqlExtension::Version() const {
-#ifdef EXT_VERSION_TSQL
-	return EXT_VERSION_TSQL;
-#else
-	return "experimental";
-#endif
+	return tsql::TsqlVersion();
 }
+#endif
 
 } // namespace duckdb
 
+#ifndef TSQL_EMBEDDED
 extern "C" {
 
 DUCKDB_CPP_EXTENSION_ENTRY(tsql, loader) {
-	duckdb::tsql::LoadInternal(loader);
+	duckdb::TsqlExtension().Load(loader);
 }
 }
+#endif
