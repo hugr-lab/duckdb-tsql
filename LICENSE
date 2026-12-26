@@ -8,11 +8,28 @@ Licensed Work:        tsql - T-SQL for DuckDB: a dialect for DuckDB's parser
                       and a TDS server (the software in this repository, every
                       version). The Licensed Work is (c) 2026 Vladimir Gribanov.
 
-Additional Use Grant: You may make production use of the Licensed Work,
-                      provided you do not offer the Licensed Work, or a
-                      service whose value derives substantially from the
-                      Licensed Work, to third parties as a hosted or managed
-                      service.
+Additional Use Grant: You may make production use of the Licensed Work for
+                      your own internal purposes.
+
+                      This grant does not cover production use of the Licensed
+                      Work, by you or by your customers,
+                      (a) as a hosted or managed service offered to third
+                      parties, or as a service whose value derives
+                      substantially from the Licensed Work; or
+                      (b) as part of a product or service that is offered to
+                      third parties commercially, whether the Licensed Work is
+                      built into it or delivered beside it.
+                      These uses need a commercial license from the Licensor.
+
+                      You may also make production use of the Licensed Work as
+                      contained in duckdb-acl, as the Licensor publishes it in
+                      source or binary form, and used together with it. This
+                      includes use as part of a product or service that is
+                      offered to third parties commercially, but not the uses
+                      under (a).
+
+                      The use of the Licensed Work as contained in hugr-node
+                      is governed by the license of hugr-node.
 
 Change Date:          Four years from the date a given version of the
                       Licensed Work is first published.

@@ -327,4 +327,5 @@ FEDAUTH ack in FEATUREEXTACK is accepted.
 | 2026-12-24 | The door's first spec ends with OPENQUERY, `EXEC ... AT` and `sqlcmd`; the system catalog for four-part names and SSMS is the next one (spec 002) |
 | 2026-12-25 | All T-SQL is read by the PEG grammars; the door never divides or reads a client's text. A batch is `TSQL <literal> [(name := value, ...)]`; `tsql_execute` for a SELECT in a query (spec 004) |
 | 2026-12-25 | acl joins through a C++ contract, not hooks named in settings (spec 002) |
+| 2026-12-26 | The license grants production use for internal purposes; as a part of a commercial product it needs a commercial license, but for tsql inside of duckdb-acl. hugr-node has its own license |
 | 2026-12-25 | The variables of a batch and OUTPUT parameters get a spec of their own, after the door's step 5 |

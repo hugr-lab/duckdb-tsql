@@ -92,18 +92,22 @@ void Load(ExtensionLoader &loader, shared_ptr<door::TdsPlatform> platform);
 ### License
 
 tsql is under the Business Source License 1.1, duckdb-acl under MIT; both belong to the same licensor. Being built in changes neither: acl's sources
-stay under MIT, and the binary contains a part under the BSL. tsql is built into acl by default, and acl's repository, its README and the
-description of its package say so in a note:
+stay under MIT, and its binary contains a part under the BSL.
+
+- **tsql's grant** (`LICENSE`): production use for internal purposes. As a part of a product that is offered commercially, or as a hosted service, it
+  needs a commercial license (the owner, 2026-12-26).
+- **duckdb-acl is an exception** (the owner, 2026-12-26): with tsql in it, it may be a part of a commercial product, as acl alone may. So tsql is
+  built into acl by default. The exception is for tsql used together with acl, not for tsql taken out of it, and not for a hosted service.
+- **hugr-node** has its own license, the BSL, and that one governs tsql inside of it.
+
+acl's repository, its README and the description of its package say so in a note:
 
 > The sources of duckdb-acl are under the MIT license. Its binaries also contain tsql - the T-SQL dialect and the TDS door - which is under the
-> Business Source License 1.1 (link). The BSL applies to tsql only: whoever does not use T-SQL statements or the TDS door is not limited by it. A
-> build without tsql (`ACL_NO_TSQL=1`) contains nothing under the BSL.
+> Business Source License 1.1 (link). As a part of duckdb-acl it may be used in production, also in commercial products; to offer it as a hosted
+> service needs a commercial license. A build without tsql (`ACL_NO_TSQL=1`) contains nothing under the BSL.
 
-- The second sentence of the BSL part is a permission of the licensor. It is repeated in tsql's own `LICENSE`, in the Additional Use Grant or beside
-  it, so that it does not hang on a note in another repository.
-- The package's license becomes `MIT AND BUSL-1.1`. The community repository has 15 extensions under the BSL 1.1 today (its clone of 2026-12-19); one
-  under both licenses was not tried.
-- hugr-node is under the BSL already.
+The package's license becomes `MIT AND BUSL-1.1`. The community repository has 15 extensions under the BSL 1.1 today (its clone of 2026-12-19); one
+under both licenses was not tried.
 
 ## Enforcement & security
 

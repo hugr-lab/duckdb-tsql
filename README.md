@@ -58,6 +58,7 @@ matches `description.yml` builds and publishes a release.
 
 ## License
 
-[Business Source License 1.1](LICENSE): free in production, embedding included; a commercial licence only to offer it
-to others as a hosted or managed service. Each version becomes Apache-2.0 four years after its release. Parts that
-come from others under MIT are listed in [NOTICE](NOTICE).
+[Business Source License 1.1](LICENSE): free for your own internal use, in production too. A commercial license is
+needed to offer it as a hosted service, or to make it a part of a product that you offer commercially. duckdb-acl is an
+exception: tsql inside of it may be a part of such a product. Each version becomes Apache-2.0 four years after its
+release. Parts that come from others under MIT are listed in [NOTICE](NOTICE).
