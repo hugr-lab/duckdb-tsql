@@ -2,10 +2,13 @@
 #include "tsql_types.hpp"
 #include "tds_session.hpp"
 #include "tsql_convert.hpp"
+#include "tsql_number.hpp"
 #include "tsql_metadata.hpp"
 #include "tsql_quack.hpp"
+#include "tsql_time.hpp"
 #include "tsql_tokenizer.hpp"
 
+#include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/exception/parser_exception.hpp"
 #include "duckdb/main/client_config.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -300,12 +303,24 @@ LogicalType CastTarget(const LogicalType &type, ParseResult &written) {
 //===--------------------------------------------------------------------===//
 
 constexpr const char *DATE_TEXT = "tsql_date_text";
+constexpr const char *FORMAT = "tsql_format";
+constexpr const char *DATETIME = "tsql_datetime";
+constexpr const char *TIME_SCALE = "tsql_time_scale";
+
+bool IsTime(const TypeExpression &type) {
+	for (auto known : {"DATE", "TIME", "DATETIME", "DATETIME2", "SMALLDATETIME", "DATETIMEOFFSET"}) {
+		if (type.GetTypeName() == known) {
+			return true;
+		}
+	}
+	return false;
+}
 
 //! What applies a style on the way to a type, empty for a type that has none (tsql_convert.hpp)
 string StyleFunction(const LogicalType &type) {
 	TsqlTextInfo text;
 	if (TryGetTsqlText(type, text)) {
-		return "tsql_format";
+		return FORMAT;
 	}
 	TsqlBinaryInfo binary;
 	if (TryGetTsqlBinary(type, binary)) {
@@ -318,16 +333,154 @@ string StyleFunction(const LogicalType &type) {
 	if (expression.GetExpressionClass() != ExpressionClass::TYPE) {
 		return string();
 	}
-	auto name = StringUtil::Upper(expression.Cast<TypeExpression>().GetTypeName().GetIdentifierName());
-	if (name == "BLOB") {
+	auto &named = expression.Cast<TypeExpression>();
+	if (named.GetTypeName() == "BLOB") {
 		return "tsql_bytes"; // rowversion and image
 	}
-	for (auto known : {"DATE", "TIME", "DATETIME", "DATETIME2", "SMALLDATETIME", "DATETIMEOFFSET"}) {
-		if (name == known) {
-			return DATE_TEXT;
+	return IsTime(named) ? DATE_TEXT : string();
+}
+
+//! The number a type of DuckDB is, by its name or that of money
+TsqlNumber NumberNamed(const string &name) {
+	static const case_insensitive_map_t<TsqlNumber> NUMBERS {
+	    {"UTINYINT", TsqlNumber::TINYINT}, {"SMALLINT", TsqlNumber::SMALLINT}, {"INTEGER", TsqlNumber::INT},
+	    {"INT", TsqlNumber::INT},          {"BIGINT", TsqlNumber::BIGINT},     {"BOOLEAN", TsqlNumber::BIT},
+	    {"DECIMAL", TsqlNumber::DECIMAL},  {"REAL", TsqlNumber::REAL},         {"FLOAT", TsqlNumber::REAL},
+	    {"DOUBLE", TsqlNumber::FLOAT},     {"MONEY", TsqlNumber::MONEY},       {"SMALLMONEY", TsqlNumber::SMALLMONEY}};
+	auto entry = NUMBERS.find(name);
+	return entry == NUMBERS.end() ? TsqlNumber::NONE : entry->second;
+}
+
+//! A type of a schema is somebody's own
+TsqlNumber NumberNamed(const TypeExpression &type) {
+	return type.GetSchema().empty() ? NumberNamed(type.GetTypeName().GetIdentifierName()) : TsqlNumber::NONE;
+}
+
+TsqlNumber NumberTarget(const LogicalType &type) {
+	if (!type.IsUnbound()) {
+		return NumberNamed(EnumUtil::ToString(type.id()));
+	}
+	auto &expression = *UnboundType::GetTypeExpression(type);
+	return expression.GetExpressionClass() == ExpressionClass::TYPE ? NumberNamed(expression.Cast<TypeExpression>())
+	                                                                : TsqlNumber::NONE;
+}
+
+//! A number written in the query, with a - before it or not, cut to a whole one. False for anything else
+bool CutLiteral(unique_ptr<ParsedExpression> &expression) {
+	if (expression->GetExpressionClass() == ExpressionClass::FUNCTION) {
+		auto &function = expression->Cast<FunctionExpression>();
+		auto &arguments = function.GetArgumentsMutable();
+		return function.IsOperator() && function.FunctionName() == "-" && arguments.size() == 1 &&
+		       CutLiteral(arguments[0].GetExpressionMutable());
+	}
+	if (expression->GetExpressionClass() != ExpressionClass::CONSTANT) {
+		return false;
+	}
+	auto value = expression->Cast<ConstantExpression>().GetLiteral().ToValue();
+	if (value.IsNull() || value.type().IsIntegral()) {
+		return true;
+	}
+	if (value.type().id() == LogicalTypeId::DECIMAL) {
+		auto text = value.ToString();
+		text = text.substr(0, text.find('.')); // of .5 nothing is left
+		expression = ConstantExpression::Number(text.empty() ? "0" : text);
+		return true;
+	}
+	int64_t whole;
+	if (value.type().id() == LogicalTypeId::DOUBLE &&
+	    TryCast::Operation<double, int64_t>(std::trunc(value.GetValue<double>()), whole, true)) {
+		expression = ConstantExpression::Integer(whole);
+		return true;
+	}
+	return false;
+}
+
+//! What stands under a cast to a number: a function that learns the type of x (tsql_number.hpp). It keeps DuckDB from
+//! offering the query to an attached database, so there is none where the query itself tells what x is
+unique_ptr<ParsedExpression> AsNumber(unique_ptr<ParsedExpression> expression, TsqlNumber type, bool try_cast) {
+	const bool is_whole = TsqlIsWhole(type);
+	string written;
+	string text;
+	bool unicode;
+	if (TsqlReadLiteral(*expression, written, unicode)) {
+		if (TsqlNumberText(written, type, text)) {
+			return text == written ? std::move(expression) : ConstantExpression::FromValue(Value(text));
+		}
+		if (try_cast) {
+			return ConstantExpression::Null();
+		}
+	} else if (expression->GetExpressionClass() == ExpressionClass::CAST) {
+		// money is rounded, as DuckDB does
+		const auto from = NumberNamed(expression->Cast<CastExpression>().TargetType());
+		if (TsqlIsWhole(from) || from == TsqlNumber::BIT || from == TsqlNumber::MONEY ||
+		    from == TsqlNumber::SMALLMONEY || (from != TsqlNumber::NONE && !is_whole)) {
+			return expression;
+		}
+	} else if (is_whole && CutLiteral(expression)) {
+		return expression;
+	} else if (expression->GetExpressionClass() == ExpressionClass::CONSTANT) {
+		return expression;
+	}
+	vector<unique_ptr<ParsedExpression>> arguments;
+	arguments.push_back(std::move(expression));
+	arguments.push_back(ConstantExpression::String(TsqlNumberName(type)));
+	if (try_cast) {
+		arguments.push_back(ConstantExpression::Boolean(true));
+	}
+	return make_uniq<FunctionExpression>(Identifier(is_whole ? "tsql_whole" : "tsql_number_text"),
+	                                     std::move(arguments));
+}
+
+//! CAST(x AS money) as the query writes it: a column of money is a decimal for DuckDB
+bool IsMoney(const ParsedExpression &expression) {
+	if (expression.GetExpressionClass() != ExpressionClass::CAST) {
+		return false;
+	}
+	const auto type = NumberNamed(expression.Cast<CastExpression>().TargetType());
+	return type == TsqlNumber::MONEY || type == TsqlNumber::SMALLMONEY;
+}
+
+//! A text, a whole number or a decimal, by the query itself: DuckDB writes them as SQL Server does
+bool KeepsItsText(const ParsedExpression &expression) {
+	string text;
+	bool unicode;
+	if (TsqlReadLiteral(expression, text, unicode)) {
+		return true;
+	}
+	if (expression.GetExpressionClass() == ExpressionClass::CONSTANT) {
+		auto type = expression.Cast<ConstantExpression>().GetLiteral().ToValue().type();
+		return type.id() != LogicalTypeId::DOUBLE;
+	}
+	if (expression.GetExpressionClass() != ExpressionClass::CAST) {
+		return false;
+	}
+	auto &type = expression.Cast<CastExpression>().TargetType();
+	const auto number = NumberNamed(type);
+	return TsqlIsWhole(number) || number == TsqlNumber::BIT || number == TsqlNumber::DECIMAL ||
+	       (StringUtil::StartsWith(type.GetTypeName().GetIdentifierName(), "TSQL_") && type.GetSchema().empty());
+}
+
+//! What takes a number or a time on the way to a datetime, and a datetimeoffset on the way to a time: DuckDB has no
+//! such casts. Empty where there is no need, by the type or by the query
+string TypeBeneath(const LogicalType &type, const ParsedExpression &expression) {
+	auto &target = UnboundType::GetTypeExpression(type)->Cast<TypeExpression>().GetTypeName();
+	const bool is_time = target == "TIME";
+	if (!is_time && target != "DATETIME" && target != "SMALLDATETIME") {
+		return string();
+	}
+	reference<const ParsedExpression> from(expression);
+	if (from.get().GetExpressionClass() == ExpressionClass::FUNCTION &&
+	    from.get().Cast<FunctionExpression>().FunctionName() == TIME_SCALE) {
+		from = from.get().Cast<FunctionExpression>().GetArguments()[0].GetExpression();
+	}
+	if (from.get().GetExpressionClass() == ExpressionClass::CAST) {
+		auto &written = from.get().Cast<CastExpression>().TargetType();
+		const char *missing = is_time ? "DATETIMEOFFSET" : "TIME";
+		if (IsTime(written) && written.GetTypeName() != missing) {
+			return string();
 		}
 	}
-	return string();
+	return is_time ? "tsql_time" : DATETIME;
 }
 
 //! CAST(tsql_date_text(x, style) AS type) and its like. Without a style a text is read as with style 0, but a function
@@ -335,16 +488,32 @@ string StyleFunction(const LogicalType &type) {
 //! which would give NULL without a word, gets the function: CAST of a column fails instead
 unique_ptr<ParsedExpression> CastTo(const LogicalType &type, unique_ptr<ParsedExpression> expression,
                                     unique_ptr<ParsedExpression> style, bool try_cast) {
-	const string function = StyleFunction(type);
-	if (!style && function == DATE_TEXT) {
+	const auto number = NumberTarget(type);
+	if (number != TsqlNumber::NONE) {
+		return make_uniq<CastExpression>(type, AsNumber(std::move(expression), number, try_cast), try_cast);
+	}
+	string function = StyleFunction(type);
+	string beneath;
+	if (function == FORMAT) {
+		if (IsMoney(*expression)) {
+			function = "tsql_money_text";
+			style = style ? std::move(style) : ConstantExpression::Integer(0);
+		} else if (!style && !KeepsItsText(*expression)) {
+			vector<unique_ptr<ParsedExpression>> argument;
+			argument.push_back(std::move(expression));
+			expression = make_uniq<FunctionExpression>(Identifier(function), std::move(argument));
+		}
+	}
+	if (function == DATE_TEXT) {
 		string written;
 		string text;
 		bool unicode;
 		const bool literal = TsqlReadLiteral(*expression, written, unicode);
-		if (literal && TsqlDateText(written, text)) {
+		if (!style && literal && TsqlDateText(written, text)) {
 			return make_uniq<CastExpression>(type, ConstantExpression::FromValue(Value(text)), try_cast);
 		}
-		if (literal || try_cast) {
+		beneath = literal ? "" : TypeBeneath(type, *expression);
+		if (!style && (literal || try_cast || !beneath.empty())) {
 			style = ConstantExpression::Integer(0);
 		}
 	}
@@ -357,7 +526,77 @@ unique_ptr<ParsedExpression> CastTo(const LogicalType &type, unique_ptr<ParsedEx
 		}
 		expression = make_uniq<FunctionExpression>(Identifier(function), std::move(arguments));
 	}
+	if (!beneath.empty()) {
+		vector<unique_ptr<ParsedExpression>> arguments;
+		arguments.push_back(std::move(expression));
+		if (try_cast && beneath == DATETIME) {
+			arguments.push_back(ConstantExpression::Boolean(true));
+		}
+		expression = make_uniq<FunctionExpression>(Identifier(beneath), std::move(arguments));
+	}
 	return make_uniq<CastExpression>(type, std::move(expression), try_cast);
+}
+
+//! The digits of a second a type of a time keeps, by its words, where they are fewer than DuckDB's
+bool TimeScale(const LogicalType &type, ParseResult &written, int32_t &scale) {
+	if (StyleFunction(type) != DATE_TEXT) {
+		return false;
+	}
+	vector<string> words;
+	CollectWords(written, words);
+	if (HasWord(words, {"SMALLDATETIME"})) {
+		scale = TSQL_MINUTES;
+		return true;
+	}
+	if (!HasWord(words, {"TIME", "DATETIME2", "DATETIMEOFFSET"})) {
+		return false;
+	}
+	for (auto &word : words) {
+		if (word.size() == 1 && word[0] >= '0' && word[0] < '6') {
+			scale = word[0] - '0';
+			return true;
+		}
+	}
+	return false;
+}
+
+//! Whether a text of a time says no more than the scale keeps, as those that a linked server pushes
+bool FitsScale(const string &text, int32_t scale) {
+	auto first = text.find(':');
+	if (first == string::npos) {
+		return true;
+	}
+	if (scale == TSQL_MINUTES) {
+		auto second = text.find(':', first + 1);
+		return second == string::npos || StringUtil::StartsWith(text.substr(second + 1), "00");
+	}
+	auto point = text.find('.', first);
+	idx_t digits = 0;
+	while (point != string::npos && point + 1 + digits < text.size() &&
+	       StringUtil::CharacterIsDigit(text[point + 1 + digits])) {
+		digits++;
+	}
+	return digits <= UnsafeNumericCast<idx_t>(MaxValue<int32_t>(scale, 0));
+}
+
+//! The cast, and around one to datetime2(3) and its like what rounds to these digits
+unique_ptr<ParsedExpression> CastToWritten(const LogicalType &type, ParseResult &written,
+                                           unique_ptr<ParsedExpression> expression, unique_ptr<ParsedExpression> style,
+                                           bool try_cast) {
+	auto result = CastTo(type, std::move(expression), std::move(style), try_cast);
+	int32_t scale;
+	if (!TimeScale(type, written, scale)) {
+		return result;
+	}
+	string text;
+	bool unicode;
+	if (TsqlReadLiteral(result->Cast<CastExpression>().Child(), text, unicode) && FitsScale(text, scale)) {
+		return result;
+	}
+	vector<unique_ptr<ParsedExpression>> arguments;
+	arguments.push_back(std::move(result));
+	arguments.push_back(ConstantExpression::Integer(scale));
+	return make_uniq<FunctionExpression>(Identifier(TIME_SCALE), std::move(arguments));
 }
 
 // CastExpression <- CastOrTryCast '(' Expression 'AS' Type ')'
@@ -366,7 +605,8 @@ arena_ptr<TransformResultValue> FinalizeCast(PEGTransformer &transformer, ParseR
 	auto try_cast = transformer.Transform<bool>(list.GetChild(0));
 	auto expression = transformer.Transform<unique_ptr<ParsedExpression>>(list.GetChild(2));
 	auto type = CastTarget(transformer.Transform<LogicalType>(list.GetChild(4)), list.GetChild(4));
-	return transformer.MakeResult<unique_ptr<ParsedExpression>>(CastTo(type, std::move(expression), nullptr, try_cast));
+	return transformer.MakeResult<unique_ptr<ParsedExpression>>(
+	    CastToWritten(type, list.GetChild(4), std::move(expression), nullptr, try_cast));
 }
 
 // TsqlConvertExpression <- TsqlConvertName '(' Type ',' Expression TsqlConvertStyle? ')'
@@ -380,7 +620,7 @@ arena_ptr<TransformResultValue> FinalizeConvert(PEGTransformer &transformer, Par
 		style = transformer.Transform<unique_ptr<ParsedExpression>>(written->Cast<ListParseResult>().GetChild(1));
 	}
 	return transformer.MakeResult<unique_ptr<ParsedExpression>>(
-	    CastTo(type, std::move(expression), std::move(style), try_cast));
+	    CastToWritten(type, list.GetChild(2), std::move(expression), std::move(style), try_cast));
 }
 
 //===--------------------------------------------------------------------===//

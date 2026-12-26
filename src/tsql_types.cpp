@@ -201,6 +201,8 @@ BoundCastInfo BindVarcharCast(BindCastInput &input, const LogicalType &source, c
 		overflow = info.unicode ? Overflow::FAIL : Overflow::STAR;
 		break;
 	case LogicalTypeId::VARCHAR:
+		overflow = source == TsqlWholeText() ? Overflow::FAIL : Overflow::CUT;
+		break;
 	case LogicalTypeId::VARIANT:
 	case LogicalTypeId::DATE:
 	case LogicalTypeId::TIME:
@@ -529,9 +531,11 @@ void RegisterTsqlText(ExtensionLoader &loader) {
 			loader.RegisterCastFunction(source, type, BindVarcharCast);
 		}
 		loader.RegisterCastFunction(LogicalType::JSON(), type, BindVarcharCast, 0);
+		loader.RegisterCastFunction(TsqlWholeText(), type, BindVarcharCast, 0);
 		loader.RegisterCastFunction(LogicalType::VARIANT(), type, BindVarcharCast);
 		loader.RegisterCastFunction(TsqlSqlVariant(), type, BindVarcharCast);
 	}
+	loader.RegisterCastFunction(TsqlWholeText(), LogicalType::VARCHAR, BoundCastInfo(DefaultCasts::ReinterpretCast), 0);
 	// between two types with names DuckDB would keep the text as it is
 	auto mssql = VarcharBase();
 	auto mssql_nvarchar = LogicalType(LogicalTypeId::VARCHAR).WithAlias("MSSQL_NVARCHAR");
@@ -543,6 +547,10 @@ void RegisterTsqlText(ExtensionLoader &loader) {
 		}
 	}
 	loader.RegisterCombineTypesRule({MatchesText, CombineText});
+}
+
+LogicalType TsqlWholeText() {
+	return LogicalType(LogicalTypeId::VARCHAR).WithAlias("TSQL_WHOLE_TEXT");
 }
 
 LogicalType TsqlSqlVariant() {

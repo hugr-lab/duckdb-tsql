@@ -8,9 +8,11 @@
 #include "tsql_extension.hpp"
 #endif
 #include "tsql_metadata.hpp"
+#include "tsql_number.hpp"
 #include "tsql_operators.hpp"
 #include "tsql_statement.hpp"
 #include "tsql_text.hpp"
+#include "tsql_time.hpp"
 #include "tsql_types.hpp"
 
 #include "duckdb/common/string_util.hpp"
@@ -163,6 +165,8 @@ void Register(ExtensionLoader &loader) {
 	RegisterTsqlConvert(loader);
 	RegisterTsqlAggregates(loader);
 	RegisterTsqlOperators(loader);
+	RegisterTsqlNumber(loader);
+	RegisterTsqlTime(loader);
 	RegisterTsqlMetadata(loader);
 	door::RegisterTsqlDoor(loader);
 

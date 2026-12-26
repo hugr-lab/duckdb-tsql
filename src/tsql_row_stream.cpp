@@ -10,6 +10,7 @@
 #include "tds/encoding/utf16.hpp"
 
 #include <array>
+#include <cmath>
 
 namespace duckdb {
 namespace tsql {
@@ -94,6 +95,19 @@ void WriteName(const string &name, vector<uint8_t> &out) {
 	}
 	out.push_back(UnsafeNumericCast<uint8_t>(units));
 	out.insert(out.end(), text.begin(), text.begin() + UnsafeNumericCast<int64_t>(units * 2));
+}
+
+//! SQL Server has no such numbers: a linked server's query would end with an error that says neither the column nor why
+template <class T>
+void CheckFinite(const Vector &values, idx_t count, const string &name) {
+	VectorIterator<T> rows(values);
+	for (idx_t i = 0; i < count; i++) {
+		auto entry = rows[i];
+		if (entry.IsValid() && !std::isfinite(entry.GetValue())) {
+			throw InvalidInputException("Column '%s' holds %s, which SQL Server has no value for", name,
+			                            std::isnan(entry.GetValue()) ? "NaN" : "infinity");
+		}
+	}
 }
 
 } // namespace
@@ -231,6 +245,13 @@ void TdsRowStream::WriteRows(DataChunk &chunk, vector<uint8_t> &out, Allocator &
 			}
 		}
 		converted.SetChildCardinality(chunk.size());
+	}
+	for (idx_t i = 0; i < wire_types.size(); i++) {
+		if (wire_types[i].id() == LogicalTypeId::DOUBLE) {
+			CheckFinite<double>(chunk.data[i], chunk.size(), columns->metadata[i].name);
+		} else if (wire_types[i].id() == LogicalTypeId::FLOAT) {
+			CheckFinite<float>(chunk.data[i], chunk.size(), columns->metadata[i].name);
+		}
 	}
 	const auto size_before = out.size();
 	try {

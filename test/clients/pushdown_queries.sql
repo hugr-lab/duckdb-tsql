@@ -385,3 +385,37 @@ SELECT id FROM T1 WHERE CAST(created AS datetimeoffset(3)) = '2024-05-01T02:00:0
 SELECT id FROM T1 WHERE CAST(dto AS datetime2(3)) < '2026-01-01T00:00:05'
 SELECT id, TRY_CAST(REPLACE(code, 'C', '2024020') AS date) x FROM T1 WHERE id < 60
 SELECT id, TRY_CAST(code AS datetime2(3)) x, CAST('Feb 29 2024' AS date) y FROM T1 WHERE TRY_CAST(code AS datetime2(3)) IS NULL AND id < 60
+SELECT id, CAST(amount AS int), CAST(f AS int), CAST(-amount AS bigint), CAST(-f AS smallint) FROM T1 WHERE id < 40
+SELECT id FROM T1 WHERE CAST(amount AS int) = 12
+SELECT id FROM T1 WHERE CAST(f AS bigint) = 7
+SELECT CAST(f AS int), COUNT(*) FROM T1 WHERE id < 100 GROUP BY CAST(f AS int)
+SELECT CAST(amount AS smallint), COUNT(*) FROM T1 WHERE id < 100 GROUP BY CAST(amount AS smallint)
+SELECT id, CAST(mo AS int), CAST(big AS decimal(20,0)), CAST(flag AS int), CAST(ti AS bigint) FROM T1 WHERE id < 40
+SELECT id, CAST(SUBSTRING(code, 2, 9) AS int), CAST(SUBSTRING(code, 2, 9) AS float), CAST(SUBSTRING(code, 2, 9) AS decimal(9,2)) FROM T1 WHERE id < 60
+SELECT id FROM T1 WHERE CAST(SUBSTRING(code, 2, 9) AS int) = 7
+SELECT CAST(SUBSTRING(code, 2, 9) AS bigint), COUNT(*) FROM T1 GROUP BY CAST(SUBSTRING(code, 2, 9) AS bigint)
+SELECT id, TRY_CAST(code AS int), TRY_CAST(code AS decimal(9,2)), TRY_CAST(code AS float), TRY_CAST(SUBSTRING(code, 3, 9) AS int), TRY_CAST(SUBSTRING(code, 3, 9) AS decimal(9,2)) FROM T1 WHERE id < 60
+SELECT id FROM T1 WHERE TRY_CAST(code + '.5' AS int) IS NOT NULL OR TRY_CAST(SUBSTRING(code, 2, 9) + '.5' AS int) IS NOT NULL
+SELECT id FROM T1 WHERE TRY_CAST(SUBSTRING(code, 2, 1) + 'e1' AS float) = 40
+SELECT id FROM T1 WHERE TRY_CAST(SUBSTRING(code, 3, 9) AS money) = 0
+SELECT id, CAST(data AS int), CAST(data AS bigint), CAST(data AS tinyint) FROM T1 WHERE id BETWEEN 250 AND 270
+SELECT id FROM T1 WHERE CAST(data AS int) = 300
+SELECT id, CAST(CAST(amount AS money) AS int) FROM T1 WHERE id < 40
+SELECT id, CAST(f AS varchar(30)), CONVERT(varchar(30), f, 1), CONVERT(varchar(30), f * 1000000, 2), CONVERT(varchar(30), f / 3, 3), CAST(f / 3 AS nvarchar(30)) FROM T1 WHERE id < 40
+SELECT id, CAST(CAST(f AS real) / 3 AS varchar(30)), CAST(f * 1000000 AS varchar(30)), CAST(f / 100000 AS varchar(30)) FROM T1 WHERE id < 40
+SELECT id FROM T1 WHERE CAST(f AS varchar(30)) = '3'
+SELECT CAST(f AS varchar(30)), COUNT(*) FROM T1 WHERE id < 100 GROUP BY CAST(f AS varchar(30))
+SELECT id, CAST(CAST(amount AS money) AS varchar(30)), CONVERT(varchar(30), CAST(amount * 1000 AS money), 1), CONVERT(varchar(30), CAST(-amount AS money), 2) FROM T1 WHERE id < 40
+SELECT id FROM T1 WHERE CAST(CAST(amount AS money) AS varchar(30)) = '1.50'
+SELECT id, CAST(uid AS varchar(36)), CAST(uid AS nvarchar(40)), CONVERT(char(36), uid) FROM T1 WHERE id < 40
+SELECT id FROM T1 WHERE LEFT(CAST(uid AS varchar(36)), 2) = 'AB'
+SELECT LEFT(CAST(uid AS varchar(36)), 1), COUNT(*) FROM T1 GROUP BY LEFT(CAST(uid AS varchar(36)), 1)
+SELECT id, CAST(created AS varchar(40)), CAST(d AS varchar(40)), CAST(created AS varchar(10)), CAST(amount AS varchar(40)), CAST(big AS varchar(40)), CAST(flag AS varchar(5)) FROM T1 WHERE id < 40
+SELECT id FROM T1 WHERE CAST(created AS varchar(40)) = '2024-01-05 00:00:00.000'
+SELECT id, TRY_CAST(f AS varchar(2)), TRY_CAST(uid AS varchar(35)), TRY_CAST(CAST(amount AS money) AS varchar(4)) FROM T1 WHERE id < 40
+SELECT id, CAST(created AS datetime2(0)), CAST(DATEADD(millisecond, id * 37, created) AS datetime2(1)), CAST(DATEADD(millisecond, id * 37, created) AS datetime2(3)), CAST(DATEADD(millisecond, id * 1037, created) AS smalldatetime) FROM T1 WHERE id < 40
+SELECT id, CAST(DATEADD(millisecond, id * 37, created) AS time(0)), CAST(DATEADD(millisecond, id * 37, created) AS time(1)), CAST(DATEADD(millisecond, id * 37, created) AS time(3)) FROM T1 WHERE id < 40
+SELECT CAST(DATEADD(millisecond, id * 37, created) AS datetime2(0)), COUNT(*) FROM T1 WHERE id < 100 GROUP BY CAST(DATEADD(millisecond, id * 37, created) AS datetime2(0))
+SELECT id FROM T1 WHERE CAST(DATEADD(millisecond, id * 37, created) AS smalldatetime) = '2024-01-05T00:00:00'
+SELECT id, CAST(id AS datetime), CAST(id AS smalldatetime), CAST(CAST(created AS time) AS datetime) FROM T1 WHERE id < 40
+SELECT id FROM T1 WHERE CAST(id AS datetime) < '1900-01-10T00:00:00'

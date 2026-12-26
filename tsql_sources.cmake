@@ -80,6 +80,7 @@ set(TSQL_SOURCES
     tsql_tokenizer.cpp
     tsql_dialect.cpp
     tsql_rewriter.cpp
+    tsql_number.cpp
     tsql_operators.cpp
     tsql_quack.cpp
     tsql_dbo.cpp
@@ -87,6 +88,7 @@ set(TSQL_SOURCES
     tsql_binary.cpp
     tsql_convert.cpp
     tsql_text.cpp
+    tsql_time.cpp
     tsql_metadata.cpp
     tsql_statement.cpp
     tsql_types.cpp

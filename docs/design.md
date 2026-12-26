@@ -252,6 +252,18 @@ EXEC sp_serveroption N'HUGR', 'rpc out', 'true';
   ```
 
   Without INCLUDE_NULL_VALUES a NULL is left out of the JSON, and the column is NULL all the same.
+- **What is stored without a cast is converted by DuckDB** (spec 009): 12.75 put into an `int` column is 13, where SQL Server stores 12, and a
+  time put into a `datetime2(0)` column keeps its fraction. Say it in the statement: a written cast gives SQL Server's value, and `QUACK` has
+  DuckDB's own functions. `FLOOR` is not the same for a number below 0: -12.75 becomes -13.
+
+  ```sql
+  EXEC ('INSERT INTO t (qty, seen) SELECT CAST(amount AS int), CAST(created AS datetime2(0)) FROM s') AT srv;  -- 12
+  EXEC ('INSERT INTO t (qty) SELECT ROUND(amount, 0) FROM s') AT srv;                                          -- 13
+  EXEC ('QUACK INSERT INTO t (qty) SELECT trunc(amount) FROM s') AT srv;                                       -- 12
+  ```
+
+  The text of `EXEC ... AT` arrives as it is written, so all of it runs in DuckDB. In a query over four-part names SQL Server decides what to
+  send: it sends CAST, `FLOOR` and `CEILING`, and computes `ROUND` itself. A third argument of `ROUND` is not supported yet.
 - **SSMS shows the tree of a linked server** (spec 008): databases, tables and views, a nested schema as `a.b`. `sp_catalogs`,
   `sp_tables_ex` and `sp_columns_ex` answer too.
 
