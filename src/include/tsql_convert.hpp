@@ -1,5 +1,7 @@
 #pragma once
 
+#include "duckdb/common/string.hpp"
+
 namespace duckdb {
 
 class ExtensionLoader;
@@ -13,6 +15,9 @@ namespace tsql {
 //! A third argument, true, makes NULL of what is otherwise an error
 //! tsql_add(a, b): joins two texts or two binaries, adds anything else
 void RegisterTsqlConvert(ExtensionLoader &loader);
+
+//! What tsql_date_text makes of a text with style 0. False when it holds no date
+bool TsqlDateText(const string &written, string &result);
 
 } // namespace tsql
 } // namespace duckdb

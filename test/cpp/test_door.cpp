@@ -14,6 +14,9 @@
 #endif
 
 #include "core_functions_extension.hpp"
+#ifdef TSQL_TEST_ICU
+#include "icu_extension.hpp"
+#endif
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/client_context_state.hpp"
 #include "duckdb/main/connection_manager.hpp"
@@ -851,6 +854,9 @@ struct Server {
 	explicit Server(const string &setup = "", const std::function<void(DuckDB &)> &prepare = nullptr) {
 		db = make_uniq<DuckDB>(nullptr);
 		db->LoadStaticExtension<CoreFunctionsExtension>();
+#ifdef TSQL_TEST_ICU
+		db->LoadStaticExtension<IcuExtension>();
+#endif
 		db->LoadStaticExtension<TsqlExtension>();
 		con = make_uniq<Connection>(*db);
 		Run(*con, "SET memory_limit = '2GB'");
@@ -1248,6 +1254,19 @@ static void TestReset() {
 	          .errors.empty(),
 	      "tables that refer to each other are gone too");
 	Check(client.Batch("SELECT a FROM #m").rows == 1, "the new one is committed");
+	if (server.con->Query("SET GLOBAL TimeZone = 'Asia/Tokyo'")->HasError()) {
+		std::printf("reset: no ICU, the zone is not tested\n");
+	} else {
+		const string zones = "SELECT CONVERT(varchar(40), CAST('2024-01-01T10:00:00' AS datetimeoffset), 127) AS x";
+		auto zone = client.Batch(zones, reset);
+		Check(zone.values == vector<string> {"2024-01-01T10:00:00Z"},
+		      "a datetime has the offset zero, not the machine's");
+		client.Batch("QUACK SET TimeZone = 'America/New_York'");
+		Check(client.Batch("QUACK SELECT current_setting('TimeZone') AS x").values ==
+		              vector<string> {"America/New_York"} &&
+		          client.Batch(zones, reset).values == zone.values,
+		      "a zone the client sets stays until a reset");
+	}
 	// a cancel may arrive at any moment of the reset
 	for (idx_t i = 0; i < 300; i++) {
 		client.Batch("CREATE TABLE #left (a int)");

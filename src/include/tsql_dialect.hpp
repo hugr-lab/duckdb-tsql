@@ -101,6 +101,9 @@ QualifiedName TsqlProcedureName(const shared_ptr<CompiledGrammar> &grammar, cons
 //! The same for a table, which is written the same way
 QualifiedName TsqlTableName(ClientContext &context, const string &written);
 
+//! The text of 'x', and of N'x', which DuckDB's grammar reads as a cast to a plain VARCHAR. False for anything else
+bool TsqlReadLiteral(const ParsedExpression &expr, string &text, bool &unicode);
+
 //! Maps the T-SQL meaning of a parsed statement onto DuckDB: variables, functions, collations, TOP's position
 void TsqlRewriteStatement(SQLStatement &statement);
 

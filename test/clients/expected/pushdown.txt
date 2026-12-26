@@ -1112,3 +1112,21 @@
   343213b0758f3374 from 10267
 -- SELECT "Tbl1001"."id" "Col1002" FROM "tsql_pushdown"."dbo"."t1" "Tbl1001" WHERE "Tbl1001"."d"=convert(date, '2024-01-05') AND ("Tbl1001"."code"='C3' OR "Tbl1001"."code"='C2' OR "Tbl1001"."code"='C1')
 0 rows of NULL
+-- SELECT "Tbl1001"."id" "Col1004","Tbl1001"."amount" "Col1005",CONVERT(real(24),"Tbl1001"."amount",0) "Expr1002",TRY_CAST("Tbl1001"."id" AS real(24)) "Expr1003" FROM "tsql_pushdown"."dbo"."t1" "Tbl1001"
+20000 rows of int, Decimal, float, float
+  f0e7793d3971dc4e from 1 | 1.5000 | 1.5 | 1
+-- SELECT "Tbl1001"."id" "Col1002" FROM "tsql_pushdown"."dbo"."t1" "Tbl1001" WHERE CONVERT(datetimeoffset(3),"Tbl1001"."created",0)=convert(datetimeoffset(7), '2024-05-01T02:00:00+02:00')
+23 rows of int
+  dd3066ff7f27aa14 from 10021
+-- SELECT "Tbl1001"."id" "Col1003" FROM "tsql_pushdown"."dbo"."t1" "Tbl1001" WHERE CONVERT(datetime2(3),"Tbl1001"."dto",0)<convert(datetime2(7), '2026-01-01T00:00:05')
+4 rows of int
+  1
+  2
+  3
+  4
+-- SELECT "Tbl1001"."id" "Col1003","Tbl1001"."code" "Col1004" FROM "tsql_pushdown"."dbo"."t1" "Tbl1001" WHERE "Tbl1001"."id"<(60)
+59 rows of int, str
+  a5889e5b8a203487 from 1 | C1
+-- SELECT "Tbl1001"."id" "Col1004","Tbl1001"."code" "Col1005",TRY_CAST("Tbl1001"."code" AS datetime2(3)) "Expr1002",convert(date, '2024-02-29') "Expr1003" FROM "tsql_pushdown"."dbo"."t1" "Tbl1001" WHERE TRY_CAST("Tbl1001"."code" AS datetime2(3)) IS NULL AND "Tbl1001"."id"<(60)
+59 rows of int, str, NULL, date
+  7a57f2046108b112 from 1 | C1 | None | 2024-02-29

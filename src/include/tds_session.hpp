@@ -119,6 +119,9 @@ struct TdsDuckConnection {
 	bool InTransaction() const {
 		return state->transactions > 0;
 	}
+	//! A datetime has no zone, and SQL Server takes its offset for zero: not the zone of this machine. The setting is
+	//! ICU's, which may load after the connection was made; the client's own one stays
+	void UseUtc() const;
 	//! The statements of a client's text
 	vector<unique_ptr<SQLStatement>> Read(const string &text) const;
 	//! With a platform every statement carries the text DuckDB parsed, by which the platform knows that it decided it.

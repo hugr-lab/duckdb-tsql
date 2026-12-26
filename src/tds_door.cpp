@@ -8,6 +8,7 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
+#include "duckdb/main/extension_helper.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/storage/object_cache.hpp"
 
@@ -366,6 +367,8 @@ unique_ptr<DoorFunctionData> BindAddress(TableFunctionBindInput &input, vector<L
 unique_ptr<FunctionData> ServeBind(ClientContext &context, TableFunctionBindInput &input, vector<LogicalType> &types,
                                    vector<Identifier> &names) {
 	CheckOutsideDoor(context, "tsql_serve");
+	// the zone of the door's connections is its setting. Without it every cast to a datetimeoffset loads it by itself
+	ExtensionHelper::TryAutoLoadExtension(context, "icu");
 	auto data = BindAddress(input, types, names);
 	data->certificate = PathParameter(input, "cert");
 	data->key = PathParameter(input, "key");

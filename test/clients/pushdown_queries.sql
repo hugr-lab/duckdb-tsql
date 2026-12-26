@@ -380,3 +380,8 @@ SELECT CAST(created AS date) q, MAX(dt) w, MIN(tm) e, MAX(dto) r FROM T1 GROUP B
 SELECT CASE WHEN flag = 1 THEN created ELSE dt END q FROM T1 WHERE id < 9
 SELECT id FROM T1 WHERE created > '2025-01-01' AND dt < '20250601'
 SELECT id FROM T1 WHERE d = '2024-01-05' AND code IN ('C1', 'C2', 'C3')
+SELECT id, CAST(amount AS real) x, TRY_CAST(id AS real) y FROM T1
+SELECT id FROM T1 WHERE CAST(created AS datetimeoffset(3)) = '2024-05-01T02:00:00+02:00'
+SELECT id FROM T1 WHERE CAST(dto AS datetime2(3)) < '2026-01-01T00:00:05'
+SELECT id, TRY_CAST(REPLACE(code, 'C', '2024020') AS date) x FROM T1 WHERE id < 60
+SELECT id, TRY_CAST(code AS datetime2(3)) x, CAST('Feb 29 2024' AS date) y FROM T1 WHERE TRY_CAST(code AS datetime2(3)) IS NULL AND id < 60
