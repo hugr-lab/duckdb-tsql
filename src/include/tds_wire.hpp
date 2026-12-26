@@ -22,8 +22,14 @@ public:
 	TdsError(uint32_t number_p, const string &text) : std::runtime_error(text), number(number_p) {
 	}
 
-	//! The severity: 15 for an error of the text
+	static constexpr uint32_t NO_MEMORY = 701;
+	static constexpr const char *NO_MEMORY_TEXT = "There is insufficient system memory to run this query.";
+
+	//! The severity: 15 for an error of the text, 17 for the lack of a resource
 	uint8_t Severity() const {
+		if (number == NO_MEMORY) {
+			return 17;
+		}
 		return number >= 100 && number < 200 ? 15 : 16;
 	}
 
@@ -64,6 +70,7 @@ constexpr uint32_t TDS_VERSION_80 = 0x08000000;
 class TdsReader {
 public:
 	explicit TdsReader(const TdsBytes &bytes, idx_t position = 0);
+	TdsReader(const_data_ptr_t data, idx_t size);
 
 public:
 	uint8_t ReadByte();

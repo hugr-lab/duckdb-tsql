@@ -93,7 +93,8 @@ TdsTlsContext::TdsTlsContext(const string &certificate, const string &key)
 	SSL_CTX_set_alpn_select_cb(first.get(), SelectAlpn, nullptr);
 }
 
-TdsChannel::TdsChannel(unique_ptr<TdsSocket> socket_p) : socket(std::move(socket_p)), tls(nullptr, SSL_free) {
+TdsChannel::TdsChannel(unique_ptr<TdsSocket> socket_p, const shared_ptr<TdsMemory> &memory)
+    : socket(std::move(socket_p)), incoming(memory), outgoing(memory), tls(nullptr, SSL_free) {
 }
 
 bool TdsChannel::StartsWithTls() {
@@ -109,29 +110,72 @@ void TdsChannel::ReadRaw(data_ptr_t buffer, idx_t size) {
 	}
 }
 
-TdsBytes TdsChannel::TakeEncrypted() {
-	TdsBytes bytes(BIO_ctrl_pending(outgoing));
-	if (!bytes.empty()) {
-		BIO_read(outgoing, bytes.data(), NumericCast<int>(bytes.size()));
+//===--------------------------------------------------------------------===//
+// TLS
+//===--------------------------------------------------------------------===//
+
+int TdsChannel::WriteOutgoing(BIO *bio, const char *bytes, int size) {
+	auto &channel = *static_cast<TdsChannel *>(BIO_get_data(bio));
+	try {
+		channel.outgoing.Append(const_data_ptr_cast(bytes), UnsafeNumericCast<idx_t>(size));
+	} catch (std::exception &) {
+		return -1; // nothing may be thrown through OpenSSL
 	}
-	return bytes;
+	return size;
 }
 
-void TdsChannel::SendHandshake(const TdsBytes &bytes, bool inside_prelogin) {
+int TdsChannel::ReadIncoming(BIO *bio, char *bytes, int size) {
+	auto &channel = *static_cast<TdsChannel *>(BIO_get_data(bio));
+	BIO_clear_retry_flags(bio); // NOLINT: OpenSSL's macro casts
+	const auto left = channel.incoming.Size() - channel.incoming_position;
+	if (left == 0) {
+		BIO_set_retry_read(bio); // NOLINT: OpenSSL's macro casts
+		return -1;
+	}
+	const auto count = MinValue<idx_t>(left, UnsafeNumericCast<idx_t>(size));
+	memcpy(bytes, channel.incoming.Data() + channel.incoming_position, count);
+	channel.incoming_position += count;
+	if (count == left) {
+		// a client that does nothing costs nothing here
+		channel.incoming.Free();
+		channel.incoming_position = 0;
+	}
+	return UnsafeNumericCast<int>(count);
+}
+
+long TdsChannel::Control(BIO *, int command, long, void *) { // NOLINT: OpenSSL's type
+	return command == BIO_CTRL_FLUSH ? 1 : 0;
+}
+
+BIO_METHOD *TdsChannel::BufferMethod() {
+	static const unique_ptr<BIO_METHOD, void (*)(BIO_METHOD *)> METHOD = [] {
+		unique_ptr<BIO_METHOD, void (*)(BIO_METHOD *)> method(
+		    BIO_meth_new(BIO_get_new_index() | BIO_TYPE_SOURCE_SINK, "tsql door"), BIO_meth_free);
+		if (method) {
+			BIO_meth_set_write(method.get(), WriteOutgoing);
+			BIO_meth_set_read(method.get(), ReadIncoming);
+			BIO_meth_set_ctrl(method.get(), Control);
+		}
+		return method;
+	}();
+	return METHOD.get();
+}
+
+void TdsChannel::SendHandshake(const TdsBuffer &bytes, bool inside_prelogin) {
 	if (!inside_prelogin) {
-		socket->Send(bytes.data(), bytes.size());
+		socket->Send(bytes.Data(), bytes.Size());
 		return;
 	}
-	for (idx_t at = 0; at < bytes.size(); at += HANDSHAKE_PAYLOAD) {
-		auto count = MinValue<idx_t>(HANDSHAKE_PAYLOAD, bytes.size() - at);
+	for (idx_t at = 0; at < bytes.Size(); at += HANDSHAKE_PAYLOAD) {
+		auto count = MinValue<idx_t>(HANDSHAKE_PAYLOAD, bytes.Size() - at);
 		auto length = count + TDS_PACKET_HEADER;
 		TdsWriter packet;
 		packet.WriteByte(static_cast<uint8_t>(TdsPacketType::PRELOGIN));
-		packet.WriteByte(at + count == bytes.size() ? TDS_STATUS_LAST : 0);
+		packet.WriteByte(at + count == bytes.Size() ? TDS_STATUS_LAST : 0);
 		packet.WriteByte(UnsafeNumericCast<uint8_t>(length >> 8));
 		packet.WriteByte(UnsafeNumericCast<uint8_t>(length & 0xFF));
 		packet.WriteUInt32(0);
-		packet.WriteBytes(bytes.data() + at, count);
+		packet.WriteBytes(bytes.Data() + at, count);
 		socket->Send(packet.bytes.data(), packet.bytes.size());
 	}
 }
@@ -151,17 +195,21 @@ void TdsChannel::ReceiveHandshake(bool inside_prelogin) {
 		bytes.resize(4096);
 		bytes.resize(socket->Receive(bytes.data(), bytes.size()));
 	}
-	BIO_write(incoming, bytes.data(), NumericCast<int>(bytes.size()));
+	incoming.Append(bytes.data(), bytes.size());
 }
 
 void TdsChannel::AcceptTls(TdsTlsContext &context, bool inside_prelogin) {
 	tls.reset(SSL_new(inside_prelogin ? context.inside_prelogin.get() : context.first.get()));
-	incoming = BIO_new(BIO_s_mem());
-	outgoing = BIO_new(BIO_s_mem());
-	if (!tls || !incoming || !outgoing) {
+	auto method = BufferMethod();
+	auto bio = tls && method ? BIO_new(method) : nullptr;
+	if (!bio) {
 		throw TdsDisconnect("no memory for TLS");
 	}
-	SSL_set_bio(tls.get(), incoming, outgoing);
+	BIO_set_data(bio, this);
+	BIO_set_init(bio, 1);
+	SSL_set_bio(tls.get(), bio, bio);
+	// between two requests OpenSSL needs no buffers either
+	SSL_set_mode(tls.get(), SSL_MODE_RELEASE_BUFFERS); // NOLINT: OpenSSL's macro casts
 	SSL_set_accept_state(tls.get());
 	while (true) {
 		ERR_clear_error();
@@ -172,9 +220,9 @@ void TdsChannel::AcceptTls(TdsTlsContext &context, bool inside_prelogin) {
 			auto text = ERR_reason_error_string(code);
 			reason = text ? text : "unknown";
 		}
-		auto answer = TakeEncrypted();
-		if (!answer.empty()) {
-			SendHandshake(answer, inside_prelogin);
+		if (outgoing.Size() > 0) {
+			SendHandshake(outgoing, inside_prelogin);
+			outgoing.Free();
 		}
 		if (result == 1) {
 			break;
@@ -224,34 +272,32 @@ void TdsChannel::Read(data_ptr_t buffer, idx_t size) {
 		}
 		auto received = socket->Receive(raw, sizeof(raw));
 		lock_guard<mutex> guard(tls_lock);
-		BIO_write(incoming, raw, UnsafeNumericCast<int>(received));
+		// TLS stops inside a record: what it has read goes, or the buffer would grow with the request
+		incoming.Drop(incoming_position);
+		incoming_position = 0;
+		incoming.Append(raw, received);
 	}
 }
 
-void TdsChannel::Write(const TdsBytes &bytes) {
-	if (bytes.empty()) {
+void TdsChannel::Write(const_data_ptr_t bytes, idx_t size) {
+	if (size == 0) {
 		return;
 	}
 	lock_guard<mutex> writing(write_lock);
 	if (!tls) {
-		socket->Send(bytes.data(), bytes.size());
+		socket->Send(bytes, size);
 		return;
 	}
-	// SSL_write takes an int, and what it encrypts waits in memory
-	for (idx_t position = 0; position < bytes.size();) {
-		auto count = MinValue<idx_t>(bytes.size() - position, 1ULL << 20);
-		TdsBytes encrypted;
-		{
-			lock_guard<mutex> guard(tls_lock);
-			ERR_clear_error();
-			if (SSL_write(tls.get(), bytes.data() + position, UnsafeNumericCast<int>(count)) <= 0) {
-				throw TdsDisconnect("the TLS stream is damaged");
-			}
-			encrypted = TakeEncrypted();
-		}
-		socket->Send(encrypted.data(), encrypted.size());
-		position += count;
+	std::unique_lock<mutex> guard(tls_lock);
+	const idx_t records = size / SSL3_RT_MAX_PLAIN_LENGTH + 1;
+	outgoing.Grow(outgoing.Size() + size + records * (SSL3_RT_HEADER_LENGTH + SSL3_RT_MAX_ENCRYPTED_OVERHEAD));
+	ERR_clear_error();
+	if (SSL_write(tls.get(), bytes, NumericCast<int>(size)) <= 0) {
+		throw TdsDisconnect("the TLS stream is damaged");
 	}
+	TdsBuffer encrypted(std::move(outgoing));
+	guard.unlock();
+	socket->Send(encrypted.Data(), encrypted.Size());
 }
 
 } // namespace door

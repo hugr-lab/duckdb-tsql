@@ -49,7 +49,7 @@ static Encoded RoundTrip(Connection &con, const string &sql, bool utf8 = true) {
 		if (chunk->size() == 0) {
 			break;
 		}
-		stream.WriteRows(*chunk, encoded.body);
+		stream.WriteRows(*chunk, encoded.body, Allocator::DefaultAllocator());
 	}
 	size_t used = 0;
 	Check(encoded.header[0] == 0x81, "COLMETADATA token: " + sql);
@@ -143,7 +143,7 @@ static void CheckRefused(Connection &con, const string &expression) {
 	vector<uint8_t> out {1, 2, 3};
 	try {
 		auto chunk = result->Fetch();
-		stream.WriteRows(*chunk, out);
+		stream.WriteRows(*chunk, out, Allocator::DefaultAllocator());
 		Check(false, expression + " has to be refused");
 	} catch (std::exception &) {
 		Check(out.size() == 3, expression + ": nothing of a refused row stays");

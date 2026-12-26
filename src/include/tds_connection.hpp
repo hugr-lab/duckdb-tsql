@@ -36,6 +36,7 @@ struct TdsDoorServices {
 	//! Decides about the clients. A door keeps the one it started with, or none
 	shared_ptr<TdsPlatform> platform;
 	idx_t login_timeout = 0;
+	TdsSizes sizes;
 	//! Connections that have not signed in yet
 	atomic<idx_t> before_login {0};
 	TdsPasswordChecks password_checks;
@@ -104,6 +105,10 @@ private:
 	//! While the client is signed in
 	optional<TdsClientInfo> info;
 	TdsLaneContext lane_context;
+	//! Counts the messages of the login
+	TdsCharge login_charge;
+	//! The packet being read
+	TdsBuffer packet;
 	//! One for each MARS session, or a single one
 	map<uint16_t, unique_ptr<TdsLane>> lanes;
 };

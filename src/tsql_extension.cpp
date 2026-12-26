@@ -116,8 +116,21 @@ void TsqlVersionFunction(DataChunk &args, ExpressionState &state, Vector &result
 
 } // namespace
 
+//! What DuckDB's code inside of a loadable extension allocates belongs into the heap of the DuckDB that loads it: that
+//! one is counted, purged and trimmed. Once in a process, and the copy's own allocator stays: memory taken from it
+//! before is given back to it
+static void UseAllocatorOf(const DBConfig &config) {
+	static const auto OWN = Allocator::DefaultAllocatorReference();
+	static const bool DONE = [&] {
+		Allocator::DefaultAllocatorReference() = config.default_allocator;
+		return true;
+	}();
+	(void)DONE;
+}
+
 static void LoadInternal(ExtensionLoader &loader) {
 	auto &config = DBConfig::GetConfig(loader.GetDatabaseInstance());
+	UseAllocatorOf(config);
 	DialectExtension::Register(config, make_shared_ptr<parser::TsqlDialect>());
 	DialectExtension::Register(
 	    config, make_shared_ptr<parser::TsqlDialect>(parser::TsqlDialect::NAME_QUOTED_IDENTIFIER_OFF, false));

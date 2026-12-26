@@ -111,6 +111,10 @@ unique_ptr<BaseSecret> CreateTsqlLogin(ClientContext &, CreateSecretInput &input
 
 } // namespace
 
+idx_t TsqlLoginMemory() {
+	return 128 * SCRYPT_R * (SCRYPT_N + SCRYPT_P); // RFC 7914
+}
+
 string MakeTsqlVerifier(const string &password) {
 	string salt(SALT_SIZE, '\0');
 	if (RAND_bytes(data_ptr_cast(&salt[0]), NumericCast<int>(salt.size())) != 1) {

@@ -122,20 +122,20 @@ string ExecOf(const QualifiedName &procedure) {
 }
 
 //! Its texts are nvarchar(n) as SQL Server's: the clients bind them with that length
-void WriteTable(const TdsTable &table, TdsAnswer &answer) {
+void WriteTable(const TdsTable &table, TdsAnswer &answer, Allocator &allocator) {
 	TdsRowStream encoder(table.types, table.names, false);
 	encoder.WriteHeader(answer.tokens.bytes);
 	for (idx_t from = 0; from < table.rows.size(); from += STANDARD_VECTOR_SIZE) {
 		const auto count = MinValue<idx_t>(STANDARD_VECTOR_SIZE, table.rows.size() - from);
 		DataChunk chunk;
-		chunk.Initialize(Allocator::DefaultAllocator(), table.types);
+		chunk.Initialize(allocator, table.types);
 		for (idx_t column = 0; column < table.types.size(); column++) {
 			for (idx_t row = 0; row < count; row++) {
 				chunk.data[column].Append(table.rows[from + row][column].DefaultCastAs(table.types[column]));
 			}
 		}
 		chunk.SetChildCardinality(count);
-		encoder.WriteRows(chunk, answer.tokens.bytes);
+		encoder.WriteRows(chunk, answer.tokens.bytes, allocator);
 	}
 	answer.tokens.WriteDone(TDS_DONE_MORE | TDS_DONE_COUNT, COMMAND_SELECT, table.rows.size(), TdsDone::IN_PROCEDURE);
 	answer.Flush();
@@ -325,6 +325,8 @@ uint32_t TdsWorker::PrepareCall(const TdsCall &call, optional<int32_t> &handle, 
 	RequireArgument(call, 1, "params");
 	prepared->variables = Variables(session.grammars, call, 1);
 	prepared->text = RequireText(call, 2, "stmt");
+	prepared->charge = TdsCharge(session.references->Memory());
+	session.references->Reserve(prepared->charge, prepared->text.capacity(), 0);
 	TdsValues values;
 	const bool executes = call.system_procedure == "sp_prepexec";
 	if (executes) {
@@ -526,7 +528,7 @@ void TdsWorker::ExecutePrepared(int32_t handle, const shared_ptr<const TdsPrepar
 			    place, statement_type, plan.begins_implicitly,
 			    [&](Connection &) {
 				    auto used = UsedValues(statement.GetNamedParameterMap(), *values);
-				    return statement.Submit(used);
+				    return statement.Submit(used, QueryParameters(place.duck->format));
 			    },
 			    answer);
 			answer.tokens.WriteDone(done.status | TDS_DONE_MORE, done.command, done.rows, TdsDone::IN_PROCEDURE);
@@ -590,7 +592,7 @@ void TdsWorker::DescribeResult(const string &text, const vector<parser::TsqlVari
 			WithText(text, [&] { Columns(*place.duck, std::move(statements[i]), types, names); });
 		}
 	}
-	WriteTable(DescribeTdsResult(types, names, utf8), answer);
+	WriteTable(DescribeTdsResult(types, names, utf8), answer, session.references->Memory()->counted);
 }
 
 void TdsWorker::DescribeParameters(const string &text, const vector<parser::TsqlVariable> &variables,
@@ -637,7 +639,7 @@ void TdsWorker::DescribeParameters(const string &text, const vector<parser::Tsql
 			}
 		}
 	}
-	WriteTable(DescribeTdsParameters(types, names), answer);
+	WriteTable(DescribeTdsParameters(types, names), answer, session.references->Memory()->counted);
 }
 
 } // namespace door

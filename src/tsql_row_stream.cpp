@@ -27,6 +27,7 @@ constexpr std::array<uint8_t, 5> UTF8_COLLATION_BYTES = {{0x09, 0x04, 0x00, 0x26
 //! char(n), nchar(n) and binary(n) beside the types of a changing length, which the codecs write
 constexpr uint8_t TOKEN_CHAR = 0xAF;
 constexpr uint8_t TOKEN_NCHAR = 0xEF;
+constexpr uint8_t TOKEN_NVARCHAR = 0xE7;
 constexpr uint8_t TOKEN_BINARY = 0xAD;
 
 LogicalType SentType(const LogicalType &type) {
@@ -170,36 +171,53 @@ void TdsRowStream::WriteHeader(vector<uint8_t> &out) const {
 	}
 }
 
-idx_t TdsRowStream::RowsThatFit(const DataChunk &chunk, idx_t from, idx_t size) const {
-	vector<unique_ptr<VectorIterator<string_t>>> texts;
-	for (auto &column : chunk.data) {
-		if (column.GetType().InternalType() == PhysicalType::VARCHAR) {
-			texts.push_back(make_uniq<VectorIterator<string_t>>(column));
+TdsRowPiece TdsRowStream::RowsThatFit(const DataChunk &chunk, idx_t from, idx_t size) const {
+	struct Text {
+		VectorIterator<string_t> values;
+		//! UTF-16 takes two bytes for a letter
+		idx_t factor;
+	};
+	vector<unique_ptr<Text>> texts;
+	// as the encoder estimates a row: it takes that much memory whatever the values are
+	idx_t width = 1;
+	for (idx_t i = 0; i < chunk.data.size(); i++) {
+		auto &column = columns->metadata[i];
+		if (column.IsSqlVariant()) {
+			width += 4 + 2 + 7 + 16;
+		} else if (column.IsPLPType()) {
+			width += 8 + 4 + 64 + 4;
+		} else if (column.IsVariableLengthUSHORT()) {
+			width += 2 + MinValue<idx_t>(column.max_length, 64);
+		} else {
+			width += 1 + column.max_length;
+		}
+		if (chunk.data[i].GetType().InternalType() == PhysicalType::VARCHAR) {
+			const auto token = columns->tokens[i];
+			const idx_t factor = token == TOKEN_NVARCHAR || token == TOKEN_NCHAR ? 2 : 1;
+			texts.push_back(unique_ptr<Text>(new Text {VectorIterator<string_t>(chunk.data[i]), factor}));
 		}
 	}
-	if (texts.empty()) {
-		return chunk.size() - from;
-	}
-	idx_t total = 0;
-	for (idx_t row = from; row < chunk.size(); row++) {
+	TdsRowPiece piece;
+	for (idx_t row = from; row < chunk.size() && piece.bytes < size; row++) {
+		auto bytes = width;
 		for (auto &text : texts) {
-			auto entry = (*text)[row];
-			total += entry.IsValid() ? entry.GetValue().GetSize() : 0;
+			auto entry = text->values[row];
+			bytes += entry.IsValid() ? entry.GetValue().GetSize() * text->factor : 0;
 		}
-		if (total >= size) {
-			return row - from + 1;
-		}
+		piece.oversized = piece.oversized || bytes > size;
+		piece.bytes += bytes;
+		piece.count++;
 	}
-	return chunk.size() - from;
+	return piece;
 }
 
-void TdsRowStream::WriteRows(DataChunk &chunk, vector<uint8_t> &out) {
+void TdsRowStream::WriteRows(DataChunk &chunk, vector<uint8_t> &out, Allocator &allocator) {
 	if (chunk.size() == 0) {
 		return;
 	}
 	DataChunk converted;
 	if (needs_cast) {
-		converted.Initialize(Allocator::DefaultAllocator(), wire_types, chunk.size());
+		converted.Initialize(allocator, wire_types, chunk.size());
 		for (idx_t i = 0; i < wire_types.size(); i++) {
 			TsqlTextInfo text;
 			TsqlBinaryInfo binary;

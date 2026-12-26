@@ -15,6 +15,9 @@ void RegisterTsqlLoginSecret(ExtensionLoader &loader);
 //! A salted scrypt hash that a password can be checked against: $scrypt$ln=14,r=8,p=5$<salt>$<hash>
 string MakeTsqlVerifier(const string &password);
 
+//! What a check of a password takes while it runs
+idx_t TsqlLoginMemory();
+
 //! CLAIMS of a secret
 using TdsClaims = vector<std::pair<string, vector<string>>>;
 

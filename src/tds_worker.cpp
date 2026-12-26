@@ -32,8 +32,6 @@ constexpr uint8_t ENVIRONMENT_COMMIT = 9;
 constexpr uint8_t ENVIRONMENT_ROLLBACK = 10;
 constexpr uint8_t ENVIRONMENT_RESET = 18;
 constexpr uint8_t ISOLATION_SERIALIZABLE = 4;
-//! Text of the rows encoded at once: a chunk of large values would be gigabytes
-constexpr idx_t PIECE_SIZE = 4ULL << 20;
 
 struct SqlServerError {
 	uint32_t number;
@@ -59,6 +57,8 @@ SqlServerError MapError(const ErrorData &error, StatementType statement) {
 		return {245, 16};
 	case ExceptionType::OUT_OF_RANGE:
 		return {8115, 16};
+	case ExceptionType::OUT_OF_MEMORY:
+		return {TdsError::NO_MEMORY, 17};
 	case ExceptionType::BINDER:
 		if (extra("error_subtype") == "COLUMN_NOT_FOUND") {
 			return {207, 16};
@@ -176,6 +176,20 @@ string TemporaryTable(const SQLStatement &statement) {
 }
 
 } // namespace
+
+void TdsAnswer::Reserve(BufferManager &buffers, idx_t size, bool refusable) {
+	auto &bytes = tokens.bytes;
+	const auto needed = bytes.size() + size;
+	if (needed <= bytes.capacity()) {
+		return;
+	}
+	if (refusable) {
+		charge.Reserve(buffers, needed);
+	} else {
+		charge.Set(needed);
+	}
+	bytes.reserve(needed);
+}
 
 //! The command in DONE, as SQL Server names it: a client skips the answer of SET and counts rows only outside SELECT
 uint16_t CommandOf(StatementType type) {
@@ -451,7 +465,8 @@ TdsWorker::Done TdsWorker::Dispatch(TdsRequest &request, TdsAnswer &answer) {
 			throw;
 		} catch (std::exception &ex) {
 			ErrorData error(ex);
-			throw TdsError(MapError(error, StatementType::TRANSACTION_STATEMENT).number, error.Message());
+			auto number = MapError(error, StatementType::TRANSACTION_STATEMENT).number;
+			throw TdsError(number, number == TdsError::NO_MEMORY ? TdsError::NO_MEMORY_TEXT : error.Message());
 		}
 	case TdsRequest::Kind::NOTHING:
 		return Done();
@@ -531,7 +546,8 @@ uint32_t TdsWorker::Try(TdsAnswer &answer, const std::function<void()> &run) {
 	} catch (std::exception &ex) {
 		ErrorData data(ex);
 		error = MapError(data, statement_type);
-		text = data.Message();
+		// DuckDB's own text names sizes and settings, which are not the client's business
+		text = error.number == TdsError::NO_MEMORY ? TdsError::NO_MEMORY_TEXT : data.Message();
 		if (session.platform) {
 			// DuckDB shows the place in the text it parsed, which is not the client's
 			text = text.substr(0, text.find("\n\nLINE "));
@@ -693,8 +709,9 @@ TdsWorker::Done TdsWorker::Statement(unique_ptr<SQLStatement> statement, const T
 	    place, type, begins_implicitly,
 	    [&](Connection &connection) {
 		    auto used = UsedValues(statement->named_param_map, values);
-		    return used.empty() ? connection.Submit(std::move(statement))
-		                        : connection.Submit(std::move(statement), used);
+		    const QueryParameters parameters(duck.format);
+		    return used.empty() ? connection.Submit(std::move(statement), parameters)
+		                        : connection.Submit(std::move(statement), used, parameters);
 	    },
 	    answer);
 	// after a cancel nobody knows whether it was created, and one from outside may have the same name
@@ -741,6 +758,7 @@ TdsWorker::Done TdsWorker::Rows(Place &place, Running &query, unique_ptr<QueryRe
 	Done done;
 	done.command = CommandOf(type);
 	auto &context = place.duck->Context();
+	auto &buffers = BufferManager::GetBufferManager(context);
 	ResultReader reader(std::move(result), type, place.IsShared());
 	const uint16_t count_status = OptionIsOn(context, "nocount") ? uint16_t(0) : TDS_DONE_COUNT;
 	if (reader.returns != StatementReturnType::QUERY_RESULT) {
@@ -766,9 +784,11 @@ TdsWorker::Done TdsWorker::Rows(Place &place, Running &query, unique_ptr<QueryRe
 		}
 		auto size = chunk->size();
 		for (idx_t from = 0; from < size && !answer.Cancelled();) {
-			auto count = encoder.RowsThatFit(*chunk, from, PIECE_SIZE);
+			const auto rows = encoder.RowsThatFit(*chunk, from, answer.PieceSize());
+			const auto count = rows.count;
+			answer.Reserve(buffers, rows.bytes, rows.oversized);
 			if (count == size) {
-				encoder.WriteRows(*chunk, answer.tokens.bytes);
+				encoder.WriteRows(*chunk, answer.tokens.bytes, session.references->Memory()->counted);
 			} else {
 				DataChunk piece;
 				piece.InitializeEmpty(reader.types);
@@ -777,7 +797,7 @@ TdsWorker::Done TdsWorker::Rows(Place &place, Running &query, unique_ptr<QueryRe
 					rows_of_piece.set_index(i, from + i);
 				}
 				piece.Slice(*chunk, rows_of_piece, count);
-				encoder.WriteRows(piece, answer.tokens.bytes);
+				encoder.WriteRows(piece, answer.tokens.bytes, session.references->Memory()->counted);
 			}
 			from += count;
 			done.rows += count;

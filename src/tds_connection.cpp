@@ -42,16 +42,12 @@ void TdsDoorServices::Log(const string &text) const {
 }
 
 void TdsConnection::SendMessage(const TdsBytes &body) {
-	vector<TdsBytes> packets;
+	TdsBuffer packets(services.references->Memory());
 	idx_t position = 0;
 	uint8_t packet_id = 1;
-	AppendTdsPackets(body, position, true, lane_context.packet_size, lane_context.spid, packet_id,
-	                 NumericLimits<idx_t>::Maximum(), packets);
-	TdsBytes bytes;
-	for (auto &packet : packets) {
-		bytes.insert(bytes.end(), packet.begin(), packet.end());
+	while (!AppendTdsPacket(body, position, true, lane_context.packet_size, lane_context.spid, packet_id, packets)) {
 	}
-	channel.Write(bytes);
+	channel.Write(packets.Data(), packets.Size());
 }
 
 //===--------------------------------------------------------------------===//
@@ -59,7 +55,9 @@ void TdsConnection::SendMessage(const TdsBytes &body) {
 //===--------------------------------------------------------------------===//
 
 TdsConnection::TdsConnection(TdsDoorServices &services_p, unique_ptr<TdsSocket> socket)
-    : services(services_p), channel(std::move(socket)), session(services.references), lane_context(channel, session) {
+    : services(services_p), channel(std::move(socket), services.references->Memory()),
+      session(services.references, services.sizes.answer_piece), lane_context(channel, session, services.sizes),
+      login_charge(services.references->Memory()), packet(services.references->Memory()) {
 	address = channel.Socket().PeerAddress();
 	lane_context.log = [this](const string &text) {
 		services.Log(address + ": " + text);
@@ -84,6 +82,7 @@ TdsBytes TdsConnection::ReadLoginMessage(TdsPacketType expected, idx_t limit) {
 		}
 		auto at = body.size();
 		body.resize(at + length - TDS_PACKET_HEADER);
+		login_charge.Set(body.capacity());
 		channel.Read(body.data() + at, length - TDS_PACKET_HEADER);
 		if (header[1] & TDS_STATUS_LAST) {
 			return body;
@@ -142,6 +141,8 @@ bool TdsConnection::CheckPassword(TdsLogin &login, TdsClaims &claims) {
 	};
 	services.password_checks.Begin(channel.Socket());
 	Turn turn {services.password_checks};
+	TdsCharge hashing(services.references->Memory());
+	hashing.Set(TsqlLoginMemory());
 	return session.CheckPassword(login.user, login.password, claims);
 }
 
@@ -250,6 +251,7 @@ void TdsConnection::SignIn() {
 void TdsConnection::Serve() {
 	try {
 		SignIn();
+		login_charge.Set(0);
 		signed_in = true;
 		services.before_login--;
 		ReadRequests();
@@ -318,16 +320,16 @@ void TdsConnection::ReadRequests() {
 	// a client may ask for MARS and never use it
 	lanes[0] = make_uniq<TdsLane>(lane_context, 0, false, 0);
 	while (true) {
-		TdsBytes packet(TDS_PACKET_HEADER);
-		packet[0] = first;
-		channel.Read(packet.data() + 1, TDS_PACKET_HEADER - 1);
-		idx_t length = idx_t(packet[2]) << 8 | packet[3];
+		packet.Resize(TDS_PACKET_HEADER);
+		packet.Data()[0] = first;
+		channel.Read(packet.Data() + 1, TDS_PACKET_HEADER - 1);
+		idx_t length = idx_t(packet.Data()[2]) << 8 | packet.Data()[3];
 		if (length < TDS_PACKET_HEADER) {
 			throw TdsDisconnect("a packet shorter than its header");
 		}
-		packet.resize(length);
-		channel.Read(packet.data() + TDS_PACKET_HEADER, length - TDS_PACKET_HEADER);
-		lanes[0]->Receive(packet);
+		packet.Resize(length);
+		channel.Read(packet.Data() + TDS_PACKET_HEADER, length - TDS_PACKET_HEADER);
+		lanes[0]->Receive(packet.Data(), length);
 		channel.Read(&first, 1);
 	}
 }
@@ -363,17 +365,17 @@ void TdsConnection::ReadFrame() {
 		}
 		return;
 	case SMP_DATA: {
-		TdsBytes packet(length - SMP_HEADER);
-		channel.Read(packet.data(), packet.size());
+		packet.Resize(length - SMP_HEADER);
+		channel.Read(packet.Data(), packet.Size());
 		if (!known) {
 			throw TdsDisconnect("data of an unknown MARS session");
 		}
-		if (packet.size() < TDS_PACKET_HEADER || (idx_t(packet[2]) << 8 | packet[3]) != packet.size()) {
+		if (packet.Size() < TDS_PACKET_HEADER || (idx_t(packet.Data()[2]) << 8 | packet.Data()[3]) != packet.Size()) {
 			throw TdsDisconnect("a frame that is not one packet");
 		}
 		entry->second->CheckSequence(sequence);
 		entry->second->OpenWindow(window);
-		entry->second->Receive(packet);
+		entry->second->Receive(packet.Data(), packet.Size());
 		return;
 	}
 	default:

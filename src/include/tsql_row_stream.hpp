@@ -24,6 +24,15 @@ struct TdsCollation {
 };
 
 //! DuckDB chunks to the TDS tokens of a result: COLMETADATA, then ROW. A column's codec follows from its type alone
+//! Rows that are encoded at once
+struct TdsRowPiece {
+	idx_t count = 0;
+	//! What they take encoded, about
+	idx_t bytes = 0;
+	//! One of the rows is larger than a piece should be
+	bool oversized = false;
+};
+
 class TdsRowStream {
 public:
 	//! utf8: the client acknowledged UTF8_SUPPORT; another one gets nvarchar, as from SQL Server
@@ -35,10 +44,11 @@ public:
 	//! Of every text
 	static TdsCollation Collation();
 	void WriteHeader(vector<uint8_t> &out) const;
-	//! How many rows from this one on hold about `size` bytes of text, at least one
-	idx_t RowsThatFit(const DataChunk &chunk, idx_t from, idx_t size) const;
-	//! All rows of the chunk, or none and an exception: half a row would break the stream
-	void WriteRows(DataChunk &chunk, vector<uint8_t> &out);
+	//! The rows from this one on that take about `size` bytes, at least one
+	TdsRowPiece RowsThatFit(const DataChunk &chunk, idx_t from, idx_t size) const;
+	//! All rows of the chunk, or none and an exception: half a row would break the stream. `allocator` is for the copy
+	//! of values SQL Server has no type for
+	void WriteRows(DataChunk &chunk, vector<uint8_t> &out, Allocator &allocator);
 
 private:
 	struct Columns;
