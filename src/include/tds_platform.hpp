@@ -215,7 +215,8 @@ public:
 	//! Who signed in: for SUSER_SNAME() and tsql_connections(). Asked once, right after Open
 	virtual string Name() = 0;
 
-	//! For each DuckDB connection the door opens for the client, before anything runs on it
+	//! For each DuckDB connection the door opens for the client, before anything runs on it. A session's settings are
+	//! set here, each time: a reset may open a new connection, which has nothing of the one before
 	virtual bool Bind(ClientContext &context, string &why) = 0;
 
 	//! Around each request; those of MARS sessions overlap. After false the client is disconnected, without EndUse
