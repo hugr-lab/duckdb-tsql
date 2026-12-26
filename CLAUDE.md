@@ -48,7 +48,7 @@ src/
   tsql_aggregate.cpp     # the results of SUM, AVG, COUNT in T-SQL's types, the order of uniqueidentifier (spec 007)
   tsql_number.cpp        # under a cast to a number: tsql_whole, tsql_number_text (spec 009)
   tsql_time.cpp          # around and under a cast to a time: tsql_time_scale, tsql_datetime, tsql_time (spec 009)
-  tsql_operators.cpp     # ^, the division of decimals, LIKE with [abc], SOUNDEX (spec 007)
+  tsql_operators.cpp     # ^, the division of decimals, LIKE with [abc], SOUNDEX, the rows of TOP n PERCENT (spec 007)
   tsql_binary.cpp        # TSQL_VARBINARY(n), TSQL_BINARY(n) and their casts (spec 007)
   tsql_types.cpp         # MSSQL_VARCHAR(n), TSQL_[N]VARCHAR(n), TSQL_[N]CHAR(n): casts and common types; tsql_length
   tsql_variables.cpp     # the types and checks of the declarations beside a text

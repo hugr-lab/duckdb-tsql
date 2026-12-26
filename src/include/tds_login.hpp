@@ -18,6 +18,10 @@ string MakeTsqlVerifier(const string &password);
 //! What a check of a password takes while it runs
 idx_t TsqlLoginMemory();
 
+//! Has DuckDB read its secrets, which it otherwise does at the first login: by then it may have no access to files.
+//! For a statement that runs, whose transaction it uses
+void LoadTsqlLogins(ClientContext &context);
+
 //! Whether a tsql_login secret lets this login in. An unknown login costs the same work as a known one
 bool CheckTsqlLogin(ClientContext &context, const string &user, const string &password);
 

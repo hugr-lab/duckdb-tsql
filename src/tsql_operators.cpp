@@ -15,6 +15,8 @@
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "utf8proc_wrapper.hpp"
 
+#include <cmath>
+
 namespace duckdb {
 namespace tsql {
 
@@ -477,6 +479,27 @@ void SoundexFunction(DataChunk &args, ExpressionState &, Vector &result) {
 	});
 }
 
+//===--------------------------------------------------------------------===//
+// TOP n PERCENT
+//===--------------------------------------------------------------------===//
+
+//! How many of the rows TOP takes. In the order SQL Server computes it: 14.8 percent of 750 are 111, not 112
+void TopPercentFunction(DataChunk &args, ExpressionState &, Vector &result) {
+	auto given = args.data[1].Validity();
+	for (idx_t i = 0; i < args.size(); i++) {
+		if (!given.IsValid(i)) {
+			throw InvalidInputException("A TOP or FETCH clause contains an invalid value.");
+		}
+	}
+	BinaryExecutor::Execute<int64_t, double, int64_t>(
+	    args.data[0], args.data[1], result, args.size(), [](int64_t rows, double percent) {
+		    if (!(percent >= 0 && percent <= 100)) {
+			    throw OutOfRangeException("Percent values must be between 0 and 100.");
+		    }
+		    return static_cast<int64_t>(std::ceil(percent * static_cast<double>(rows) / 100));
+	    });
+}
+
 ScalarFunction Replaced(vector<LogicalType> arguments, function_bind_expression_t bind) {
 	ScalarFunction function(std::move(arguments), LogicalType::ANY, NotReplaced);
 	function.SetResolveTypesCallback(ResolveSame);
@@ -513,6 +536,12 @@ void RegisterTsqlOperators(ExtensionLoader &loader) {
 	escaped.SetCollationHandling(FunctionCollationHandling::PUSH_COMBINABLE_COLLATIONS);
 	like.AddFunction(std::move(escaped));
 	loader.RegisterFunction(std::move(like));
+
+	ScalarFunction percent("tsql_top_percent", {LogicalType::BIGINT, LogicalType::DOUBLE}, LogicalType::BIGINT,
+	                       TopPercentFunction);
+	percent.SetFallible();
+	percent.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
+	loader.RegisterFunction(std::move(percent));
 
 	TsqlTextInfo code;
 	code.length = 4;

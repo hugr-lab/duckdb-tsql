@@ -20,6 +20,8 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/client_context_state.hpp"
 #include "duckdb/main/connection_manager.hpp"
+#include "duckdb/main/secret/secret_manager.hpp"
+#include "duckdb/main/secret/secret_storage.hpp"
 #include "duckdb/parser/grammar_extension.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/peg/compiled_grammar.hpp"
@@ -3413,6 +3415,69 @@ static bool LogSays(Server &server, const string &text) {
 	return false;
 }
 
+//! Secrets that cannot be read
+class BrokenSecrets : public TransactionSecretStorage {
+public:
+	BrokenSecrets() : TransactionSecretStorage("broken") {
+	}
+	SecretMatch LookupSecret(const string &, const string &, optional_ptr<CatalogTransaction>) override {
+		throw IOException("the secrets are gone");
+	}
+};
+
+static void TestSecrets() {
+	const string directory = "tsql_door_test_persistent";
+	const string refusal = "Login failed for user 'reader'.";
+	auto sign_in = [](uint16_t port, const string &password) {
+		LoginOptions options;
+		options.password = password;
+		Client client(port);
+		return client.SignIn(options);
+	};
+	auto files = FileSystem::CreateLocal();
+	auto remove = [&] {
+		if (files->DirectoryExists(directory)) {
+			files->RemoveDirectory(directory);
+		}
+	};
+	remove();
+	auto open = [&](const string &setup) {
+		auto server = make_uniq<Server>();
+		// the server has read its secrets by now: another database, as after a restart
+		server->Stop();
+		server->con.reset();
+		server->db = make_uniq<DuckDB>(nullptr);
+		server->db->LoadStaticExtension<CoreFunctionsExtension>();
+#ifdef TSQL_TEST_ICU
+		server->db->LoadStaticExtension<IcuExtension>();
+#endif
+		server->db->LoadStaticExtension<TestedExtension>();
+		server->con = make_uniq<Connection>(*server->db);
+		Run(*server->con, "SET memory_limit = '2GB'");
+		Run(*server->con, "SET secret_directory = '" + directory + "'");
+		if (!setup.empty()) {
+			Run(*server->con, setup);
+		}
+		server->Serve();
+		return server;
+	};
+	open("CREATE PERSISTENT SECRET kept (TYPE tsql_login, USER 'reader', PASSWORD 'kept-word')");
+	{
+		auto server = open("CALL enable_logging(level := 'warning')");
+		Run(*server->con, "SET enable_external_access = false");
+		Check(sign_in(server->port, "kept-word").login_ack, "a secret of an earlier process, without access to files");
+		auto wrong = sign_in(server->port, "pass-word");
+		Check(wrong.errors == vector<uint32_t> {18456} && wrong.error_text == refusal, "and another password");
+
+		SecretManager::Get(*server->db->instance).LoadSecretStorage(make_uniq<BrokenSecrets>());
+		auto broken = sign_in(server->port, "kept-word");
+		Check(!broken.login_ack && broken.errors == vector<uint32_t> {18456} && broken.error_text == refusal,
+		      "secrets that cannot be read are a refusal");
+		Check(LogSays(*server, "the secrets cannot be read: the secrets are gone"), "whose reason is in the log");
+	}
+	remove();
+}
+
 static void TestPlatform() {
 	using texts = vector<string>;
 	using numbers = vector<uint32_t>;
@@ -4407,6 +4472,7 @@ int main(int argc, char **argv) {
 #else
 	const vector<std::pair<const char *, void (*)()>> tests = {{"verifier", TestVerifier},
 	                                                           {"login", TestLogin},
+	                                                           {"secrets", TestSecrets},
 	                                                           {"passwords", TestPasswords},
 	                                                           {"connections", TestConnections},
 	                                                           {"platform", TestPlatform},
