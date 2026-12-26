@@ -56,7 +56,7 @@ public:
 		return beside;
 	}
 	void Wake() override;
-	void Yield(std::chrono::milliseconds patience) override;
+	void YieldPlace(std::chrono::milliseconds patience) override;
 	idx_t BytesHeld() const override;
 	std::chrono::milliseconds Unread() const override;
 
@@ -88,7 +88,7 @@ public:
 
 	//! Of the thread that runs the request
 	TdsUsed used;
-	//! The request was cut short by Yield, and the client knows
+	//! The request was cut short by YieldPlace, and the client knows
 	bool cut = false;
 	bool told = false;
 	//! Of the thread that sends the answer

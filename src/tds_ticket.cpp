@@ -164,7 +164,7 @@ void TdsRequestTicket::Wait(std::chrono::milliseconds time) {
 	}
 }
 
-void TdsRequestTicket::Yield(std::chrono::milliseconds patience_p) {
+void TdsRequestTicket::YieldPlace(std::chrono::milliseconds patience_p) {
 	lock_guard<mutex> guard(worker_lock);
 	if (!worker) {
 		return;

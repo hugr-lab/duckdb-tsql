@@ -3608,7 +3608,7 @@ static void TestQueue() {
 		Check(first->Kind() == TdsRequestKind::BATCH && !first->InTransaction() && !first->BesideAnother(),
 		      "what the platform learns of it");
 		first->Wake();
-		first->Yield(none);
+		first->YieldPlace(none);
 		Check(first->BytesHeld() == 0 && client.Batch("SELECT 1::INTEGER AS x SELECT 2::INTEGER AS x").rows == 2,
 		      "a ticket whose request is over does nothing");
 		Check(toy->Tickets() == 2, "a batch takes one place, whatever is in it");
@@ -3692,7 +3692,7 @@ static void TestQueue() {
 		Check(Becomes([&] { return unread->Unread() > std::chrono::milliseconds(50); }), "nobody reads");
 		Check(unread->BytesHeld() > 100000 && numbers_now().bytes_held >= unread->BytesHeld(),
 		      "what is held for it: " + to_string(unread->BytesHeld()));
-		unread->Yield(std::chrono::seconds(60));
+		unread->YieldPlace(std::chrono::seconds(60));
 		auto cut = client.ReadAnswer();
 		Check(cut.errors == numbers {50000} && cut.rows < 100000 &&
 		          StringUtil::Contains(cut.error_text, "other requests wait"),
@@ -3707,14 +3707,14 @@ static void TestQueue() {
 		std::this_thread::sleep_for(std::chrono::milliseconds(100));
 		Check(running->Unread() == none, "a query that computes waits for nobody");
 		Check(Seconds([&] {
-			      running->Yield(none);
+			      running->YieldPlace(none);
 			      Check(client.ReadAnswer().errors == numbers {50000}, "yields too");
 		      }) < 5,
 		      "soon");
 		toy->admission = TdsAdmission::WAIT;
 		before = toy->Tickets();
 		client.SendBatch("SELECT 1 AS x");
-		toy->Ticket(before)->Yield(none);
+		toy->Ticket(before)->YieldPlace(none);
 		Check(client.ReadAnswer().errors == numbers {50000}, "and one that waits");
 		toy->admission = TdsAdmission::READY;
 		Check(client.Batch("SELECT x FROM sales.o WHERE x = 7").values == texts {"7"}, "the client stays");
@@ -3729,7 +3729,7 @@ static void TestQueue() {
 		client.SendBatch(LARGE_ANSWER);
 		auto unread = toy->Ticket(before);
 		Check(Becomes([&] { return unread->Unread() > none; }), "nobody reads");
-		unread->Yield(std::chrono::milliseconds(300));
+		unread->YieldPlace(std::chrono::milliseconds(300));
 		Check(toy->Ends(2).size() == 2 && toy->Ends(2).back() == TdsSessionEnd::PLATFORM, "it is disconnected");
 		Check(toy->LastUsed().outcome == TdsOutcome::YIELDED && LogSays(server, "the client does not read"),
 		      "and the log says so");
@@ -3750,7 +3750,7 @@ static void TestQueue() {
 		first->Wake();
 		Check(mars.ReadAnswer(1).values == texts {"7"} && second->BesideAnother(), "the second one is asked at once");
 		Check(Becomes([&] { return first->Unread() > none; }), "the first one waits for its reader");
-		first->Yield(std::chrono::seconds(60));
+		first->YieldPlace(std::chrono::seconds(60));
 		Check(mars.ReadAnswer(0).errors == numbers {50000}, "yields");
 		Check(mars.Batch(0, "SELECT x FROM sales.o WHERE x = 7").values == texts {"7"}, "and goes on");
 		toy->beside_passes = false;
@@ -3791,7 +3791,7 @@ static void TestQueue() {
 	Check(platform->Ends(1) == vector<TdsSessionEnd> {TdsSessionEnd::STOPPED} && platform->left.size() == 1 &&
 	          platform->AllWrong().empty(),
 	      "the database was closed: " + platform->AllWrong());
-	platform->Ticket(0)->Yield(none);
+	platform->Ticket(0)->YieldPlace(none);
 	kept->Wake();
 	Check(!platform->doors[0]->Read().open, "its door can still be read");
 }

@@ -166,7 +166,7 @@ statements in it take none.
   What a session may use (`operator_memory_limit`) the platform reads from its connection. Order, priorities, the time limit and all numbers are the platform's.
 - A refusal ends the request with error 40501, class 17, and the platform's reason: Azure's number for a busy service, after which libraries try
   again. It ends neither the connection nor the open transaction. What a platform throws is a refusal too, but its text goes to the log only.
-- `ticket.Yield(patience)`: the platform asks for the place of an answer its client does not read. The door interrupts the query and ends the
+- `ticket.YieldPlace(patience)`: the platform asks for the place of an answer its client does not read. The door interrupts the query and ends the
   answer with error 50000, as when the query fails half way; if the client still reads nothing for the time given, it is disconnected. The door looks five
   times a second. A value that is on its way is sent to its end first, since TDS cannot break one off.
 

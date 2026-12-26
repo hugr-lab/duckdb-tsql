@@ -140,7 +140,8 @@ public:
 	virtual void Wake() = 0;
 	//! The place is wanted back. The query is interrupted, and its answer ends with an error. A client that then reads
 	//! nothing for that long is disconnected
-	virtual void Yield(std::chrono::milliseconds patience) = 0;
+	//! (Yield is a macro of Windows)
+	virtual void YieldPlace(std::chrono::milliseconds patience) = 0;
 
 	//! What the door holds in memory for the request now
 	virtual idx_t BytesHeld() const = 0;
