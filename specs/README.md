@@ -56,3 +56,4 @@ A fix or a small change needs no spec of its own: it updates the spec whose beha
 | [009](009-conversions/spec.md) | conversions as SQL Server does them: whole numbers, texts, the precision of times | accepted |
 | [010](010-memory/spec.md) | the door's memory and speed, and the places for a platform's queue and metrics | implemented |
 | [011](011-platform-sign-in/spec.md) | a platform signs clients in: acl's users and Entra tokens | accepted |
+| [012](012-embedding/spec.md) | tsql built into another extension: duckdb-acl, hugr-node | accepted |
