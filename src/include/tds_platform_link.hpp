@@ -28,6 +28,10 @@ public:
 	TdsPlatformLink(const TdsPlatformLink &) = delete;
 	TdsPlatformLink &operator=(const TdsPlatformLink &) = delete;
 
+	static bool TakesTokens(TdsPlatform &platform);
+	//! False when a client without a token cannot get one
+	static bool TokenSource(TdsPlatform &platform, const string &login, TdsTokenSource &source, string &why);
+
 public:
 	//! Who signed in
 	const string &Name() const {

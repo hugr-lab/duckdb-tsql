@@ -19,6 +19,7 @@ constexpr uint8_t TOKEN_RETURNSTATUS = 0x79;
 constexpr uint8_t TOKEN_RETURNVALUE = 0xAC;
 constexpr uint8_t TYPE_INTN = 0x26;
 
+constexpr uint8_t TOKEN_FEDAUTHINFO = 0xEE;
 constexpr uint8_t FEATURE_FEDAUTH = 0x02;
 constexpr uint8_t FEATURE_UTF8_SUPPORT = 0x0A;
 constexpr uint8_t FEATURE_END = 0xFF;
@@ -28,7 +29,13 @@ constexpr uint8_t PRELOGIN_ENCRYPTION = 1;
 constexpr uint8_t PRELOGIN_INSTANCE = 2;
 constexpr uint8_t PRELOGIN_THREAD = 3;
 constexpr uint8_t PRELOGIN_MARS = 4;
+constexpr uint8_t PRELOGIN_FEDAUTHREQUIRED = 6;
 constexpr uint8_t PRELOGIN_END = 0xFF;
+//! How a client signs in by token: it has one, or it gets one where the server says
+constexpr uint8_t LIBRARY_SECURITY_TOKEN = 1;
+constexpr uint8_t LIBRARY_MSAL = 2;
+constexpr uint8_t INFO_AUTHORITY = 1;
+constexpr uint8_t INFO_RESOURCE = 2;
 
 //! The longest message text that fits its token, in UTF-16 units
 constexpr idx_t MAX_MESSAGE_UNITS = 4000;
@@ -207,12 +214,39 @@ void TdsWriter::WriteLoginAck(uint32_t tds_version) {
 	WriteToken(TOKEN_LOGINACK, body);
 }
 
-void TdsWriter::WriteUtf8Ack() {
+void TdsWriter::WriteFeatures(bool federated, bool utf8) {
+	if (!federated && !utf8) {
+		return;
+	}
 	WriteByte(TOKEN_FEATUREEXTACK);
-	WriteByte(FEATURE_UTF8_SUPPORT);
-	WriteUInt32(1);
-	WriteByte(1);
+	if (federated) {
+		WriteByte(FEATURE_FEDAUTH);
+		WriteUInt32(0);
+	}
+	if (utf8) {
+		WriteByte(FEATURE_UTF8_SUPPORT);
+		WriteUInt32(1);
+		WriteByte(1);
+	}
 	WriteByte(FEATURE_END);
+}
+
+void TdsWriter::WriteTokenSource(const string &authority, const string &resource) {
+	auto first = tds::encoding::Utf16LEEncode(authority);
+	auto second = tds::encoding::Utf16LEEncode(resource);
+	const idx_t start = sizeof(uint32_t) + 2 * (1 + 2 * sizeof(uint32_t));
+	WriteByte(TOKEN_FEDAUTHINFO);
+	WriteUInt32(NumericCast<uint32_t>(start + first.size() + second.size()));
+	WriteUInt32(2);
+	// the places count from the number of the entries
+	WriteByte(INFO_AUTHORITY);
+	WriteUInt32(NumericCast<uint32_t>(first.size()));
+	WriteUInt32(NumericCast<uint32_t>(start));
+	WriteByte(INFO_RESOURCE);
+	WriteUInt32(NumericCast<uint32_t>(second.size()));
+	WriteUInt32(NumericCast<uint32_t>(start + first.size()));
+	WriteBytes(first.data(), first.size());
+	WriteBytes(second.data(), second.size());
 }
 
 void TdsWriter::WriteDone(uint16_t status, uint16_t command, uint64_t rows, TdsDone token) {
@@ -279,20 +313,25 @@ TdsPrelogin TdsPrelogin::Parse(const TdsBytes &message) {
 			result.encryption = static_cast<TdsEncryption>(value.ReadByte() & 0x03);
 		} else if (option == PRELOGIN_MARS) {
 			result.mars = value.ReadByte() == 1;
+		} else if (option == PRELOGIN_FEDAUTHREQUIRED) {
+			result.federated = value.ReadByte() == 1;
 		}
 	}
 }
 
-TdsBytes TdsPrelogin::Answer(TdsEncryption encryption, bool mars) {
+TdsBytes TdsPrelogin::Answer(TdsEncryption encryption, bool mars, bool federated) {
 	struct Option {
 		uint8_t type;
 		TdsBytes value;
 	};
-	const vector<Option> options {{PRELOGIN_VERSION, {16, 0, 0x03, 0xE8, 0, 0}},
-	                              {PRELOGIN_ENCRYPTION, {static_cast<uint8_t>(encryption)}},
-	                              {PRELOGIN_INSTANCE, {0}},
-	                              {PRELOGIN_THREAD, {}},
-	                              {PRELOGIN_MARS, {static_cast<uint8_t>(mars)}}};
+	vector<Option> options {{PRELOGIN_VERSION, {16, 0, 0x03, 0xE8, 0, 0}},
+	                        {PRELOGIN_ENCRYPTION, {static_cast<uint8_t>(encryption)}},
+	                        {PRELOGIN_INSTANCE, {0}},
+	                        {PRELOGIN_THREAD, {}},
+	                        {PRELOGIN_MARS, {static_cast<uint8_t>(mars)}}};
+	if (federated) {
+		options.push_back({PRELOGIN_FEDAUTHREQUIRED, {1}});
+	}
 	TdsWriter header;
 	TdsWriter values;
 	idx_t offset = options.size() * 5 + 1;
@@ -354,7 +393,30 @@ string ReadLoginPassword(const TdsBytes &message) {
 	return password;
 }
 
+//! A length in bytes, then UTF-16
+string ReadToken(TdsReader &reader) {
+	auto size = reader.ReadUInt32();
+	if (size % 2 != 0) {
+		throw TdsDisconnect("a token of half a character");
+	}
+	return reader.ReadText(size / 2);
+}
+
 } // namespace
+
+string TdsLogin::ParseToken(const TdsBytes &message) {
+	TdsReader reader(message);
+	// not in one expression: C++ leaves open which side is read first
+	const idx_t length = reader.ReadUInt32();
+	if (length != reader.Remaining()) {
+		throw TdsDisconnect("FEDAUTH_TOKEN has another length than it says");
+	}
+	auto token = ReadToken(reader);
+	if (reader.Remaining() != 0) {
+		throw TdsDisconnect("FEDAUTH_TOKEN with a nonce that the door did not ask for");
+	}
+	return token;
+}
 
 TdsLogin TdsLogin::Parse(const TdsBytes &message) {
 	TdsReader reader(message);
@@ -380,8 +442,18 @@ TdsLogin TdsLogin::Parse(const TdsBytes &message) {
 			if (feature == FEATURE_END) {
 				break;
 			}
-			features.Skip(features.ReadUInt32());
-			login.federated = login.federated || feature == FEATURE_FEDAUTH;
+			const auto size = features.ReadUInt32();
+			TdsReader data(features.ReadBytes(size), size);
+			if (feature == FEATURE_FEDAUTH) {
+				const auto options = data.ReadByte();
+				login.federated = true;
+				login.federated_echo = (options & 1) != 0;
+				if (options >> 1 == LIBRARY_SECURITY_TOKEN) {
+					login.token = ReadToken(data);
+				} else {
+					login.needs_token = options >> 1 == LIBRARY_MSAL;
+				}
+			}
 			login.utf8 = login.utf8 || feature == FEATURE_UTF8_SUPPORT;
 		}
 	}

@@ -20,7 +20,8 @@ export GOWORK=off PYTHONDONTWRITEBYTECODE=1
 
 [ -x "$work/venv/bin/python" ] || python3 -m venv "$work/venv"
 "$work/venv/bin/pip" install --quiet --disable-pip-version-check -r "$here/requirements.txt"
-(cd "$here/go" && go build -o "$work/go-client" . && go build -o "$work/go-load" ./load)
+(cd "$here/go" && go build -o "$work/go-client" . && go build -o "$work/go-load" ./load &&
+	go build -o "$work/go-token" ./token)
 [ -x "$work/sqlcmd-$SQLCMD" ] ||
 	{ GOBIN="$work" go install "github.com/microsoft/go-sqlcmd/cmd/modern@$SQLCMD" && mv "$work/modern" "$work/sqlcmd-$SQLCMD"; }
 
@@ -83,4 +84,21 @@ for expected in "$here"/expected/*.txt; do
 	fi
 done
 "$work/go-load" 127.0.0.1 "$port" reader 250 5 || status=1
+
+# a sign-in by token needs a platform: the C++ test's
+door_test="$root/build/release/extension/tsql/tsql_door_test"
+[ -x "$door_test" ] || { echo "clients: no door test at $door_test" >&2; exit 1; }
+mkfifo "$tmp/toy"
+(cd "$tmp" && exec "$door_test" --serve a-password a.test.token <"$tmp/toy" >"$tmp/toy.log" 2>&1) & toy=$!
+exec 4>"$tmp/toy"
+port=
+for _ in $(seq 100); do
+	port="$(sed -n 's|.*tds://127.0.0.1:\([0-9]*\).*|\1|p' "$tmp/toy.log")"
+	[ -z "$port" ] || break
+	sleep 0.1
+done
+"$work/go-token" 127.0.0.1 "$port" a.test.token || status=1
+"$work/venv/bin/python" "$here/odbc_token.py" 127.0.0.1 "$port" a.test.token || status=1
+exec 4>&-
+wait "$toy" || { cat "$tmp/toy.log" >&2; status=1; }
 exit $status

@@ -59,7 +59,7 @@ struct TdsTokenSource {
 enum class TdsSignIn : uint8_t { OPEN, REFUSED, BUSY };
 
 class TdsPlatform {
-	//! Whether clients may present tokens at all. Asked at every PRELOGIN
+	//! Whether clients may present tokens. Asked for each connection
 	virtual bool TakesTokens() { return false; }
 	//! For a client that has no token yet. `login` helps to choose among several issuers. False: it has to bring one
 	virtual bool TokenSource(const string &login, TdsTokenSource &source, string &why) { return false; }
@@ -88,9 +88,13 @@ class TdsPlatformSession {
   resource, and sends it as FEDAUTH_TOKEN. This is how SSMS, `sqlcmd -G`, a service principal and a managed identity work. The drivers for .NET, Java
   and Go take the resource from the server in all these modes (read in their sources, December 2026); a linked server with a service principal did on
   the bench. With a managed identity a linked server was not tried.
-- The nonce of PRELOGIN has to come back with the token. FEATUREEXTACK confirms FEDAUTH.
+- No nonce: MS-TDS lets a client offer one in PRELOGIN, but the drivers for .NET and Java send none with a token (read in their sources), so
+  the door never answers one, and refuses a token that comes with it. TLS keeps a token from being replayed off the wire.
+- PRELOGIN goes before TLS, where anyone could change it. The client repeats in LOGIN7 what it was answered, and the door compares.
+- FEATUREEXTACK confirms FEDAUTH.
 - `tsql_login_timeout` bounds the time a client keeps the door waiting. A person who types a password and a second factor needs longer than its 15 s, so
-  the wait for FEDAUTH_TOKEN has a setting of its own, `tsql_token_timeout`. A connection in it counts as one that has not signed in.
+  the wait for FEDAUTH_TOKEN has a setting of its own, `tsql_token_timeout`. The default is 300 s. Those
+  who wait do not take the places of others that sign in, and are at most half of `tsql_max_connections`; the next one gets `BUSY`.
 - A connection outlives its token: TDS cannot bring a new one. What ends it is the platform (`Ended`).
 
 ### MARS: one sign-in, one session
@@ -126,18 +130,19 @@ Not part of this repository; the contract was drawn along what acl has.
 ## Testing
 
 - The C++ door tests with the toy platform: a password and a token reach it as sent; `tsql_login` is not read beside it; a token in LOGIN7 and one after
-  FEDAUTHINFO; a wrong nonce, no token source, a token too large, one that never comes; refused, busy, thrown; nothing secret in the log.
+  FEDAUTHINFO; a nonce, no token source, a token too large, one that never comes; refused, busy, thrown; nothing secret in the log.
 - MARS there: several sessions at once make one `Open`, each DuckDB connection is bound to that session, also after the token's expiry and after a reset;
   an ended session stops all of them; `Close` comes once.
 - Without a platform: a token is refused, `tsql_login` works as before.
-- The real drivers against the toy platform with a token made by the test: go-mssqldb and ODBC in CI.
+- The real drivers against the toy platform with a token made by the test, in CI: go-mssqldb with a token and after FEDAUTHINFO, Microsoft's ODBC
+  driver with a token.
 - By hand, with the owner's go-ahead since it needs Entra: SSMS, `sqlcmd -G`, a linked server with a service principal and with a managed identity,
   Power BI. Which audience Power BI asks for is not known; if it is only Azure SQL's, it signs in with a password.
 
 ## Steps
 
 1. The contract, and passwords to the platform. **Built.**
-2. Tokens.
+2. Tokens. **Built.**
 3. The clients with Entra.
 
 ## Alternatives considered

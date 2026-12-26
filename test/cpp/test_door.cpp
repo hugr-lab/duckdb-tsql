@@ -114,6 +114,11 @@ struct LoginOptions {
 	uint32_t packet_size = 4096;
 	bool mars = false;
 	bool utf8 = true;
+	//! A sign-in by token: how the client gets it (1: it has one, 2: where the door says), and what it was told
+	uint8_t library = 0;
+	string token;
+	bool asks_for_tokens = true;
+	bool lies_about_it = false;
 };
 
 //! What the answer consists of
@@ -141,6 +146,8 @@ struct Answer {
 	vector<string> values;
 	bool login_ack = false;
 	bool utf8 = false;
+	//! Its token was taken
+	bool federated = false;
 	//! The transaction that began, and the one that ended
 	uint64_t begun = 0;
 	uint64_t ended = 0;
@@ -241,9 +248,15 @@ static Answer ParseAnswer(const TdsBytes &body) {
 			answer.login_ack = true;
 			break;
 		case 0xAE:
-			Check(reader.ReadByte() == 0x0A && reader.ReadUInt32() == 1, "only UTF8_SUPPORT is acknowledged");
-			answer.utf8 = reader.ReadByte() == 1;
-			Check(reader.ReadByte() == 0xFF, "FEATUREEXTACK ends");
+			for (auto feature = reader.ReadByte(); feature != 0xFF; feature = reader.ReadByte()) {
+				if (feature == 0x02) {
+					Check(reader.ReadUInt32() == 0, "the token is acknowledged without data");
+					answer.federated = true;
+					continue;
+				}
+				Check(feature == 0x0A && reader.ReadUInt32() == 1, "only UTF8_SUPPORT is acknowledged besides");
+				answer.utf8 = reader.ReadByte() == 1;
+			}
 			break;
 		case 0x81: {
 			columns.resize(reader.ReadUInt16());
@@ -396,6 +409,8 @@ public:
 	unique_ptr<TdsSocket> socket;
 	//! The open transaction, which every request names
 	uint64_t descriptor = 0;
+	//! The door takes tokens
+	bool federated = false;
 
 public:
 	void SendPacket(uint8_t type, const TdsBytes &body, uint8_t status = TDS_STATUS_LAST) {
@@ -531,6 +546,20 @@ public:
 			tail.WriteUInt32(1);
 			tail.WriteByte(1);
 		}
+		if (options.library != 0) {
+			const bool told = options.asks_for_tokens != options.lies_about_it;
+			auto token = tds::encoding::Utf16LEEncode(options.token);
+			const bool has_token = options.library == 1;
+			tail.WriteByte(0x02);
+			tail.WriteUInt32(static_cast<uint32_t>(has_token ? 5 + token.size() : 2));
+			tail.WriteByte(static_cast<uint8_t>(options.library << 1 | (told ? 1 : 0)));
+			if (has_token) {
+				tail.WriteUInt32(static_cast<uint32_t>(token.size()));
+				tail.WriteBytes(token.data(), token.size());
+			} else {
+				tail.WriteByte(1);
+			}
+		}
 		tail.WriteByte(0xFF);
 
 		TdsWriter message;
@@ -554,9 +583,36 @@ public:
 		return message.bytes;
 	}
 
-	static TdsBytes PreloginMessage(uint8_t encryption, bool mars) {
-		auto message = TdsPrelogin::Answer(static_cast<TdsEncryption>(encryption), mars);
-		return message;
+	static TdsBytes PreloginMessage(uint8_t encryption, bool mars, bool federated = false) {
+		return TdsPrelogin::Answer(static_cast<TdsEncryption>(encryption), mars, federated);
+	}
+	static TdsBytes TokenMessage(const string &token, const TdsBytes &nonce = TdsBytes()) {
+		auto encoded = tds::encoding::Utf16LEEncode(token);
+		TdsWriter message;
+		message.WriteUInt32(static_cast<uint32_t>(4 + encoded.size() + nonce.size()));
+		message.WriteUInt32(static_cast<uint32_t>(encoded.size()));
+		message.WriteBytes(encoded.data(), encoded.size());
+		message.WriteBytes(nonce);
+		return message.bytes;
+	}
+	//! What the door answered to a sign-in without a token: the authority and the resource
+	vector<string> TokenSource(const LoginOptions &options) {
+		Prepare(options);
+		SendPacket(16, LoginMessage(options));
+		auto body = ReadMessage();
+		TdsReader reader(body);
+		const auto kind = reader.ReadByte();
+		const idx_t length = reader.ReadUInt32();
+		Check(kind == 0xEE && length == reader.Remaining(), "FEDAUTHINFO");
+		auto start = body.size() - reader.Remaining();
+		vector<string> result;
+		auto count = reader.ReadUInt32();
+		for (uint32_t i = 0; i < count; i++) {
+			Check(reader.ReadByte() == i + 1, "the authority, then the resource");
+			auto size = reader.ReadUInt32();
+			result.push_back(TdsReader(body, start + reader.ReadUInt32()).ReadText(size / 2));
+		}
+		return result;
 	}
 
 	//! Up to the login message
@@ -564,8 +620,10 @@ public:
 		if (options.strict) {
 			StartTls(false, options.alpn);
 		}
-		SendPacket(18, PreloginMessage(options.encryption, options.mars));
+		SendPacket(18,
+		           PreloginMessage(options.encryption, options.mars, options.library != 0 && options.asks_for_tokens));
 		auto answer = TdsPrelogin::Parse(ReadMessage());
+		federated = answer.federated;
 		Check(answer.encryption == TdsEncryption::ON || answer.encryption == TdsEncryption::REQUIRED,
 		      "the door always encrypts");
 		Check(answer.mars == options.mars, "MARS is there when the client asks for it");
@@ -2922,6 +2980,9 @@ struct ToyPlatform : public TdsPlatform {
 	} login;
 	//! Its users have one password
 	string password = "pass-word";
+	//! None: it takes no tokens
+	string token;
+	TdsTokenSource source;
 	atomic<bool> busy {false};
 	atomic<bool> no_session {false};
 	atomic<bool> no_name {false};
@@ -2978,6 +3039,17 @@ struct ToyPlatform : public TdsPlatform {
 	TdsUsed LastUsed() {
 		lock_guard<mutex> guard(lock);
 		return used.back();
+	}
+	bool TakesTokens() override {
+		return !token.empty();
+	}
+	bool TokenSource(const string &login, TdsTokenSource &answer, string &why) override {
+		why = "toy: no issuer";
+		answer = source;
+		if (login == "other") {
+			answer.resource = "api://other";
+		}
+		return !source.resource.empty();
 	}
 	void DoorStarts(const shared_ptr<const TdsDoorView> &door) override {
 		lock_guard<mutex> guard(lock);
@@ -3246,8 +3318,9 @@ TdsSignIn ToyPlatform::Open(const TdsPlatformLogin &client, shared_ptr<TdsPlatfo
 		why = "toy: no turn";
 		return TdsSignIn::BUSY;
 	}
-	if (client.credential != password) {
-		why = "toy: another password";
+	const bool by_token = client.kind == TdsCredentialKind::TOKEN;
+	if (client.credential != (by_token ? token : password)) {
+		why = by_token ? "toy: another token" : "toy: another password";
 		return TdsSignIn::REFUSED;
 	}
 	if (no_session) {
@@ -3257,7 +3330,7 @@ TdsSignIn ToyPlatform::Open(const TdsPlatformLogin &client, shared_ptr<TdsPlatfo
 	login = {client.kind, client.login, client.credential, client.database, client.application, client.address};
 	deadline = client.deadline;
 	opened++;
-	session = make_shared_ptr<ToySession>(*this, "toy|" + client.login);
+	session = make_shared_ptr<ToySession>(*this, "toy|" + (by_token ? "of the token" : client.login));
 	return TdsSignIn::OPEN;
 }
 
@@ -3847,7 +3920,8 @@ static void TestQueue() {
 	      "the database was closed: " + platform->AllWrong());
 	platform->Ticket(0)->YieldPlace(none);
 	kept->Wake();
-	Check(!platform->doors[0]->Read().open, "its door can still be read");
+	// a thread of the door closed the database, so the door ends a little after the session
+	Check(Becomes([&] { return !platform->doors[0]->Read().open; }), "its door can still be read");
 }
 
 //! Who comes in, the platform decides: once for a connection, whatever runs in it
@@ -3937,6 +4011,169 @@ static void TestPlatformSignIn() {
 	Check(toy->AllWrong().empty(), toy->AllWrong());
 }
 
+//! A token instead of a password: the client has one, or the door says where to get it
+static void TestTokens() {
+	using numbers = vector<uint32_t>;
+	using texts = vector<string>;
+	const string logging = "CALL enable_logging(level := 'warning'); ";
+	// as long as one with many groups
+	const string token = "secret-token." + string(20000, 'x');
+	LoginOptions has;
+	has.library = 1;
+	has.token = token;
+	has.user = "";
+	has.password = "";
+	auto gets = has;
+	gets.library = 2;
+	gets.user = "reader";
+	auto refused = [&](Server &server, const LoginOptions &options, const string &reason) {
+		Client client(server.port);
+		auto answer = client.SignIn(options);
+		Check(!answer.login_ack && answer.errors == numbers {18456}, reason + ": " + answer.error_text);
+		Check(LogSays(server, reason), "the log says " + reason);
+	};
+	{
+		Server server(logging);
+		refused(server, has, "only a platform could check");
+		refused(server, gets, "only a platform could check");
+		Client client(server.port);
+		client.SignIn(LoginOptions());
+		Check(!client.federated, "PRELOGIN promises nothing");
+	}
+	auto toy = make_shared_ptr<ToyPlatform>();
+	{
+		Server server(logging + "SET GLOBAL tsql_login_timeout = 1; SET GLOBAL tsql_token_timeout = 3; "
+		                        "SET GLOBAL tsql_max_connections = 4",
+		              [&](DuckDB &db) { Register(db, toy); });
+		refused(server, has, "only a platform could check");
+		toy->token = token;
+
+		for (bool strict : {false, true}) {
+			for (bool utf8 : {false, true}) {
+				Client client(server.port);
+				auto options = has;
+				options.strict = strict;
+				options.version = strict ? TDS_VERSION_80 : TDS_VERSION_74;
+				options.utf8 = utf8;
+				auto answer = client.SignIn(options);
+				Check(answer.login_ack && answer.federated && answer.utf8 == utf8 && client.federated,
+				      "a client with a token: " + answer.error_text);
+				Check(toy->login.kind == TdsCredentialKind::TOKEN && toy->login.credential == token &&
+				          toy->login.login.empty(),
+				      "the platform gets it");
+				Check(
+				    client.Batch("SELECT CASE WHEN SUSER_SNAME() = 'toy|of the token' THEN 1 ELSE 0 END AS x").values ==
+				        texts {"1"},
+				    "who that is");
+			}
+		}
+		{
+			Client client(server.port);
+			auto options = has;
+			options.asks_for_tokens = false;
+			Check(client.SignIn(options).login_ack && !client.federated, "without a question before");
+		}
+		{
+			Client client(server.port);
+			auto answer = client.SignIn();
+			Check(answer.login_ack && !answer.federated && toy->login.kind == TdsCredentialKind::PASSWORD,
+			      "a password on the same port");
+		}
+		auto options = has;
+		options.token = "a guess";
+		refused(server, options, "toy: another token");
+		options.token = "";
+		refused(server, options, "no token, or a kind");
+		options = has;
+		options.lies_about_it = true;
+		refused(server, options, "was told something else");
+		options = has;
+		options.library = 3;
+		refused(server, options, "no token, or a kind");
+		{
+			Client client(server.port);
+			auto answer = client.SignIn(options);
+			Check(answer.error_text == "Login failed for user '<token-identified principal>'.", answer.error_text);
+		}
+
+		refused(server, gets, "toy: no issuer");
+		toy->source.resource = "api://door";
+		refused(server, gets, "named no authority");
+		toy->source.authority = "https://login.example/tenant";
+		{
+			Client client(server.port);
+			Check(client.TokenSource(gets) == texts {"https://login.example/tenant", "api://door"},
+			      "where to get a token");
+			// longer than a login may take otherwise
+			std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+			client.SendPacket(8, Client::TokenMessage(token));
+			auto answer = client.ReadAnswer();
+			Check(answer.login_ack && answer.federated && toy->login.login == "reader", "then it signs in");
+			auto left = toy->deadline - std::chrono::steady_clock::now();
+			Check(left > std::chrono::milliseconds(200), "the check has the time of a login");
+			Check(client.Batch("SELECT 1::INTEGER AS x").values == texts {"1"}, "and works");
+		}
+		{
+			Client client(server.port);
+			auto other = gets;
+			other.user = "other";
+			Check(client.TokenSource(other)[1] == "api://other", "the platform may choose by the login");
+			client.SendPacket(8, Client::TokenMessage("a guess"));
+			Check(client.ReadAnswer().errors == numbers {18456}, "a wrong one");
+		}
+		auto hangs_up = [&](const TdsBytes &message, uint8_t type, const string &what) {
+			Client client(server.port);
+			client.TokenSource(gets);
+			client.SendPacket(type, message);
+			Check(HangsUp(client), what);
+		};
+		hangs_up(Client::TokenMessage(token, TdsBytes(32, 1)), 8, "a nonce");
+		hangs_up(TdsBytes {1, 0, 0}, 8, "half a message");
+		hangs_up(TdsBytes {4, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0x7F}, 8, "a token longer than its message");
+		hangs_up(TdsBytes {7, 0, 0, 0, 3, 0, 0, 0, 1, 2, 3}, 8, "half a character");
+		hangs_up(Client::BatchMessage("SELECT 1"), 1, "a batch before the token");
+		{
+			Client client(server.port);
+			client.TokenSource(gets);
+			Check(Seconds([&] { Check(HangsUp(client), "one that never comes"); }) > 2, "in its own time");
+		}
+		{
+			// half of the door's connections may wait for a token
+			Client one(server.port);
+			one.TokenSource(gets);
+			Client two(server.port);
+			two.TokenSource(gets);
+			Client three(server.port);
+			Check(three.SignIn(gets).errors == numbers {40501}, "no more than that");
+			Client other(server.port);
+			Check(other.SignIn().login_ack, "the others come in");
+			one.SendPacket(8, Client::TokenMessage(token));
+			Check(one.ReadAnswer().login_ack, "and so do they");
+			Check(Seconds([&] { server.Stop(); }) < 2, "a door stops while one gets a token");
+		}
+		auto log = DoorLog(server);
+		Check(!StringUtil::Contains(log, "secret-token") && !StringUtil::Contains(log, "a guess"),
+		      "no token in the log");
+		Check(!toy->doors[0]->Read().open && toy->doors[0]->Read().bytes_held == 0, "nothing is left");
+	}
+	Check(toy->AllWrong().empty(), toy->AllWrong());
+}
+
+//! For test/clients: a door with the toy platform, until the input ends
+static int ServeToy(const string &password, const string &token) {
+	auto toy = make_shared_ptr<ToyPlatform>();
+	toy->password = password;
+	toy->token = token;
+	toy->source = {"https://login.example/tenant", "api://door"};
+	Server server("", [&](DuckDB &db) { Register(db, toy); });
+	std::cout << server.address << std::endl;
+	string line;
+	while (std::getline(std::cin, line)) {
+	}
+	std::cerr << toy->AllWrong();
+	return toy->AllWrong().empty() ? 0 : 1;
+}
+
 //! What a door says of itself, with a platform and without
 static void TestMeters() {
 	auto toy = make_shared_ptr<ToyPlatform>();
@@ -4012,6 +4249,7 @@ int main(int argc, char **argv) {
 	                                                           {"platform", TestPlatform},
 	                                                           {"queue", TestQueue},
 	                                                           {"platform_sign_in", TestPlatformSignIn},
+	                                                           {"tokens", TestTokens},
 	                                                           {"meters", TestMeters},
 	                                                           {"batches", TestBatches},
 	                                                           {"cancel", TestCancel},
@@ -4041,6 +4279,12 @@ int main(int argc, char **argv) {
 		return 0;
 	}
 	MakeCertificate();
+	if (chosen.size() == 3 && chosen[0] == "--serve") {
+		auto status = ServeToy(chosen[1], chosen[2]);
+		std::remove(certificate_path.c_str());
+		std::remove(key_path.c_str());
+		return status;
+	}
 	for (auto &test : tests) {
 		if (!chosen.empty() && std::find(chosen.begin(), chosen.end(), test.first) == chosen.end()) {
 			continue;
