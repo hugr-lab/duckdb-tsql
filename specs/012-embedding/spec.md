@@ -96,15 +96,17 @@ stay under MIT, and its binary contains a part under the BSL.
 
 - **tsql's grant** (`LICENSE`): production use for internal purposes. As a part of a product that is offered commercially, or as a hosted service, it
   needs a commercial license (the owner, 2026-12-26).
-- **duckdb-acl is an exception** (the owner, 2026-12-26): with tsql in it, it may be a part of a commercial product, as acl alone may. So tsql is
-  built into acl by default. The exception is for tsql used together with acl, not for tsql taken out of it, and not for a hosted service.
+- **duckdb-acl stays free with tsql in it** (the owner, 2026-12-26), in commercial products too, as long as nobody uses the TDS door there. The door
+  is under tsql's terms in acl as anywhere: free for internal purposes, a commercial license in a product or a hosted service. So tsql is built
+  into acl by default.
 - **hugr-node** has its own license, the BSL, and that one governs tsql inside of it.
 
 acl's repository, its README and the description of its package say so in a note:
 
-> The sources of duckdb-acl are under the MIT license. Its binaries also contain tsql - the T-SQL dialect and the TDS door - which is under the
-> Business Source License 1.1 (link). As a part of duckdb-acl it may be used in production, also in commercial products; to offer it as a hosted
-> service needs a commercial license. A build without tsql (`ACL_NO_TSQL=1`) contains nothing under the BSL.
+> duckdb-acl is under the MIT license. Its binaries also contain tsql - the T-SQL dialect and the TDS door - which is under the Business Source
+> License 1.1 (link). You need no permission as long as you do not use the TDS door. The door is free for your own internal use; in a product or a
+> service that you offer commercially it needs a commercial license. This concerns the door only, not the rest of duckdb-acl. A build without tsql
+> (`ACL_NO_TSQL=1`) contains nothing under the BSL.
 
 The package's license becomes `MIT AND BUSL-1.1`. The community repository has 15 extensions under the BSL 1.1 today (its clone of 2026-12-19); one
 under both licenses was not tried.

@@ -145,7 +145,8 @@ statically linked for the tests). CI's `scripts/ci/assert_ran.sh` floor keeps a 
 
 ## License
 
-Business Source License 1.1 (`LICENSE`): internal use is free, a part of a commercial product is not, but for tsql inside of duckdb-acl. Code from others keeps its license and is
+Business Source License 1.1 (`LICENSE`): internal use is free, a part of a commercial product is not;
+duckdb-acl with tsql in it is free until its TDS door is used. Code from others keeps its license and is
 listed in `NOTICE`: keep it current. mssql-extension's codec files (MIT, hugr lab) are compiled in and listed there.
 
 ## Languages
