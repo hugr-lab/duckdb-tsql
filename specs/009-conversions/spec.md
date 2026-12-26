@@ -98,6 +98,10 @@ when the query is bound. SQL Server allows a number for these two types only.
 The door ends the answer with an error that names the column: `Column 'x' holds NaN, which SQL Server has no value for`. NULL in
 its place would be a silent change of the data.
 
+Seen from SQL Server 2025 over a linked server (2026-12-26): error 50000 with that text, which `TRY ... CATCH` catches. In a query over
+four-part names the column has the name SQL Server gave it (`Col1003`); in `OPENQUERY` and `EXEC ... AT` its own. A value far down a large table
+ends an answer whose first rows have been delivered.
+
 ### What it costs a query over an attached database
 
 DuckDB offers a query to an attached database as it is parsed, and a function of ours anywhere in it withdraws the offer (spec 007).

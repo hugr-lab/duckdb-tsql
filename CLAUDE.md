@@ -80,8 +80,10 @@ test/sql/                # sqllogictests: parsing (tsql_transpile) and execution
 bench/                   # a logging TDS proxy in front of SQL Server 2025, scenarios, Entra, Azure and SSMS recipes,
                          #   captures of what clients send (bench/README.md)
 docs/design.md           # the design
+website/                 # the docs site (Docusaurus): website/docs/*.md are the user's documentation. pages.yml publishes main as "Next" and
+                         #   each release tag as its version; docs-build.yml is the check of a pull request
 specs/                   # one lightweight spec per feature, NNN-slug/spec.md (specs/README.md)
-scripts/ci/              # smoke_load.sh, assert_ran.sh, check_symbols.sh, sanitize.sh, prune_vcpkg_cache.sh
+scripts/ci/              # smoke_load.sh, assert_ran.sh, check_symbols.sh, sanitize.sh, prune_vcpkg_cache.sh, check_docs_links.py
 design/                  # LOCAL, gitignored, Russian: research NNN-topic/, SESSION-KICKOFF.md, tools/
 ```
 
@@ -102,6 +104,7 @@ scripts/ci/smoke_load.sh                    # the loadable, out of tree: tsql_tr
 find src \( -name '*.cpp' -o -name '*.hpp' \) | xargs clang-format -i   # pin: clang_format==11.0.1 (pip)
 scripts/ci/sanitize.sh address|thread       # Linux: the C++ tests under ASan+UBSan or TSan, against the release's DuckDB
 make format-check                           # duckdb's format.py over src + test
+(cd website && npm ci && npx docusaurus build)   # the docs site; a broken link fails it
 make tidy-check                             # clang-tidy over src; what the distribution's code-quality job runs
 ```
 
@@ -175,7 +178,7 @@ A feature goes through three stages, each with its own place:
    accepts it.** A fix or a small change needs no spec of its own: it updates the spec whose behaviour it changes.
 3. **Branch.** `main` is protected: every change is a pull request that leaves the tree working. Split a large feature into
    steps and list them in the spec.
-4. **Tests** land with the code. A claim about speed, a client or another database is measured before it is written down.
+4. **Tests** land with the code, and so does the page of `website/docs/` that the change makes wrong or incomplete. A claim about speed, a client or another database is measured before it is written down.
 5. **Review before every commit**: read the whole staged diff as a reviewer would - bugs, edge cases, leftovers, secrets,
    missing tests - and fix what you find. **Review the whole branch once more before opening a pull request** and after later
    pushes to it. Say in the report what the review found.
