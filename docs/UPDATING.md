@@ -12,6 +12,7 @@ as follows:
   - the reusable workflows (`_extension_distribution.yml`, `_extension_code_quality.yml`) and `ci_tools_version` in
     both files should be set to the extension-ci-tools branch above
 - In `scripts/ci/sanitize.sh` set the version and the two checksums of the release's shared libraries
+- In `bench/ssms/door.ps1` set the version and the checksum of the release's `duckdb-cli-windows-amd64.zip`
 - Update the pin table in `CLAUDE.md` in the same commit: everything moves together.
 
 # API changes

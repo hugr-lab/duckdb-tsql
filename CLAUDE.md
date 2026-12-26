@@ -70,7 +70,7 @@ test/cpp/                # what SQL cannot reach (make test-cpp)
 test/clients/            # ODBC, FreeTDS, go-mssqldb and sqlcmd against the door, compared with SQL Server's recorded answers; load
 test/sanitizers/         # a CMake project that builds it with a sanitizer (scripts/ci/sanitize.sh)
 test/sql/                # sqllogictests: parsing (tsql_transpile) and execution through TSQL
-bench/                   # a logging TDS proxy in front of SQL Server 2025, scenarios, Entra and Azure recipes,
+bench/                   # a logging TDS proxy in front of SQL Server 2025, scenarios, Entra, Azure and SSMS recipes,
                          #   captures of what clients send (bench/README.md)
 docs/design.md           # the design
 specs/                   # one lightweight spec per feature, NNN-slug/spec.md (specs/README.md)
@@ -101,8 +101,8 @@ make tidy-check                             # clang-tidy over src; what the dist
 Build outputs: CLI `build/release/duckdb`, loadable `build/release/extension/tsql/tsql.duckdb_extension`, test binary
 `build/release/test/unittest`.
 
-The bench needs Docker (`bench/docker/up.sh`); its Entra and Azure parts create app registrations and paid resources
-- run them only with the owner's go-ahead, and tear them down after (`entra/down.sh`, `azure/down.sh`).
+The bench needs Docker (`bench/docker/up.sh`); its Entra, Azure and SSMS parts create app registrations and paid resources
+- run them only with the owner's go-ahead, and tear them down after (`entra/down.sh`, `azure/down.sh`, `ssms/down.sh`).
 
 **Test rules**: a `.test` file's `# group:` equals its directory name (`[sql]`) - duckdb's `format.py` rewrites
 anything else. `require <ext>` resolves only statically linked extensions and duckdb's autoloadable list (ICU is
