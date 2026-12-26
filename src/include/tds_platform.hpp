@@ -1,9 +1,9 @@
 //===----------------------------------------------------------------------===//
 // tds_platform.hpp - who a door's clients are, and what they may do
 //
-// The door of duckdb-tsql reads what a client presents, a password or a token, and checks neither. duckdb-acl decides
-// who that is, opens a session, and decides every statement on the connections the door binds to it. A platform
-// registers one object per database, in any load order but before tsql_serve:
+// The door of duckdb-tsql reads what a client presents, a password or a token, and checks neither. A platform decides
+// who that is, opens a session, and decides every statement on the connections the door binds to it. The door knows it
+// by this contract alone. It registers one object per database, in any load order but before tsql_serve:
 //
 //   string why;
 //   auto registry = TdsPlatformRegistry::Reach(db.GetObjectCache(), why);

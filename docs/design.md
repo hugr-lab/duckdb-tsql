@@ -108,7 +108,8 @@ registers a platform, a C++ object behind a versioned header (spec 002, "The pla
   knows when a connection ends (quack does not), so the session closes at once instead of being swept.
 - No SQL text and no session handle pass between them. acl decides the statements DuckDB parsed on a bound connection.
 - **Without a platform every login gets the instance's own rights**, as with quack without acl: a single trusted node.
-- Loaded acl without the contract, or with another version of it: the door does not start.
+- A platform with another version of the contract: the door does not start. The door looks for no extension by its name: an acl that does not
+  register a platform does not limit it.
 
 **FEDAUTH** (version 2):
 - MSAL: PRELOGIN answers FEDAUTHREQUIRED; after LOGIN7 the door sends FEDAUTHINFO with the STS and the SPN of one
