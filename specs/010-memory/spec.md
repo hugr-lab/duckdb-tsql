@@ -1,6 +1,6 @@
 # Spec 010: the door's memory and speed, and the places for a platform's queue and metrics
 
-- **Status**: accepted
+- **Status**: implemented
 - **Date**: 2026-12-26
 - **Author**: hugr lab
 
