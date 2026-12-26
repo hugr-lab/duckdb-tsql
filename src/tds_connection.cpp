@@ -83,6 +83,14 @@ TdsBytes TdsConnection::ReadLoginMessage(TdsPacketType expected, idx_t limit) {
 			throw TdsDisconnect("a login message of a wrong size");
 		}
 		auto at = body.size();
+		if (body.capacity() < at + length) {
+			// not by the vector itself: it would leave a password or a token behind
+			TdsBytes larger;
+			larger.reserve(2 * (at + length));
+			larger.insert(larger.end(), body.begin(), body.end());
+			OPENSSL_cleanse(body.data(), body.size());
+			body.swap(larger);
+		}
 		body.resize(at + length - TDS_PACKET_HEADER);
 		login_charge.Set(body.capacity());
 		channel.Read(body.data() + at, length - TDS_PACKET_HEADER);
@@ -129,6 +137,35 @@ void TdsPasswordChecks::End() {
 	ended.notify_all();
 }
 
+void TdsConnection::FetchToken(TdsLogin &login, const string &refusal, const string &who) {
+	TdsTokenSource source;
+	string why;
+	if (!TdsPlatformLink::TokenSource(*services.platform, login.user, source, why)) {
+		Refuse(18456, refusal, who + "the platform names no source of tokens: " + why);
+	}
+	struct Waiting {
+		explicit Waiting(TdsDoorServices &services_p) : services(services_p), allowed(++services.without_token) {
+			services.before_login--;
+		}
+		~Waiting() {
+			services.before_login++;
+			services.without_token--;
+		}
+		TdsDoorServices &services;
+		const idx_t allowed;
+	} waiting(services);
+	if (waiting.allowed > services.max_without_token) {
+		Refuse(TdsError::BUSY, TdsError::BUSY_TEXT, who + "too many clients that get a token");
+	}
+	TdsWriter info;
+	info.WriteTokenSource(source.authority, source.resource);
+	SendMessage(info.bytes);
+	channel.Socket().SetDeadline(services.token_timeout);
+	auto message = ReadLoginMessage(TdsPacketType::FEDERATED_TOKEN, MAX_LOGIN);
+	login.token = TdsLogin::ParseToken(message);
+	OPENSSL_cleanse(message.data(), message.size());
+}
+
 bool TdsConnection::CheckPassword(const TdsLogin &login) {
 	struct Turn {
 		TdsPasswordChecks &checks;
@@ -143,9 +180,8 @@ bool TdsConnection::CheckPassword(const TdsLogin &login) {
 	return session.CheckPassword(login.user, login.password);
 }
 
-shared_ptr<TdsPlatformLink> TdsConnection::Authenticate(const TdsLogin &login, const string &who,
+shared_ptr<TdsPlatformLink> TdsConnection::Authenticate(const TdsLogin &login, const string &refusal, const string &who,
                                                         std::chrono::steady_clock::time_point deadline) {
-	const auto refusal = "Login failed for user '" + login.user + "'.";
 	if (!services.platform) {
 		if (!CheckPassword(login)) {
 			Refuse(18456, refusal, who + "no such tsql_login secret, or another password");
@@ -165,8 +201,9 @@ shared_ptr<TdsPlatformLink> TdsConnection::Authenticate(const TdsLogin &login, c
 		return nullptr;
 	}
 	// it alone knows who may come in: the secrets of tsql_login are for a door without one
-	const TdsPlatformLogin client {TdsCredentialKind::PASSWORD, login.user, login.password, login.database,
-	                               login.application,           address,    deadline};
+	const auto kind = login.federated ? TdsCredentialKind::TOKEN : TdsCredentialKind::PASSWORD;
+	const auto &credential = login.federated ? login.token : login.password;
+	const TdsPlatformLogin client {kind, login.user, credential, login.database, login.application, address, deadline};
 	shared_ptr<TdsPlatformLink> link;
 	string why;
 	const auto answer = TdsPlatformLink::Open(*services.platform, client, lane_context.log, link, why);
@@ -184,7 +221,7 @@ shared_ptr<TdsPlatformLink> TdsConnection::Authenticate(const TdsLogin &login, c
 
 void TdsConnection::SignIn() {
 	channel.Socket().SetDeadline(services.login_timeout);
-	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(services.login_timeout);
+	auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(services.login_timeout);
 	bool strict = channel.StartsWithTls();
 	if (strict) {
 		channel.AcceptTls(services.tls, false);
@@ -193,7 +230,9 @@ void TdsConnection::SignIn() {
 	bool agrees = strict || prelogin.encryption == TdsEncryption::ON || prelogin.encryption == TdsEncryption::REQUIRED;
 	// MSOLEDBSQL asks for MARS and refuses a server without it
 	mars = prelogin.mars;
-	SendMessage(TdsPrelogin::Answer(agrees ? TdsEncryption::ON : TdsEncryption::REQUIRED, mars));
+	const bool takes_tokens = services.platform && TdsPlatformLink::TakesTokens(*services.platform);
+	const bool federated = takes_tokens && prelogin.federated;
+	SendMessage(TdsPrelogin::Answer(agrees ? TdsEncryption::ON : TdsEncryption::REQUIRED, mars, federated));
 	if (!strict) {
 		if (prelogin.encryption == TdsEncryption::NOT_SUPPORTED) {
 			throw TdsDisconnect("the client cannot encrypt");
@@ -204,25 +243,46 @@ void TdsConnection::SignIn() {
 	auto message = ReadLoginMessage(TdsPacketType::LOGIN7, MAX_LOGIN);
 	auto login = TdsLogin::Parse(message);
 	OPENSSL_cleanse(message.data(), message.size());
+	TdsBytes().swap(message);
 	struct Wipe {
-		string &password;
+		TdsLogin &login;
 		void Now() {
-			OPENSSL_cleanse(&password[0], password.size());
-			password.clear();
+			for (auto secret : {&login.password, &login.token}) {
+				OPENSSL_cleanse(&(*secret)[0], secret->size());
+				secret->clear();
+			}
 		}
 		~Wipe() {
 			Now();
 		}
-	} wipe {login.password};
+	} wipe {login};
 	auto who = "login \"" + login.user + "\": ";
-	auto refusal = "Login failed for user '" + login.user + "'.";
+	auto refusal = "Login failed for user '" +
+	               (login.federated && login.user.empty() ? "<token-identified principal>" : login.user) + "'.";
 	if (login.version < TDS_VERSION_74 && login.version != TDS_VERSION_80) {
 		Refuse(18456, refusal, who + "the client speaks a TDS older than 7.4");
 	}
-	if (login.integrated || login.federated) {
-		Refuse(18456, refusal, who + "only SQL logins are supported");
+	if (login.integrated) {
+		Refuse(18456, refusal, who + "Windows authentication is not supported");
 	}
-	auto platform = Authenticate(login, who, deadline);
+	if (login.federated) {
+		if (!takes_tokens) {
+			Refuse(18456, refusal, who + "a token, which only a platform could check");
+		}
+		// before TLS anyone may have changed the answer
+		if (login.federated_echo != federated) {
+			Refuse(18456, refusal, who + "the client was told something else about tokens than the door said");
+		}
+		if (login.needs_token) {
+			FetchToken(login, refusal, who);
+			channel.Socket().SetDeadline(services.login_timeout);
+			deadline = std::chrono::steady_clock::now() + std::chrono::seconds(services.login_timeout);
+		}
+		if (login.token.empty()) {
+			Refuse(18456, refusal, who + "no token, or a kind of token the door does not know");
+		}
+	}
+	auto platform = Authenticate(login, refusal, who, deadline);
 	wipe.Now();
 	const auto name = platform ? platform->Name() : login.user;
 	try {
@@ -248,9 +308,7 @@ void TdsConnection::SignIn() {
 	answer.WriteInfo(5703, "Changed language setting to us_english.");
 	answer.WriteLoginAck(login.version);
 	answer.WriteEnvironmentChange(ENVIRONMENT_PACKET_SIZE, to_string(asked), to_string(DEFAULT_PACKET));
-	if (login.utf8) {
-		answer.WriteUtf8Ack();
-	}
+	answer.WriteFeatures(login.federated, login.utf8);
 	answer.WriteDone(0);
 	{
 		// before the answer: a client that has it is in the list

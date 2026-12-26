@@ -258,7 +258,7 @@ public:
 	//! Who the client is. OPEN comes with a session; otherwise `why` goes to the log. Several clients at once
 	virtual TdsSignIn Open(const TdsPlatformLogin &login, shared_ptr<TdsPlatformSession> &session, string &why) = 0;
 
-	//! Whether clients may present tokens. The door does not take them yet (step 2 of spec 011)
+	//! Whether clients may present tokens. Asked for each connection
 	virtual bool TakesTokens() {
 		return false;
 	}

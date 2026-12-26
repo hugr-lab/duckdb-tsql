@@ -27,6 +27,7 @@ namespace {
 
 const char *const MAX_CONNECTIONS_SETTING = "tsql_max_connections";
 const char *const LOGIN_TIMEOUT_SETTING = "tsql_login_timeout";
+const char *const TOKEN_TIMEOUT_SETTING = "tsql_token_timeout";
 const char *const ANSWER_PIECE_SETTING = "tsql_answer_piece_size";
 const char *const SEND_BUFFER_SETTING = "tsql_send_buffer_size";
 const char *const MAX_REQUEST_SETTING = "tsql_max_request_size";
@@ -44,10 +45,13 @@ constexpr idx_t MAX_PEM_SIZE = 1ULL << 20;
 class TdsDoor : public enable_shared_from_this<TdsDoor> {
 public:
 	TdsDoor(shared_ptr<TdsReferences> references, TdsTlsContext tls, shared_ptr<TdsPlatform> platform,
-	        const string &host, uint16_t port, idx_t max_connections_p, idx_t login_timeout, const TdsSizes &sizes)
+	        const string &host, uint16_t port, idx_t max_connections_p, idx_t login_timeout, idx_t token_timeout,
+	        const TdsSizes &sizes)
 	    : services(std::move(references), std::move(tls)), listener(make_uniq<TdsListener>(host, port)),
 	      port(listener->Port()), max_connections(max_connections_p) {
 		services.login_timeout = login_timeout;
+		services.token_timeout = token_timeout;
+		services.max_without_token = MaxValue<idx_t>(max_connections / 2, 1);
 		services.sizes = sizes;
 		services.platform = std::move(platform);
 	}
@@ -443,7 +447,8 @@ void ServeFunction(ClientContext &context, TableFunctionInput &input, DataChunk 
 	sizes.max_request = DoorSize(context, MAX_REQUEST_SETTING);
 	auto door = make_shared_ptr<TdsDoor>(doors->references, std::move(tls), FindTdsPlatform(instance), address.host,
 	                                     address.port, DoorSetting(context, MAX_CONNECTIONS_SETTING),
-	                                     DoorSetting(context, LOGIN_TIMEOUT_SETTING), sizes);
+	                                     DoorSetting(context, LOGIN_TIMEOUT_SETTING),
+	                                     DoorSetting(context, TOKEN_TIMEOUT_SETTING), sizes);
 	address.port = door->Port();
 	door->SetAddress(address.ToString());
 	door->Start();
@@ -638,6 +643,11 @@ void RegisterTsqlDoor(ExtensionLoader &loader) {
 	config.AddExtensionOption(LOGIN_TIMEOUT_SETTING,
 	                          "Seconds a client of a TDS door has to sign in. A door reads it when it starts",
 	                          LogicalType::UBIGINT, Value::UBIGINT(15), CheckDoorSetting, SetScope::GLOBAL);
+	config.AddExtensionOption(
+	    TOKEN_TIMEOUT_SETTING,
+	    "Seconds a client of a TDS door has to get a token, when it signs in by one and has none. "
+	    "A door reads it when it starts",
+	    LogicalType::UBIGINT, Value::UBIGINT(300), CheckDoorSetting, SetScope::GLOBAL);
 
 	auto add_size = [&](const char *name, const char *description, const char *value) {
 		config.AddExtensionOption(name, string(description) + ". A door reads it when it starts", LogicalType::VARCHAR,

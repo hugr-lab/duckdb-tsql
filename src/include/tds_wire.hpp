@@ -46,6 +46,7 @@ enum class TdsPacketType : uint8_t {
 	RESPONSE = 4,
 	ATTENTION = 6,
 	BULK_LOAD = 7,
+	FEDERATED_TOKEN = 8,
 	TRANSACTION_MANAGER = 14,
 	LOGIN7 = 16,
 	PRELOGIN = 18
@@ -123,8 +124,10 @@ public:
 	void WriteInfo(uint32_t number, const string &text);
 	void WriteError(uint32_t number, uint8_t severity, const string &text);
 	void WriteLoginAck(uint32_t tds_version);
-	//! Tells the client that varchar is UTF-8 here
-	void WriteUtf8Ack();
+	//! Confirms what the client asked for: a sign-in by token, varchar in UTF-8
+	void WriteFeatures(bool federated, bool utf8);
+	//! FEDAUTHINFO: where the client gets a token, and for what
+	void WriteTokenSource(const string &authority, const string &resource);
 	void WriteDone(uint16_t status, uint16_t command = 0, uint64_t rows = 0, TdsDone token = TdsDone::BATCH);
 	void WriteReturnStatus(int32_t status);
 	//! The handle of a prepared statement, as the call's first output parameter. NULL without one
@@ -142,9 +145,11 @@ enum class TdsEncryption : uint8_t { OFF = 0, ON = 1, NOT_SUPPORTED = 2, REQUIRE
 struct TdsPrelogin {
 	TdsEncryption encryption = TdsEncryption::NOT_SUPPORTED;
 	bool mars = false;
+	//! The client may sign in by token
+	bool federated = false;
 
 	static TdsPrelogin Parse(const TdsBytes &message);
-	static TdsBytes Answer(TdsEncryption encryption, bool mars);
+	static TdsBytes Answer(TdsEncryption encryption, bool mars, bool federated);
 };
 
 struct TdsLogin {
@@ -155,12 +160,19 @@ struct TdsLogin {
 	string application;
 	string library;
 	string database;
-	//! Windows authentication or a federated token: neither is supported
+	//! Windows authentication: not supported
 	bool integrated = false;
+	//! A sign-in by token, and what the client was answered to PRELOGIN's FEDAUTHREQUIRED
 	bool federated = false;
+	bool federated_echo = false;
+	//! The client has no token yet and asks where to get one
+	bool needs_token = false;
+	string token;
 	bool utf8 = false;
 
 	static TdsLogin Parse(const TdsBytes &message);
+	//! The token of a FEDAUTH_TOKEN message
+	static string ParseToken(const TdsBytes &message);
 };
 
 } // namespace door

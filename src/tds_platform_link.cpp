@@ -94,6 +94,23 @@ TdsSignIn TdsPlatformLink::Open(TdsPlatform &platform, const TdsPlatformLogin &l
 	return TdsSignIn::OPEN;
 }
 
+bool TdsPlatformLink::TakesTokens(TdsPlatform &platform) {
+	string why;
+	return Ask([&] { return platform.TakesTokens(); }, why);
+}
+
+bool TdsPlatformLink::TokenSource(TdsPlatform &platform, const string &login, TdsTokenSource &source, string &why) {
+	if (!Ask([&] { return platform.TokenSource(login, source, why); }, why)) {
+		return false;
+	}
+	if (source.authority.empty() || source.resource.empty()) {
+		// a driver takes neither for an answer
+		why = "it named no authority or no resource";
+		return false;
+	}
+	return true;
+}
+
 void TdsPlatformLink::Refuse(const string &what, const string &why) {
 	auto text = "the platform refused " + what + ": " + why;
 	End(text);
