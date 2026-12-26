@@ -601,7 +601,9 @@ public:
 		SendPacket(16, LoginMessage(options));
 		auto body = ReadMessage();
 		TdsReader reader(body);
-		Check(reader.ReadByte() == 0xEE && reader.ReadUInt32() == reader.Remaining(), "FEDAUTHINFO");
+		const auto kind = reader.ReadByte();
+		const idx_t length = reader.ReadUInt32();
+		Check(kind == 0xEE && length == reader.Remaining(), "FEDAUTHINFO");
 		auto start = body.size() - reader.Remaining();
 		vector<string> result;
 		auto count = reader.ReadUInt32();
@@ -3926,7 +3928,8 @@ static void TestQueue() {
 	      "the database was closed: " + platform->AllWrong());
 	platform->Ticket(0)->YieldPlace(none);
 	kept->Wake();
-	Check(!platform->doors[0]->Read().open, "its door can still be read");
+	// a thread of the door closed the database, so the door ends a little after the session
+	Check(Becomes([&] { return !platform->doors[0]->Read().open; }), "its door can still be read");
 }
 
 //! Who comes in, the platform decides: once for a connection, whatever runs in it
