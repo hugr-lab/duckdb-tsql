@@ -92,6 +92,9 @@ is only obfuscated. TDS 7.4 with TLS 1.2 inside PRELOGIN first; TDS 8 (`Encrypt=
 
 ### 4.2 Authentication: the door checks logins, acl joins through a contract
 
+**Spec 011 decides this anew** (2026-12-26): with a platform the door checks nobody. Passwords and tokens go to the platform, `tsql_login`
+is for a door on its own, and there is no `tsql_issuer` secret. Where the text below says otherwise, the spec holds.
+
 The extension serves on its own, as quack does: no acl and no hugr are needed. A login is checked by the door. acl
 registers a platform, a C++ object behind a versioned header (spec 002, "The platform").
 
