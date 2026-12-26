@@ -36,9 +36,15 @@ struct TdsDoorServices {
 	//! Decides about the clients. A door keeps the one it started with, or none
 	shared_ptr<TdsPlatform> platform;
 	idx_t login_timeout = 0;
+	//! Seconds a client may take to get a token: a person types a password and a second factor meanwhile
+	idx_t token_timeout = 0;
+	//! Those who do so at once. The rest of a door's connections is for the others
+	idx_t max_without_token = 0;
 	TdsSizes sizes;
 	//! Connections that have not signed in yet
 	atomic<idx_t> before_login {0};
+	//! Of them, but not counted there: clients that get a token
+	atomic<idx_t> without_token {0};
 	TdsPasswordChecks password_checks;
 	shared_ptr<TdsDoorMeters> meters;
 
@@ -79,10 +85,12 @@ private:
 	//! A whole message before the login: anyone may send it
 	TdsBytes ReadLoginMessage(TdsPacketType expected, idx_t limit);
 	void SignIn();
+	//! Tells the client where to get a token, and waits for it
+	void FetchToken(TdsLogin &login, const string &refusal, const string &who);
 	//! Whether a tsql_login secret lets the login in
 	bool CheckPassword(const TdsLogin &login);
 	//! The platform's session for the client, or none without a platform. Refuses who may not come in
-	shared_ptr<TdsPlatformLink> Authenticate(const TdsLogin &login, const string &who,
+	shared_ptr<TdsPlatformLink> Authenticate(const TdsLogin &login, const string &refusal, const string &who,
 	                                         std::chrono::steady_clock::time_point deadline);
 	[[noreturn]] void Refuse(uint32_t number, const string &text, const string &reason);
 	void SendMessage(const TdsBytes &body);

@@ -20,7 +20,7 @@ nothing else, so today none of them can reach DuckDB or DuckLake through this ex
 
 | In this spec | Later, each with its own spec |
 | --- | --- |
-| TDS 7.4 and TDS 8 (strict), TLS always; MARS; cancel; connection reset | FEDAUTH (Entra, OIDC), Kerberos |
+| TDS 7.4 and TDS 8 (strict), TLS always; MARS; cancel; connection reset; tokens (FEDAUTH) for a platform (spec 011) | Kerberos |
 | SQL logins from `tsql_login` secrets, or checked by the platform (spec 011); the platform contract for acl | the system catalog: four-part names' rowset procedures, `sys.*`, SSMS |
 | SQL batches, `sp_executesql`, `sp_prepare` and its family, the two describe procedures | server cursors (INSERT through a linked server), BULK, table-valued parameters |
 | transactions, typed results, SQL Server's error numbers | OUTPUT parameters and the variables of a batch |
@@ -49,7 +49,8 @@ CALL tsql_stop('tds://127.0.0.1:1433');
   restores the login's environment.
 - Neither function can be called through a door, and `tsql_serve` obeys `enable_external_access`. The certificate and the key are
   read through DuckDB's file system.
-- Settings, all GLOBAL: `tsql_max_connections` (default 1000) and `tsql_login_timeout` (15 s); the sizes of spec 010.
+- Settings, all GLOBAL: `tsql_max_connections` (default 1000), `tsql_login_timeout` (15 s) and
+  `tsql_token_timeout` (300 s, spec 011); the sizes of spec 010.
 - `tsql_connections()` lists the signed-in connections of every door of the database: `id` (a counter, never reused), `spid`,
   `login`, `database`, `client` (the program's name), `address`, `state` (`idle` or `running`), `started`. Never a statement's text.
   It cannot be called through a door. `client` is what the program says of itself; `database` follows `USE`. A client is listed
@@ -300,6 +301,6 @@ waits for acl's list of queries (spec 004).
 
 ## Follow-ups
 
-- The system catalog for four-part names and SSMS; FEDAUTH; server cursors.
+- The system catalog for four-part names and SSMS; server cursors.
 - mssql-extension: register `MSSQL_VARCHAR` only when absent (today it fails to load after tsql), cut on cast, a common type rule.
 - A check on INSERT into `MSSQL_VARCHAR(n)`: SQL Server fails with 2628, DuckDB cuts.
