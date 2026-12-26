@@ -25,8 +25,8 @@ Additional Use Grant: You may make production use of the Licensed Work for
                       contained in duckdb-acl, as the Licensor publishes it in
                       source or binary form, for any purpose and also
                       commercially, as long as the TDS server of the Licensed
-                      Work is not used. The use of the TDS server in duckdb-
-                      acl is subject to the paragraphs above.
+                      Work is not used. The use of the TDS server in
+                      duckdb-acl is subject to the paragraphs above.
 
                       The use of the Licensed Work as contained in hugr-node
                       is governed by the license of hugr-node.
