@@ -3948,7 +3948,8 @@ static void TestQueue() {
 	      "the database was closed: " + platform->AllWrong());
 	platform->Ticket(0)->YieldPlace(none);
 	kept->Wake();
-	Check(!platform->doors[0]->Read().open, "its door can still be read");
+	// a thread of the door closed the database, so the door ends a little after the session
+	Check(Becomes([&] { return !platform->doors[0]->Read().open; }), "its door can still be read");
 }
 
 //! Who comes in, the platform decides: once for a connection, whatever runs in it
