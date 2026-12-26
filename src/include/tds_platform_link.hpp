@@ -8,8 +8,8 @@ namespace duckdb {
 namespace tsql {
 namespace door {
 
-//! The database's platform, or null when there is none. An exception when duckdb-acl is loaded and cannot be one: a
-//! door that ignored it would let its clients do anything
+//! The database's platform, or null when there is none. An exception when what is registered speaks another version of
+//! the contract: a door that ignored it would let its clients do anything
 shared_ptr<TdsPlatform> FindTdsPlatform(DatabaseInstance &instance);
 
 //! Lets nothing thrown through

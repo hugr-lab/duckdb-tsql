@@ -14,12 +14,7 @@ shared_ptr<TdsPlatform> FindTdsPlatform(DatabaseInstance &instance) {
 	if (!registry) {
 		throw InvalidInputException("tsql: %s", why);
 	}
-	auto platform = registry->Platform();
-	if (!platform && ExtensionManager::Get(instance).ExtensionIsLoaded("acl")) {
-		throw InvalidInputException("tsql: the loaded acl extension does not join the door, whose clients it could not "
-		                            "limit. It needs a version that does");
-	}
-	return platform;
+	return registry->Platform();
 }
 
 namespace {

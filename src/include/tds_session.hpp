@@ -61,7 +61,7 @@ private:
 //! A connection's @@SPID: DuckDB's ids only grow, and a SMALLINT is all SQL Server's clients read
 uint16_t TsqlSpid(ClientContext &context);
 
-//! What a client wrote, whatever a platform made of it: acl puts a statement of its own in the place of a USE
+//! What a client wrote, whatever a platform made of it: it may put a statement of its own in the place of a USE
 struct TdsWritten {
 	explicit TdsWritten(const SQLStatement &statement);
 

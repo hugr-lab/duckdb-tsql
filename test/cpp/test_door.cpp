@@ -3348,16 +3348,6 @@ static void Register(DuckDB &db, const shared_ptr<TdsPlatform> &platform) {
 	Check(registry && registry->Register(platform) && !registry->Register(platform), "one platform registers: " + why);
 }
 
-//! duckdb-acl as the door sees one that does not know the contract
-class AclExtension : public Extension {
-public:
-	void Load(ExtensionLoader &) override {
-	}
-	std::string Name() override {
-		return "acl";
-	}
-};
-
 static string DoorLog(Server &server) {
 	return Run(*server.con, "SELECT string_agg(message, '|') FROM duckdb_logs WHERE message LIKE 'tsql door%'")
 	    ->Fetch()
@@ -3686,24 +3676,19 @@ static void TestPlatform() {
 		                                "', key := '" + key_path + "')");
 		Check(result->HasError() && StringUtil::Contains(result->GetError(), reason), "no door starts: " + reason);
 	};
-	refuses("does not join the door", [](DuckDB &db) { db.LoadStaticExtension<AclExtension>(); });
 	refuses("version 5 of the tds_platform contract", [](DuckDB &db) {
 		string why;
 		TdsPlatformRegistry::Reach(db.instance->GetObjectCache(), why)->contract_version = 5;
 	});
-	for (bool joins : {false, true}) {
+	{
 		Server server(logging);
 		Client before(server.port);
 		before.SignIn();
-		if (joins) {
-			Register(*server.db, make_shared_ptr<ToyPlatform>());
-		} else {
-			server.db->LoadStaticExtension<AclExtension>();
-		}
+		Register(*server.db, make_shared_ptr<ToyPlatform>());
 		Client after(server.port);
 		auto answer = after.SignIn();
 		Check(!answer.login_ack && answer.errors == numbers {18456}, "a door older than the platform admits nobody");
-		Check(LogSays(server, joins ? "start the door again" : "does not join the door"), "and says so");
+		Check(LogSays(server, "start the door again"), "and says so");
 		Check(before.Batch("SELECT 1::INTEGER AS x").values == texts {"1"}, "who was there stays");
 	}
 }
