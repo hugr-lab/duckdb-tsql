@@ -55,9 +55,9 @@ void TdsConnection::SendMessage(const TdsBytes &body) {
 //===--------------------------------------------------------------------===//
 
 TdsConnection::TdsConnection(TdsDoorServices &services_p, unique_ptr<TdsSocket> socket)
-    : services(services_p), channel(std::move(socket), services.references->Memory()), session(services.references),
-      lane_context(channel, session, services.sizes), login_charge(services.references->Memory()),
-      packet(services.references->Memory()) {
+    : services(services_p), channel(std::move(socket), services.references->Memory()),
+      session(services.references, services.sizes.answer_piece), lane_context(channel, session, services.sizes),
+      login_charge(services.references->Memory()), packet(services.references->Memory()) {
 	address = channel.Socket().PeerAddress();
 	lane_context.log = [this](const string &text) {
 		services.Log(address + ": " + text);

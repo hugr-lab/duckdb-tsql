@@ -127,7 +127,6 @@ TdsDuckConnection::TdsDuckConnection(shared_ptr<TdsReferences> references_p, Dat
                                      const string &login, uint16_t spid)
     : references(std::move(references_p)), connection(make_uniq<Connection>(instance)),
       state(make_shared_ptr<TdsConnectionState>(login, spid)) {
-	format = make_shared_ptr<TdsChunkFormat>(references->Memory(), BufferManager::GetBufferManager(instance));
 	connection->context->registered_state->Insert(TdsConnectionState::NAME, state);
 	references->Add();
 }
@@ -252,7 +251,8 @@ void TdsEnvironment::Apply(ClientContext &context) const {
 //! A client that never drops its handles would fill the memory
 static constexpr idx_t MAX_PREPARED = 100000;
 
-TdsSession::TdsSession(shared_ptr<TdsReferences> references_p) : references(std::move(references_p)) {
+TdsSession::TdsSession(shared_ptr<TdsReferences> references_p, idx_t answer_piece_p)
+    : references(std::move(references_p)), answer_piece(answer_piece_p) {
 }
 
 TdsSession::~TdsSession() = default;
@@ -263,6 +263,8 @@ unique_ptr<TdsDuckConnection> TdsSession::Connect(uint16_t spid) const {
 		throw TdsDisconnect("the database is closed");
 	}
 	auto result = make_uniq<TdsDuckConnection>(references, *instance, login, spid);
+	result->format =
+	    make_shared_ptr<TdsChunkFormat>(references->Memory(), BufferManager::GetBufferManager(*instance), answer_piece);
 	result->state->utf8 = utf8;
 	if (platform) {
 		platform->Bind(result->Context());

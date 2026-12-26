@@ -183,7 +183,8 @@ class TdsWorker;
 //! What the MARS sessions of a client share: its login, its environment and the transaction of its library
 class TdsSession {
 public:
-	explicit TdsSession(shared_ptr<TdsReferences> references);
+	//! `answer_piece`: what of an answer is never refused for want of memory
+	TdsSession(shared_ptr<TdsReferences> references, idx_t answer_piece);
 	~TdsSession();
 	TdsSession(const TdsSession &) = delete;
 	TdsSession &operator=(const TdsSession &) = delete;
@@ -252,6 +253,7 @@ private:
 
 private:
 	shared_ptr<TdsReferences> references;
+	const idx_t answer_piece;
 	string login;
 	shared_ptr<TdsPlatformLink> platform;
 	bool utf8 = true;

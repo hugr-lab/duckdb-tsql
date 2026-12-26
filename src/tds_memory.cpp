@@ -10,12 +10,31 @@ namespace door {
 
 namespace {
 
+//! What this thread allocates next is taken from this charge, which was reserved for it
+optional_ptr<TdsCharge> &PrepaidOfThread() {
+	thread_local optional_ptr<TdsCharge> prepaid;
+	return prepaid;
+}
+
+struct Prepaid {
+	explicit Prepaid(TdsCharge &charge) {
+		PrepaidOfThread() = charge;
+	}
+	~Prepaid() {
+		PrepaidOfThread() = nullptr;
+	}
+};
+
 struct CountedData : public PrivateAllocatorData {
 	CountedData(shared_ptr<Allocator> allocator_p, shared_ptr<BufferPool> pool_p)
 	    : allocator(std::move(allocator_p)), pool(std::move(pool_p)) {
 	}
 
 	void Count(int64_t size) const {
+		auto prepaid = PrepaidOfThread();
+		if (prepaid && size > 0) {
+			prepaid->Set(prepaid->Size() - MinValue<idx_t>(prepaid->Size(), UnsafeNumericCast<idx_t>(size)));
+		}
 		pool->UpdateUsedMemory(MemoryTag::EXTENSION, size);
 	}
 
@@ -176,26 +195,40 @@ void TdsBuffer::Drop(idx_t count) {
 
 namespace {
 
+struct TdsChunkGlobalState : public ResultFormatGlobalState {
+	//! Of the whole result, by all threads
+	atomic<idx_t> bytes {0};
+};
+
 struct TdsChunkLocalState : public ResultFormatLocalState {
 	unique_ptr<ResultUnit> unit;
 };
 
 } // namespace
 
-TdsChunkFormat::TdsChunkFormat(shared_ptr<TdsMemory> memory_p, BufferManager &buffers_p)
-    : ChunkFormat(QueryResultMemoryType::BUFFER_MANAGED), memory(std::move(memory_p)), buffers(buffers_p) {
+TdsChunkFormat::TdsChunkFormat(shared_ptr<TdsMemory> memory_p, BufferManager &buffers_p, idx_t granted_p)
+    : ChunkFormat(QueryResultMemoryType::BUFFER_MANAGED), memory(std::move(memory_p)), buffers(buffers_p),
+      granted(granted_p) {
+}
+
+unique_ptr<ResultFormatGlobalState> TdsChunkFormat::InitGlobal(const ResultFormatContext &) {
+	return make_uniq<TdsChunkGlobalState>();
 }
 
 unique_ptr<ResultFormatLocalState> TdsChunkFormat::InitLocal(ResultFormatGlobalState &) {
 	return make_uniq<TdsChunkLocalState>();
 }
 
-void TdsChunkFormat::AppendToUnit(ResultFormatGlobalState &, ResultFormatLocalState &lstate, DataChunk &chunk) {
-	{
-		// evicts, or refuses. The copy counts itself
-		TdsCharge room(memory);
-		room.Reserve(buffers, chunk.GetDataSize());
+void TdsChunkFormat::AppendToUnit(ResultFormatGlobalState &gstate, ResultFormatLocalState &lstate, DataChunk &chunk) {
+	const auto size = chunk.GetDataSize();
+	// the copy counts itself and uses this up: other threads must not take the same room
+	TdsCharge room(memory);
+	if (gstate.Cast<TdsChunkGlobalState>().bytes.fetch_add(size) + size > granted) {
+		// Evicts, or refuses. The strings of the copy take up to twice their size. Some room stays: when the pool is
+		// full DuckDB runs nothing, not even a SET
+		room.Reserve(buffers, size * 2 + granted);
 	}
+	Prepaid paying(room);
 	auto copy = make_uniq<DataChunk>();
 	copy->Initialize(memory->counted, chunk.GetTypes(), MaxValue<idx_t>(chunk.size(), 1));
 	chunk.Copy(*copy, 0);

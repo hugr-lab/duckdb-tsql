@@ -95,13 +95,15 @@ private:
 };
 
 //! DuckDB's chunks of rows, counted from here to the last byte of them that is encoded. DuckDB's own format allocates
-//! them past the pool. A chunk DuckDB has no room for ends the query: OutOfMemoryException.
+//! them past the pool. The first `granted` bytes of a result are never refused: clients that do not read must not keep
+//! the others from a SET or a short answer. A chunk beyond them that DuckDB has no room for ends the query.
 //! A result that is kept whole is in DuckDB's buffers, and may go to disk
 class TdsChunkFormat : public ChunkFormat {
 public:
-	TdsChunkFormat(shared_ptr<TdsMemory> memory, BufferManager &buffers);
+	TdsChunkFormat(shared_ptr<TdsMemory> memory, BufferManager &buffers, idx_t granted);
 
 public:
+	unique_ptr<ResultFormatGlobalState> InitGlobal(const ResultFormatContext &context) override;
 	unique_ptr<ResultFormatLocalState> InitLocal(ResultFormatGlobalState &gstate) override;
 	void AppendToUnit(ResultFormatGlobalState &gstate, ResultFormatLocalState &lstate, DataChunk &chunk) override;
 	bool IsUnitFinished(ResultFormatLocalState &lstate) override;
@@ -111,6 +113,7 @@ private:
 	shared_ptr<TdsMemory> memory;
 	//! Used only while a query runs, whose connection keeps the database
 	BufferManager &buffers;
+	const idx_t granted;
 };
 
 } // namespace door

@@ -121,7 +121,9 @@ closed database open nor is left without its allocator.
 - A request beyond its first packet, a value over `tsql_answer_piece_size`, the text of a handle and a chunk of rows that is to wait for its
   reader are refused then: error 701. The chunk ends the query, as any operator of DuckDB without memory does.
 - A request of one packet, which may be a COMMIT, a piece of rows up to that size and the buffers to send it are counted all the same,
-  without a refusal. An answer that has begun does not fail for one piece, and a request has one at most.
+  without a refusal. So are the first `tsql_answer_piece_size` bytes of rows that wait for their reader: clients that do not read must not
+  keep the others from signing in, a SET or a short answer. For the same reason the rows beyond them leave that much of the pool free: when it
+  is full DuckDB runs nothing.
 
 ### One allocator
 
@@ -222,6 +224,8 @@ login packet only, which is limited to 128 KB. The message of 701 names no sizes
 - OpenSSL's own structures, the threads and their stacks, and small texts such as names are not counted, about 75 KB for an idle connection
   with its DuckDB connection; `tsql_max_connections` bounds them.
 - Clients that do not read get 701 where the door took more than `memory_limit` before.
+- When many clients sign in at once under a small limit, a few may still get 701 for their first SET: 0 to 5 of 400 at 300 MB, since the scrypt of
+  four logins alone is 67 MB. Before the room was left free it was a third to a half of them.
 - SQL Server waits for memory before it gives 701; the door refuses at once.
 
 ## Alternatives considered

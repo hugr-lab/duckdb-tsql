@@ -1962,6 +1962,16 @@ static void TestNoMemory() {
 	std::this_thread::sleep_for(std::chrono::seconds(1));
 	Check(Held(server) < 80000000, "clients that do not read stay within the limit");
 	Check(client.Batch("BEGIN TRANSACTION; COMMIT").errors.empty(), "a transaction without room");
+	for (idx_t i = 0; i < 20; i++) {
+		// what a library asks when it connects, and a short answer
+		Client late(server.port);
+		Check(late.SignIn().login_ack, "a login without room");
+		for (auto &sql :
+		     {"SET ANSI_NULLS ON; SET QUOTED_IDENTIFIER ON", "SELECT @@SPID AS x", "SELECT x FROM sales.o"}) {
+			auto answer = late.Batch(sql);
+			Check(answer.errors.empty(), string(sql) + " without room: " + answer.error_text);
+		}
+	}
 	slow.clear();
 	Check(Holds(server, -2000000, 2000000), "nothing is left of them");
 	Check(client.Batch(MANY_ROWS).rows == 100000, "there is room again");
