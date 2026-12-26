@@ -146,6 +146,15 @@ under both licenses was not tried.
 ## Steps
 
 1. `tsql_sources.cmake`, `Load` and `IsLoaded`, the host in the tests. In this repository only. **Built.**
-2. A build of duckdb-acl with it, in a copy that is not pushed: OpenSSL 3.6.3, the size, the time of the build. What it finds comes back here.
+2. A build of duckdb-acl with it, in a copy that is not pushed. **Done** on 2026-12-26, on macOS arm64, with a platform that refuses everybody:
+   - It compiles and links without a change here, with acl's OpenSSL 3.6.3 and simdutf 8.2.0 (ours: 3.6.0 and 6.1.1).
+   - acl's loadable grows from 82.1 to 84.4 MB.
+   - 201 of 202 test files of acl pass, 35 are skipped for what this machine lacks. The one that fails demands a category for every function:
+     25 scalar and 4 table functions of tsql have none yet.
+   - **acl has to sort them before anybody uses it**: until then it refuses the functions that T-SQL is rewritten to, `tsql_add` for the `+` of texts
+     and `tsql_sum` for `SUM`, among them. The table functions (`tsql_serve` and its like) are not for a client.
+   - acl decides T-SQL as it decides its own SQL: a role without rights gets no table by `TSQL`, by `QUACK` or by `DROP`.
+   - Clients (go-mssqldb, ODBC) reach the platform through the door. `LOAD tsql` before acl and after it is refused as a whole.
+   - Not tried: Linux and Windows, hugr-node, a real platform.
 
 The platform itself (`PolicyStore` behind `Open`, `Bind`, `Admit`) is duckdb-acl's work and its spec, after its v0.1.0.
