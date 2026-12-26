@@ -128,8 +128,10 @@ an object for the session, which has the other calls.
 - A refusal ends the connection: of `Open` or the first `Bind` as error 18456, later without an answer. The reason goes to the log only.
 - **A session's end is its connection's** (acl's rule, its spec 238): what runs is interrupted, the transaction rolls back, the client is
   disconnected. A prepared handle runs as acl decided it when it was prepared, and ends with the session.
-- **A door takes the platform once, when it starts.** Loaded acl without the contract, or with another version of it: `tsql_serve`
-  fails. acl loaded after the start of a door without a platform: that door admits nobody any more, and says so in the log.
+- **A door takes the platform once, when it starts.** What is registered with another version of the contract: `tsql_serve`
+  fails. A platform registered after the start of a door without one: that door admits nobody any more, and says so in the log.
+- **The door knows a platform by the contract alone**, never by the name of an extension (the owner, 2026-12-26). So an access control
+  extension that does not know the contract does not limit the door: its clients sign in with `tsql_login` and have the instance's rights.
 - The door's DuckDB connections change during a session (a reset, a MARS session): each new one is bound before it is used.
 - The header is drafted here and tested with a toy platform. Its home is duckdb-ext-common, with a spec there; acl implements it.
 
