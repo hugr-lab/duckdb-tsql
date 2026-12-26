@@ -100,7 +100,7 @@ registers a platform, a C++ object behind a versioned header (spec 002, "The pla
 
 | method | version | the door checks | then, with a platform |
 | --- | --- | --- | --- |
-| SQL login | 1 | LOGIN7 user and password against a `tsql_login` secret (4.4) | it gets the login and the secret's claims, never the password |
+| SQL login | 1 | LOGIN7 user and password against a `tsql_login` secret (4.4) | it checks the login and the password itself (spec 011) |
 | FEDAUTH | 2 | the token from LOGIN7, or from FEDAUTH_TOKEN after FEDAUTHINFO (MSAL); against a `tsql_issuer` secret if one exists | it gets the token and verifies it itself (acl: `acl_session_open`) |
 | Kerberos / SSPI | later | a GSSAPI acceptor (keytab), SPNEGO; libgssapi by dlopen | it gets the verified principal |
 

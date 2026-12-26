@@ -9,7 +9,7 @@ class ExtensionLoader;
 namespace tsql {
 namespace door {
 
-//! CREATE SECRET (TYPE tsql_login, USER, PASSWORD | VERIFIER, CLAIMS): who may sign in to a door
+//! CREATE SECRET (TYPE tsql_login, USER, PASSWORD | VERIFIER): who may sign in to a door
 void RegisterTsqlLoginSecret(ExtensionLoader &loader);
 
 //! A salted scrypt hash that a password can be checked against: $scrypt$ln=14,r=8,p=5$<salt>$<hash>
