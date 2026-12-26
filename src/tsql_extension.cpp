@@ -8,6 +8,7 @@
 #include "tsql_extension.hpp"
 #endif
 #include "tsql_metadata.hpp"
+#include "tsql_number.hpp"
 #include "tsql_operators.hpp"
 #include "tsql_statement.hpp"
 #include "tsql_text.hpp"
@@ -163,6 +164,7 @@ void Register(ExtensionLoader &loader) {
 	RegisterTsqlConvert(loader);
 	RegisterTsqlAggregates(loader);
 	RegisterTsqlOperators(loader);
+	RegisterTsqlNumber(loader);
 	RegisterTsqlMetadata(loader);
 	door::RegisterTsqlDoor(loader);
 

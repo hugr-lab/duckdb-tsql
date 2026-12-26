@@ -385,3 +385,19 @@ SELECT id FROM T1 WHERE CAST(created AS datetimeoffset(3)) = '2024-05-01T02:00:0
 SELECT id FROM T1 WHERE CAST(dto AS datetime2(3)) < '2026-01-01T00:00:05'
 SELECT id, TRY_CAST(REPLACE(code, 'C', '2024020') AS date) x FROM T1 WHERE id < 60
 SELECT id, TRY_CAST(code AS datetime2(3)) x, CAST('Feb 29 2024' AS date) y FROM T1 WHERE TRY_CAST(code AS datetime2(3)) IS NULL AND id < 60
+SELECT id, CAST(amount AS int), CAST(f AS int), CAST(-amount AS bigint), CAST(-f AS smallint) FROM T1 WHERE id < 40
+SELECT id FROM T1 WHERE CAST(amount AS int) = 12
+SELECT id FROM T1 WHERE CAST(f AS bigint) = 7
+SELECT CAST(f AS int), COUNT(*) FROM T1 WHERE id < 100 GROUP BY CAST(f AS int)
+SELECT CAST(amount AS smallint), COUNT(*) FROM T1 WHERE id < 100 GROUP BY CAST(amount AS smallint)
+SELECT id, CAST(mo AS int), CAST(big AS decimal(20,0)), CAST(flag AS int), CAST(ti AS bigint) FROM T1 WHERE id < 40
+SELECT id, CAST(SUBSTRING(code, 2, 9) AS int), CAST(SUBSTRING(code, 2, 9) AS float), CAST(SUBSTRING(code, 2, 9) AS decimal(9,2)) FROM T1 WHERE id < 60
+SELECT id FROM T1 WHERE CAST(SUBSTRING(code, 2, 9) AS int) = 7
+SELECT CAST(SUBSTRING(code, 2, 9) AS bigint), COUNT(*) FROM T1 GROUP BY CAST(SUBSTRING(code, 2, 9) AS bigint)
+SELECT id, TRY_CAST(code AS int), TRY_CAST(code AS decimal(9,2)), TRY_CAST(code AS float), TRY_CAST(SUBSTRING(code, 3, 9) AS int), TRY_CAST(SUBSTRING(code, 3, 9) AS decimal(9,2)) FROM T1 WHERE id < 60
+SELECT id FROM T1 WHERE TRY_CAST(code + '.5' AS int) IS NOT NULL OR TRY_CAST(SUBSTRING(code, 2, 9) + '.5' AS int) IS NOT NULL
+SELECT id FROM T1 WHERE TRY_CAST(SUBSTRING(code, 2, 1) + 'e1' AS float) = 40
+SELECT id FROM T1 WHERE TRY_CAST(SUBSTRING(code, 3, 9) AS money) = 0
+SELECT id, CAST(data AS int), CAST(data AS bigint), CAST(data AS tinyint) FROM T1 WHERE id BETWEEN 250 AND 270
+SELECT id FROM T1 WHERE CAST(data AS int) = 300
+SELECT id, CAST(CAST(amount AS money) AS int) FROM T1 WHERE id < 40

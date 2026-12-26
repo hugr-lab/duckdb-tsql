@@ -318,3 +318,15 @@ SELECT "Tbl1001"."id" "Col1002" FROM "tsql_pushdown"."dbo"."t1" "Tbl1001" WHERE 
 SELECT "Tbl1001"."id" "Col1003" FROM "tsql_pushdown"."dbo"."t1" "Tbl1001" WHERE CONVERT(datetime2(3),"Tbl1001"."dto",0)<convert(datetime2(7), '2026-01-01T00:00:05')
 SELECT "Tbl1001"."id" "Col1003","Tbl1001"."code" "Col1004" FROM "tsql_pushdown"."dbo"."t1" "Tbl1001" WHERE "Tbl1001"."id"<(60)
 SELECT "Tbl1001"."id" "Col1004","Tbl1001"."code" "Col1005",TRY_CAST("Tbl1001"."code" AS datetime2(3)) "Expr1002",convert(date, '2024-02-29') "Expr1003" FROM "tsql_pushdown"."dbo"."t1" "Tbl1001" WHERE TRY_CAST("Tbl1001"."code" AS datetime2(3)) IS NULL AND "Tbl1001"."id"<(60)
+SELECT "Tbl1001"."id" "Col1006","Tbl1001"."amount" "Col1007","Tbl1001"."f" "Col1008",CONVERT(int,"Tbl1001"."amount",0) "Expr1002",CONVERT(int,"Tbl1001"."f",0) "Expr1003",CONVERT(bigint, -"Tbl1001"."amount",0) "Expr1004",CONVERT(smallint, -"Tbl1001"."f",0) "Expr1005" FROM "tsql_pushdown"."dbo"."t1" "Tbl1001" WHERE "Tbl1001"."id"<(40)
+SELECT "Tbl1001"."id" "Col1002" FROM "tsql_pushdown"."dbo"."t1" "Tbl1001" WHERE CONVERT(int,"Tbl1001"."amount",0)=(12)
+SELECT "Tbl1001"."id" "Col1002" FROM "tsql_pushdown"."dbo"."t1" "Tbl1001" WHERE CONVERT(bigint,"Tbl1001"."f",0)=(7)
+SELECT "Expr1002",COUNT(*) "Expr1003" FROM (SELECT "Tbl1001"."id" "Col1004","Tbl1001"."f" "Col1005",CONVERT(int,"Tbl1001"."f",0) "Expr1002" FROM "tsql_pushdown"."dbo"."t1" "Tbl1001" WHERE "Tbl1001"."id"<(100)) Qry1006 GROUP BY "Expr1002"
+SELECT "Expr1002",COUNT(*) "Expr1003" FROM (SELECT "Tbl1001"."id" "Col1004","Tbl1001"."amount" "Col1005",CONVERT(smallint,"Tbl1001"."amount",0) "Expr1002" FROM "tsql_pushdown"."dbo"."t1" "Tbl1001" WHERE "Tbl1001"."id"<(100)) Qry1006 GROUP BY "Expr1002"
+SELECT "Tbl1001"."id" "Col1006","Tbl1001"."flag" "Col1007","Tbl1001"."big" "Col1008","Tbl1001"."ti" "Col1009","Tbl1001"."mo" "Col1010",CONVERT(int,"Tbl1001"."mo",0) "Expr1002",CONVERT(decimal(20,0),"Tbl1001"."big",0) "Expr1003",CONVERT(int,"Tbl1001"."flag",0) "Expr1004",CONVERT(bigint,"Tbl1001"."ti",0) "Expr1005" FROM "tsql_pushdown"."dbo"."t1" "Tbl1001" WHERE "Tbl1001"."id"<(40)
+SELECT "Tbl1001"."id" "Col1005","Tbl1001"."code" "Col1006" FROM "tsql_pushdown"."dbo"."t1" "Tbl1001" WHERE "Tbl1001"."id"<(60)
+SELECT "Tbl1001"."code" "Col1006" FROM "tsql_pushdown"."dbo"."t1" "Tbl1001"
+SELECT "Tbl1001"."id" "Col1007","Tbl1001"."code" "Col1008" FROM "tsql_pushdown"."dbo"."t1" "Tbl1001" WHERE "Tbl1001"."id"<(60)
+SELECT "Tbl1001"."id" "Col1005","Tbl1001"."data" "Col1006",CONVERT(int,"Tbl1001"."data",0) "Expr1002",CONVERT(bigint,"Tbl1001"."data",0) "Expr1003",CONVERT(tinyint,"Tbl1001"."data",0) "Expr1004" FROM "tsql_pushdown"."dbo"."t1" "Tbl1001" WHERE "Tbl1001"."id">=(250) AND "Tbl1001"."id"<=(270)
+SELECT "Tbl1001"."id" "Col1002" FROM "tsql_pushdown"."dbo"."t1" "Tbl1001" WHERE CONVERT(int,"Tbl1001"."data",0)=(300)
+SELECT "Tbl1001"."id" "Col1003","Tbl1001"."amount" "Col1004",CONVERT(int,CONVERT(money,"Tbl1001"."amount",0),0) "Expr1002" FROM "tsql_pushdown"."dbo"."t1" "Tbl1001" WHERE "Tbl1001"."id"<(40)

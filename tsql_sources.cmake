@@ -80,6 +80,7 @@ set(TSQL_SOURCES
     tsql_tokenizer.cpp
     tsql_dialect.cpp
     tsql_rewriter.cpp
+    tsql_number.cpp
     tsql_operators.cpp
     tsql_quack.cpp
     tsql_dbo.cpp

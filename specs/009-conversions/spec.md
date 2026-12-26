@@ -43,16 +43,18 @@ reason.
 The dialect does not know the types when it reads a cast. As for `/` (spec 007) and the styles of CONVERT (spec 003), it puts a function
 **under** the cast, which learns the type when it is bound and becomes DuckDB's own expression, or its argument, where that is enough:
 
-    CAST(x AS int)          CAST(tsql_whole(x) AS INTEGER)
-    TRY_CAST(x AS int)      TRY_CAST(tsql_whole(x, true) AS INTEGER)
+    CAST(x AS int)          CAST(tsql_whole(x, 'int') AS INTEGER)
+    TRY_CAST(x AS int)      TRY_CAST(tsql_whole(x, 'int', true) AS INTEGER)
 
-The cast above it still checks the range.
+The cast above it still checks the range. The type's name is for the bytes, of which `int` takes the last four and `bigint` eight, and for the
+error.
 
 ### To whole numbers: `tsql_whole`
 
 - a whole number: x itself, so the function costs nothing;
 - `decimal`, `real`, `float`: `trunc(x)`;
-- a text: blanks, a sign and digits. Empty or blank is 0. Anything else is error 245, and NULL under TRY_;
+- a text: blanks, a sign, blanks and digits. Empty or blank is 0, a sign alone too. Anything else is error 245 (8114 for `bigint`), and NULL under
+  TRY_;
 - `binary`: its last bytes as a number, high byte first;
 - **`money` rounds** in SQL Server. DuckDB has it as `decimal(19,4)`, and the metadata tells such a column as `decimal`, so a column is cut.
   Under a written `CAST(... AS money)` the dialect leaves the function out, and DuckDB's cast rounds.
@@ -60,8 +62,9 @@ The cast above it still checks the range.
 ### To `bit`, `decimal`, `float` and `money`
 
 A number is what it is today. A text goes through `tsql_number_text(x, 'type')`: empty is 0, except for `decimal`, where it is an error. An
-exponent is for `float` and `real` only. `inf`, `nan` and `_` are refused. `money` takes `$` and thousands divided by commas. `bit` takes
-`true`, `false` and whole numbers.
+exponent is for `float` and `real` only, with `e` or `d`, and what is too large for them is an error and not infinity. `inf`, `nan` and `_` are
+refused. `money` takes `$` and commas anywhere before the point. `bit` takes `true`, `false` and whole numbers. The errors have SQL Server's
+numbers: 8114, 235 for `money`, 293 for `smallmoney`.
 
 ### To text: `tsql_format`, which already applies the styles
 
@@ -95,10 +98,14 @@ its place would be a silent change of the data.
 DuckDB offers a query to an attached database as it is parsed, and a function of ours anywhere in it withdraws the offer (spec 007).
 
 - In the select list nothing changes: these functions stand outside of the inner query, as the other types do.
-- In WHERE, GROUP BY, ORDER BY and JOIN a cast to a whole number or to text puts a function inside. `WHERE CAST(k AS bigint) = 5` over
+- In WHERE, GROUP BY, ORDER BY and JOIN a cast to a number or to text puts a function inside. `WHERE CAST(k AS bigint) = 5` over
   an attached SQL Server is then no longer offered as a whole, even where `k` is an `int` and nothing would differ, because the type is
   known only later.
-- A literal is converted while the query is parsed, as the dates of spec 003 are.
+- A literal is converted while the query is parsed, as the dates of spec 003 are. There is no function either where the query casts to a whole
+  number, a `bit` or `money` first: `CAST(CAST(x AS int) AS bigint)`.
+
+What the functions cost, over ten million rows with one thread: nothing for whole numbers, 0.2 to 0.5 ns a value for `decimal` and `float` to
+`int`, 0.6 ns for a text to `int`, 6 to 7 ns for a text to `float` and `decimal`, where DuckDB's own cast takes 13 to 18 ns.
 
 ## Enforcement & security
 
@@ -115,7 +122,8 @@ The functions read values only. Under a platform (acl) they have to be allowed, 
 
 ## Steps
 
-1. Whole numbers, and texts to numbers.
+1. Whole numbers, and texts to numbers. **Built**: 75 texts in ten types compared with SQL Server 2025 one by one, and 401 queries through a linked
+   server.
 2. Numbers and `uniqueidentifier` to text.
 3. The precision of times, the missing conversions, NaN.
 
@@ -128,7 +136,10 @@ The functions read values only. Under a platform (acl) they have to be allowed, 
 - `datetime2(7)` keeps microseconds, so `=` with a TIMESTAMP_NS column misses the rest. TIMESTAMP_NS ends in 2262, and a comparison with
   `'9999-12-31'` would fail.
 - `datetimeoffset` keeps no offset; its text is in UTC.
-- `'- 12'`, with a blank after the sign, is no number here.
+- Only the blank counts as one around a number: SQL Server takes a tab or a no-break space before a `float`, and a line's end after `money`. Of
+  the currency signs only `$` is taken. `money` holds more digits than SQL Server's, whose limit is 922337203685477.5807.
+- A text too large for `int` and its like is error 245, not 244 or 248.
+- A `sql_variant` is converted by DuckDB, which rounds. So is what no cast is written for: a `decimal` put into an `int` column.
 - Numbers other than whole ones, and dates, to `varbinary` stay an error.
 - `uniqueidentifier` in `<`, `>`, MIN and MAX has DuckDB's order (spec 007).
 

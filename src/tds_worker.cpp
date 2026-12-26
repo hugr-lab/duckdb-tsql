@@ -56,6 +56,15 @@ SqlServerError MapError(const ErrorData &error, StatementType statement) {
 	case ExceptionType::SYNTAX:
 		return {102, 15};
 	case ExceptionType::CONVERSION:
+		if (StringUtil::StartsWith(error.RawMessage(), "Error converting data type")) {
+			return {8114, 16};
+		}
+		if (StringUtil::StartsWith(error.RawMessage(), "Cannot convert a char value to money")) {
+			return {235, 16};
+		}
+		if (StringUtil::StartsWith(error.RawMessage(), "Cannot convert char value to smallmoney")) {
+			return {293, 16};
+		}
 		return {245, 16};
 	case ExceptionType::OUT_OF_RANGE:
 		return {8115, 16};
