@@ -1,9 +1,9 @@
 //===----------------------------------------------------------------------===//
 // tds_platform.hpp - who a door's clients are, and what they may do
 //
-// The door of duckdb-tsql checks a client's password. Everything after that is the platform's: duckdb-acl opens a
-// session for the login and decides every statement on the connections the door binds to it. A platform registers one
-// object per database, in any load order but before tsql_serve:
+// The door of duckdb-tsql reads what a client presents, a password or a token, and checks neither. duckdb-acl decides
+// who that is, opens a session, and decides every statement on the connections the door binds to it. A platform
+// registers one object per database, in any load order but before tsql_serve:
 //
 //   string why;
 //   auto registry = TdsPlatformRegistry::Reach(db.GetObjectCache(), why);
@@ -11,7 +11,9 @@
 //
 // The rules of the contract:
 //
-// - No password, token or SQL text crosses it. A platform reads statements where DuckDB parses them: a client's text is
+// - Passwords and tokens cross it in Open only. A platform keeps them out of `why` and of what it throws.
+// - There is one Open for a TDS connection, whatever the number of its MARS sessions.
+// - No SQL text crosses it. A platform reads statements where DuckDB parses them: a client's text is
 //   the statement TSQL <literal>, and what runs carries the text that DuckDB parsed. A statement the door made of a
 //   client's own (BEGIN of a batch) carries that one's text.
 // - The login's database is opened by the client's USE, and SELECT DB_NAME() of the client's tells its name. A platform
@@ -25,7 +27,8 @@
 // - The queue is the platform's: order, priorities, limits and times. The door asks Admit before a batch or a call and
 //   waits as long as the answer is WAIT. What a client's library asks for outside of T-SQL (BEGIN,
 //   COMMIT, ROLLBACK, a reset, dropping a handle) takes no place: most of it gives something back.
-// - A call returns promptly: a login, a request or the listening thread waits for it.
+// - A call returns promptly, since a request or the listening thread waits for it. Only Open may wait, until the
+//   deadline of the login: for the keys of an issuer, or for a turn to check a password.
 // - Nothing here may keep the database or a ClientContext alive: the door notices by the references that a database was
 //   closed. The platform itself may be destroyed after the database, on a thread of the door.
 // - The door copies ClientConfig and the search path between the connections of one session.
@@ -53,18 +56,39 @@ namespace door {
 
 struct TdsPlatformContract {
 	static constexpr int32_t MAGIC = 0x54445350; // "TDSP"
-	static constexpr int32_t VERSION = 3;
+	static constexpr int32_t VERSION = 4;
 };
 
-//! A client whose password the door has checked
+enum class TdsCredentialKind : uint8_t { PASSWORD = 0, TOKEN = 1 };
+
+//! What a client presents, and what it says of itself. Only during Open: the door wipes the credential after it
 struct TdsPlatformLogin {
-	//! USER of its tsql_login secret, and the CLAIMS there
-	string login;
-	vector<std::pair<string, vector<string>>> claims;
-	//! What the client says of itself: the database it asks for, empty for the default, and the program's name
-	string database;
-	string application;
-	string address;
+	TdsCredentialKind kind;
+	//! With a token it may be empty, and proves nothing
+	const string &login;
+	//! The password, or the token as the client sent it
+	const string &credential;
+	//! The database it asks for, empty for the default, and the program's name
+	const string &database;
+	const string &application;
+	const string &address;
+	//! The client gets no answer after it, so Open has to return by then
+	std::chrono::steady_clock::time_point deadline;
+};
+
+//! Where a client gets a token for this door
+struct TdsTokenSource {
+	//! https://login.microsoftonline.com/<tenant>
+	string authority;
+	//! api://<application>
+	string resource;
+};
+
+enum class TdsSignIn : uint8_t {
+	OPEN = 0,
+	REFUSED = 1,
+	//! Not now: the client may try again
+	BUSY = 2
 };
 
 enum class TdsSessionEnd : uint8_t {
@@ -188,6 +212,9 @@ class TdsPlatformSession {
 public:
 	virtual ~TdsPlatformSession() = default;
 
+	//! Who signed in: for SUSER_SNAME() and tsql_connections(). Asked once, right after Open
+	virtual string Name() = 0;
+
 	//! For each DuckDB connection the door opens for the client, before anything runs on it
 	virtual bool Bind(ClientContext &context, string &why) = 0;
 
@@ -228,8 +255,17 @@ class TdsPlatform {
 public:
 	virtual ~TdsPlatform() = default;
 
-	//! The session of a client that signs in, or null to refuse it
-	virtual shared_ptr<TdsPlatformSession> Open(const TdsPlatformLogin &login, string &why) = 0;
+	//! Who the client is. OPEN comes with a session; otherwise `why` goes to the log. Several clients at once
+	virtual TdsSignIn Open(const TdsPlatformLogin &login, shared_ptr<TdsPlatformSession> &session, string &why) = 0;
+
+	//! Whether clients may present tokens. The door does not take them yet (step 2 of spec 011)
+	virtual bool TakesTokens() {
+		return false;
+	}
+	//! For a client that has no token yet: `login` is what it says of itself. False: it has to bring one
+	virtual bool TokenSource(const string &login, TdsTokenSource &source, string &why) {
+		return false;
+	}
 
 	//! A door of the database is about to take clients
 	virtual void DoorStarts(const shared_ptr<const TdsDoorView> &door) {

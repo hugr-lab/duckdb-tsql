@@ -95,7 +95,7 @@ TdsBytes TdsConnection::ReadLoginMessage(TdsPacketType expected, idx_t limit) {
 void TdsConnection::Refuse(uint32_t number, const string &text, const string &reason) {
 	services.meters->failed_logins++;
 	TdsWriter answer;
-	answer.WriteError(number, 14, text);
+	answer.WriteError(number, number == TdsError::BUSY ? 17 : 14, text);
 	answer.WriteDone(TDS_DONE_ERROR);
 	SendMessage(answer.bytes);
 	throw TdsDisconnect(reason);
@@ -129,13 +129,7 @@ void TdsPasswordChecks::End() {
 	ended.notify_all();
 }
 
-bool TdsConnection::CheckPassword(TdsLogin &login, TdsClaims &claims) {
-	struct Wipe {
-		string &password;
-		~Wipe() {
-			OPENSSL_cleanse(&password[0], password.size());
-		}
-	} wipe {login.password};
+bool TdsConnection::CheckPassword(const TdsLogin &login) {
 	struct Turn {
 		TdsPasswordChecks &checks;
 		~Turn() {
@@ -146,33 +140,51 @@ bool TdsConnection::CheckPassword(TdsLogin &login, TdsClaims &claims) {
 	Turn turn {services.password_checks};
 	TdsCharge hashing(services.meters->memory);
 	hashing.Set(TsqlLoginMemory());
-	return session.CheckPassword(login.user, login.password, claims);
+	return session.CheckPassword(login.user, login.password);
 }
 
-shared_ptr<TdsPlatformLink> TdsConnection::OpenPlatform(const TdsLogin &login, TdsClaims claims) {
+shared_ptr<TdsPlatformLink> TdsConnection::Authenticate(const TdsLogin &login, const string &who,
+                                                        std::chrono::steady_clock::time_point deadline) {
+	const auto refusal = "Login failed for user '" + login.user + "'.";
 	if (!services.platform) {
-		auto instance = services.references->Lock();
-		if (instance && FindTdsPlatform(*instance)) {
-			throw InvalidInputException("a platform came after this door had started: start the door again");
+		if (!CheckPassword(login)) {
+			Refuse(18456, refusal, who + "no such tsql_login secret, or another password");
+		}
+		string late;
+		try {
+			auto instance = services.references->Lock();
+			if (instance && FindTdsPlatform(*instance)) {
+				late = "a platform came after this door had started: start the door again";
+			}
+		} catch (std::exception &ex) {
+			late = ErrorData(ex).RawMessage();
+		}
+		if (!late.empty()) {
+			Refuse(18456, refusal, who + late);
 		}
 		return nullptr;
 	}
-	TdsPlatformLogin client;
-	client.login = login.user;
-	client.claims = std::move(claims);
-	client.database = login.database;
-	client.application = login.application;
-	client.address = address;
+	// it alone knows who may come in: the secrets of tsql_login are for a door without one
+	const TdsPlatformLogin client {TdsCredentialKind::PASSWORD, login.user, login.password, login.database,
+	                               login.application,           address,    deadline};
+	shared_ptr<TdsPlatformLink> link;
 	string why;
-	auto link = TdsPlatformLink::Open(*services.platform, client, lane_context.log, why);
-	if (!link) {
-		throw InvalidInputException("the platform refused it: %s", why);
+	const auto answer = TdsPlatformLink::Open(*services.platform, client, lane_context.log, link, why);
+	// throws when the platform took longer than the login may
+	channel.Socket().NextWait();
+	switch (answer) {
+	case TdsSignIn::OPEN:
+		return link;
+	case TdsSignIn::BUSY:
+		Refuse(TdsError::BUSY, TdsError::BUSY_TEXT, who + "the platform is busy: " + why);
+	default:
+		Refuse(18456, refusal, who + "the platform refused it: " + why);
 	}
-	return link;
 }
 
 void TdsConnection::SignIn() {
 	channel.Socket().SetDeadline(services.login_timeout);
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(services.login_timeout);
 	bool strict = channel.StartsWithTls();
 	if (strict) {
 		channel.AcceptTls(services.tls, false);
@@ -192,6 +204,16 @@ void TdsConnection::SignIn() {
 	auto message = ReadLoginMessage(TdsPacketType::LOGIN7, MAX_LOGIN);
 	auto login = TdsLogin::Parse(message);
 	OPENSSL_cleanse(message.data(), message.size());
+	struct Wipe {
+		string &password;
+		void Now() {
+			OPENSSL_cleanse(&password[0], password.size());
+			password.clear();
+		}
+		~Wipe() {
+			Now();
+		}
+	} wipe {login.password};
 	auto who = "login \"" + login.user + "\": ";
 	auto refusal = "Login failed for user '" + login.user + "'.";
 	if (login.version < TDS_VERSION_74 && login.version != TDS_VERSION_80) {
@@ -200,12 +222,11 @@ void TdsConnection::SignIn() {
 	if (login.integrated || login.federated) {
 		Refuse(18456, refusal, who + "only SQL logins are supported");
 	}
-	TdsClaims claims;
-	if (!CheckPassword(login, claims)) {
-		Refuse(18456, refusal, who + "no such tsql_login secret, or another password");
-	}
+	auto platform = Authenticate(login, who, deadline);
+	wipe.Now();
+	const auto name = platform ? platform->Name() : login.user;
 	try {
-		session.Open(OpenPlatform(login, std::move(claims)), login.utf8);
+		session.Open(std::move(platform), name, login.utf8);
 	} catch (std::exception &ex) {
 		Refuse(18456, refusal, who + ErrorData(ex).RawMessage());
 	}
@@ -237,7 +258,7 @@ void TdsConnection::SignIn() {
 		info = TdsClientInfo();
 		info->id = services.references->NextClient();
 		info->spid = lane_context.spid;
-		info->login = login.user;
+		info->login = name;
 		info->application = login.application;
 		info->address = address;
 		info->started = timestamp_tz_t(Timestamp::GetCurrentTimestamp());

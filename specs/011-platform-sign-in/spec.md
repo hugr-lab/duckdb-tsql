@@ -40,12 +40,12 @@ enum class TdsCredentialKind : uint8_t { PASSWORD, TOKEN };
 struct TdsPlatformLogin {
 	TdsCredentialKind kind;
 	//! From LOGIN7. With a token it may be empty, and proves nothing
-	string login;
+	const string &login;
 	//! The password or the token. The door wipes it when Open returns
 	const string &credential;
-	string database;
-	string application;
-	string address;
+	const string &database;
+	const string &application;
+	const string &address;
 	//! When the door gives up on this login
 	std::chrono::steady_clock::time_point deadline;
 };
@@ -67,7 +67,7 @@ class TdsPlatform {
 };
 
 class TdsPlatformSession {
-	//! Who signed in, for tsql_connections()
+	//! Who signed in, for SUSER_SNAME() and tsql_connections()
 	virtual string Name() = 0;
 };
 ```
@@ -77,6 +77,7 @@ class TdsPlatformSession {
 - `Open` runs on the client's own thread and may wait, for keys of an issuer say, until `deadline`. The limit of password checks at once is then the
   platform's (acl has four); the door's own limit is for `tsql_login`.
 - `REFUSED` is error 18456 without a reason. `BUSY` is 40501, after which libraries try again. The reason goes to the log.
+  A client whose check ends after the deadline is not let in.
 - The door does not look into a token: signature, issuer, audience, roles and expiry are the platform's to judge.
 
 ### Tokens on the wire
@@ -135,7 +136,7 @@ Not part of this repository; the contract was drawn along what acl has.
 
 ## Steps
 
-1. The contract, and passwords to the platform.
+1. The contract, and passwords to the platform. **Built.**
 2. Tokens.
 3. The clients with Entra.
 

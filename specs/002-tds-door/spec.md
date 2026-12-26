@@ -21,7 +21,7 @@ nothing else, so today none of them can reach DuckDB or DuckLake through this ex
 | In this spec | Later, each with its own spec |
 | --- | --- |
 | TDS 7.4 and TDS 8 (strict), TLS always; MARS; cancel; connection reset | FEDAUTH (Entra, OIDC), Kerberos |
-| SQL logins from `tsql_login` secrets; the platform contract for acl | the system catalog: four-part names' rowset procedures, `sys.*`, SSMS |
+| SQL logins from `tsql_login` secrets, or checked by the platform (spec 011); the platform contract for acl | the system catalog: four-part names' rowset procedures, `sys.*`, SSMS |
 | SQL batches, `sp_executesql`, `sp_prepare` and its family, the two describe procedures | server cursors (INSERT through a linked server), BULK, table-valued parameters |
 | transactions, typed results, SQL Server's error numbers | OUTPUT parameters and the variables of a batch |
 
@@ -95,7 +95,8 @@ an object for the session, which has the other calls.
 
 | Call | When | What for |
 | --- | --- | --- |
-| `Open(login)` | after the door's own password check | acl opens a session, or refuses with a reason for the log |
+| `Open(login)` | once for each connection, in the place of a check by the door (spec 011) | acl decides who that is and opens a session, or refuses with a reason for the log |
+| `Name()` | right after `Open` | the user in `SUSER_SNAME()` and `tsql_connections()` |
 | `Bind(context)` | for each DuckDB connection the door opens for the client, before anything runs on it | acl decides every statement on it |
 | `BeginUse()`, `EndUse(used)` | around each request | the session counts as active; what the request was (spec 010) |
 | `Admit(ticket)`, `Leave(ticket)` | before a batch or a call, and when it is over | the platform's queue (spec 010) |
@@ -104,7 +105,8 @@ an object for the session, which has the other calls.
 | `BeginInternal(context)`, `EndInternal(context)` | around the door's own statements | they run as the node |
 | `Close(reason)` | when the client's connection ends, whatever ended it | exactly once for each `Open` that let in |
 
-- `Open` gets the login, the claims of its secret, the address, the program and the database. **Never the password.**
+- `Open` gets the login and the password as the client sent them, the address, the program and the database. The door reads no
+  `tsql_login` secret beside a platform.
 - The door's own statements are those no client wrote: dropping temporary tables of a call or before a reset, a
   transaction the client's library or `IMPLICIT_TRANSACTIONS` asks for, and the rollback of one left open. Copying the environment
   between MARS sessions runs no statement. **A `USE`, `SET` or `BEGIN` in a client's text is the

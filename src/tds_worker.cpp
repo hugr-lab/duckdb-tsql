@@ -557,8 +557,7 @@ bool TdsWorker::Admit(TdsAnswer &answer) {
 			ticket->Wait(again);
 			break;
 		default:
-			throw TdsError(TdsError::BUSY,
-			               why.empty() ? "The service is currently busy. Retry the request later." : why);
+			throw TdsError(TdsError::BUSY, why.empty() ? TdsError::BUSY_TEXT : why);
 		}
 	}
 }

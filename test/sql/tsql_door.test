@@ -22,7 +22,7 @@ SELECT count(*) FROM duckdb_secrets() WHERE secret_string LIKE '%pass-word%'
 0
 
 statement ok
-CREATE SECRET verified (TYPE tsql_login, USER 'v', VERIFIER '$scrypt$ln=14,r=8,p=5$AAECAwQFBgcICQoLDA0ODw==$AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=', CLAIMS MAP {'roles': ['automation']})
+CREATE SECRET verified (TYPE tsql_login, USER 'v', VERIFIER '$scrypt$ln=14,r=8,p=5$AAECAwQFBgcICQoLDA0ODw==$AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=')
 
 statement error
 CREATE SECRET x (TYPE tsql_login, PASSWORD 'p')
