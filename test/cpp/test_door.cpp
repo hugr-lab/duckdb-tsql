@@ -3001,6 +3001,8 @@ struct ToyPlatform : public TdsPlatform {
 	//! With any it answers USE and DB_NAME() itself, as duckdb-acl does for its virtual catalogs. The first is the
 	//! default
 	vector<string> catalogs;
+	//! What Bind sets, a setting of an extension and one of DuckDB: 0 for nothing
+	atomic<idx_t> budget {0};
 	//! The databases it was asked about: which schema is dbo there
 	vector<string> asked;
 	//! Its queue: what it answers, and after which time it wants to be asked again
@@ -3188,6 +3190,12 @@ struct ToySession : public TdsPlatformSession {
 			platform.Wrong("bound twice");
 		}
 		context.registered_state->Insert("toy", state);
+		ExtensionOption option;
+		if (platform.budget > 0 && DBConfig::GetConfig(context).TryGetExtensionOption("toy_budget", option)) {
+			auto &config = ClientConfig::GetConfig(context);
+			config.user_settings.SetUserSetting(option.setting_index.GetIndex(), Value::UBIGINT(platform.budget));
+			config.operator_memory_limit = platform.budget << 20;
+		}
 		if (!platform.catalogs.empty()) {
 			auto &config = ClientConfig::GetConfig(context);
 			auto names = config.active_grammar_extensions;
@@ -4011,6 +4019,43 @@ static void TestPlatformSignIn() {
 	Check(toy->AllWrong().empty(), toy->AllWrong());
 }
 
+//! What a platform sets for a session is there on each of its connections, and after a reset
+static void TestPlatformSettings() {
+	using texts = vector<string>;
+	const string ask = "QUACK SELECT current_setting('toy_budget')::VARCHAR || ', ' || "
+	                   "coalesce(current_setting('operator_memory_limit'), 'none') AS x";
+	auto toy = make_shared_ptr<ToyPlatform>();
+	toy->budget = 7;
+	Server server("", [&](DuckDB &db) {
+		DBConfig::GetConfig(*db.instance)
+		    .AddExtensionOption("toy_budget", "a setting of an extension", LogicalType::UBIGINT, Value::UBIGINT(1));
+		Register(db, toy);
+	});
+	{
+		MarsClient mars(server.port);
+		for (uint16_t id : {0, 1}) {
+			Check(mars.Batch(id, ask).values == texts {"7, 7.0 MiB"}, "each MARS session has the settings");
+		}
+		Check(toy->bound > 1, "on connections of their own");
+		Check(mars.Batch(0, "QUACK SET toy_budget = 9").errors.empty() &&
+		          mars.Batch(1, ask).values == texts {"9, 7.0 MiB"},
+		      "what one sets, the other has");
+	}
+	Client client(server.port);
+	client.SignIn();
+	client.Batch("QUACK SET toy_budget = 9");
+	Check(client.Batch(ask, TDS_STATUS_LAST | TDS_STATUS_RESET).values == texts {"7, 7.0 MiB"}, "a reset");
+	client.Batch("QUACK SET toy_budget = 9");
+	client.Batch("BEGIN TRANSACTION");
+	Check(client.Batch(ask, TDS_STATUS_LAST | TDS_STATUS_RESET_KEEP_TRANSACTION).values == texts {"7, 7.0 MiB"},
+	      "one that keeps the transaction");
+	client.Batch("COMMIT");
+	toy->budget = 0;
+	Check(client.Batch(ask, TDS_STATUS_LAST | TDS_STATUS_RESET).values == texts {"1, none"},
+	      "a reset has only what Bind sets again");
+	Check(toy->AllWrong().empty(), toy->AllWrong());
+}
+
 //! A token instead of a password: the client has one, or the door says where to get it
 static void TestTokens() {
 	using numbers = vector<uint32_t>;
@@ -4250,6 +4295,7 @@ int main(int argc, char **argv) {
 	                                                           {"queue", TestQueue},
 	                                                           {"platform_sign_in", TestPlatformSignIn},
 	                                                           {"tokens", TestTokens},
+	                                                           {"platform_settings", TestPlatformSettings},
 	                                                           {"meters", TestMeters},
 	                                                           {"batches", TestBatches},
 	                                                           {"cancel", TestCancel},
