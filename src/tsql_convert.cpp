@@ -546,6 +546,9 @@ bool ReadClock(TextReader &reader, string &result) {
 	}
 	reader.SkipSpaces();
 	auto number = std::stoi(hour);
+	if (number > 23) {
+		return false; // DuckDB reads 24:00 as the next day
+	}
 	auto before = reader.position;
 	auto word = StringUtil::Upper(reader.Letters());
 	if (word == "AM" || word == "PM") {
@@ -571,6 +574,10 @@ bool ReadDate(TextReader &reader, int32_t style, string &result) {
 		// yyyymmdd and yymmdd, whatever the style
 		const auto year = first.size() - 4;
 		result = FullYear(first.substr(0, year)) + "-" + first.substr(year, 2) + "-" + first.substr(year + 2);
+		return true;
+	}
+	if (first.size() == 4 && reader.Rest().empty()) {
+		result = first + "-01-01";
 		return true;
 	}
 	vector<string> parts;
@@ -645,10 +652,36 @@ bool ReadDate(TextReader &reader, int32_t style, string &result) {
 	return true;
 }
 
+//! What SQL Server makes of a text without a date
+constexpr const char *FIRST_DAY = "1900-01-01";
+
+//! yyyy-mm-dd, with hh:mm:ss after it: most texts are, and DuckDB reads them the same way
+bool IsIsoDate(const string &text) {
+	const string pattern = "0000-00-00 00:00:00";
+	if (text.size() != 10 && text.size() != pattern.size()) {
+		return false;
+	}
+	for (idx_t i = 0; i < text.size(); i++) {
+		const bool matches = pattern[i] == '0' ? StringUtil::CharacterIsDigit(text[i]) : text[i] == pattern[i];
+		if (!matches && !(i == 10 && text[i] == 'T')) {
+			return false;
+		}
+	}
+	return text.size() == 10 || text[11] < '2' || (text[11] == '2' && text[12] < '4');
+}
+
 bool DateText(const string &written, int32_t style, string &result) {
 	OrderOf(style); // a style there is not is an error, whatever the text
 	auto text = written;
+	if (style == 0 && IsIsoDate(text)) {
+		result = std::move(text);
+		return true;
+	}
 	StringUtil::Trim(text);
+	if (text.empty()) {
+		result = FIRST_DAY;
+		return true;
+	}
 	auto colon = text.find(':');
 	if (colon != string::npos && colon <= 2) {
 		// a time alone
@@ -656,7 +689,8 @@ bool DateText(const string &written, int32_t style, string &result) {
 		if (!ReadClock(clock, result)) {
 			return false;
 		}
-		StringUtil::Trim(result);
+		// of this date where the type has one; a cast to a time takes the time
+		result = FIRST_DAY + result;
 		return true;
 	}
 	TextReader reader(text);
@@ -815,6 +849,10 @@ void RegisterTsqlConvert(ExtensionLoader &loader) {
 	plus.SetResolveTypesCallback(ResolveAdd);
 	plus.SetBindExpressionCallback(BindAdd);
 	loader.RegisterFunction(std::move(plus));
+}
+
+bool TsqlDateText(const string &written, string &result) {
+	return DateText(written, 0, result);
 }
 
 } // namespace tsql

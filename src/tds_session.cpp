@@ -110,7 +110,18 @@ TdsPlan &TdsDuckConnection::AddPlan(int32_t handle, const shared_ptr<const TdsPr
 	return result;
 }
 
+void TdsDuckConnection::UseUtc() const {
+	ExtensionOption option;
+	auto &context = Context();
+	auto &settings = context.config.user_settings;
+	if (DBConfig::GetConfig(context).TryGetExtensionOption("TimeZone", option) && option.setting_index.IsValid() &&
+	    !settings.IsSet(option.setting_index.GetIndex())) {
+		settings.SetUserSetting(option.setting_index.GetIndex(), Value("UTC"));
+	}
+}
+
 vector<unique_ptr<SQLStatement>> TdsDuckConnection::Read(const string &text) const {
+	UseUtc();
 	auto statements = connection->ExtractStatements(parser::TsqlStatementOf(text));
 	if (statements.size() == 1 && statements[0]->type == StatementType::MULTI_STATEMENT) {
 		// without a text of their own: all of it with each of thousands would be too much

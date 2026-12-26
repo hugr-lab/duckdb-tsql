@@ -175,3 +175,49 @@ query TTTT
 SELECT typeof(tsql_add('a'::TSQL_VARCHAR(5), 'b'::TSQL_VARCHAR(3))), typeof(tsql_add('a'::TSQL_VARCHAR(5), 'b'::TSQL_NVARCHAR(3))), typeof(tsql_add('a'::TSQL_VARCHAR(5), s)), typeof(tsql_add('a'::TSQL_VARCHAR(8000), 'b'::TSQL_VARCHAR(1))) FROM t
 ----
 TSQL_VARCHAR(8)	TSQL_NVARCHAR(8)	VARCHAR	VARCHAR
+
+# a text becomes a date as with style 0, by CAST and by CONVERT without a style. The answers are SQL Server's
+query TTTTTT
+TSQL $$SELECT CAST('20240229' AS date) a, TRY_CAST('240229' AS datetime2(3)) b, CONVERT(date, 'Feb 29 2024') c, CAST('01/02/2024' AS date) d, CAST('2024' AS date) e, CAST('2024-1-5 10:20 PM' AS datetime) f$$
+----
+2024-02-29	2024-02-29 00:00:00	2024-02-29	2024-01-02	2024-01-01	2024-01-05 22:20:00
+
+# without a date it is the first of 1900, without a time midnight
+query TTTTT
+TSQL $$SELECT CAST('' AS date) a, CAST(' ' AS time) b, CAST('10:20' AS datetime2(3)) c, CAST('10:20' AS time(3)) d, CAST('20240229' AS time) e$$
+----
+1900-01-01	00:00:00	1900-01-01 10:20:00	10:20:00	00:00:00
+
+query TTTTTT
+TSQL $$SELECT TRY_CAST('29.02.2024' AS date) a, TRY_CAST('2024-02-30' AS date) b, TRY_CAST('24:00' AS datetime) c, TRY_CAST('2024-02-29 24:00:00' AS datetime) d, TRY_CAST('infinity' AS date) e, CAST(NULL AS date) f$$
+----
+NULL	NULL	NULL	NULL	NULL	NULL
+
+statement error
+TSQL $$SELECT CAST('garbage' AS date)$$
+----
+Conversion failed when converting date and/or time from character string
+
+# the usual form, of any length of the column, and what is a date already
+query TTTT
+TSQL $$SELECT CAST(x AS date) a, CAST(x AS datetime2(3)) b, CAST(CAST(x AS datetime) AS date) c, TRY_CAST(CAST(x AS varchar(10)) AS date) d FROM (VALUES ('2024-02-29 23:20:30'), ('2024-02-29T03:20:30'), ('2024-02-29')) t(x)$$
+----
+2024-02-29	2024-02-29 23:20:30	2024-02-29	2024-02-29
+2024-02-29	2024-02-29 03:20:30	2024-02-29	2024-02-29
+2024-02-29	2024-02-29 00:00:00	2024-02-29	2024-02-29
+
+# a literal is read while the query is parsed, and only TRY_CAST puts a function around a column
+query I
+SELECT tsql_transpile('SELECT id FROM t WHERE d = CONVERT(date, N''20240229'') AND CAST(s AS date) = TRY_CAST(s AS date) AND e < CAST(''10:20'' AS datetime)')
+----
+SELECT id FROM t WHERE ((d = CAST('2024-02-29' AS date)) AND (CAST(s AS date) = TRY_CAST(tsql_date_text(s, 0, true) AS date)) AND (e < CAST('1900-01-01 10:20:00' AS datetime)))
+
+query TT
+TSQL $$SELECT TRY_CAST(x AS date) a, CONVERT(date, x, 112) b FROM (VALUES ('20240229')) t(x)$$
+----
+2024-02-29	2024-02-29
+
+statement error
+TSQL $$SELECT CAST(x AS date) FROM (VALUES ('20240229')) t(x)$$
+----
+invalid date field format

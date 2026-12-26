@@ -157,4 +157,12 @@ if(BUILD_UNITTESTS
     target_link_libraries(${TSQL_TEST} tsql_extension core_functions_extension
                           duckdb_static)
   endforeach()
+  # the time zone of the door's connections is ICU's setting. Its target comes
+  # after ours, and the sanitizers' build has none
+  target_include_directories(tsql_door_test
+                             PRIVATE ${DuckDB_SOURCE_DIR}/extension/icu/include)
+  target_compile_definitions(
+    tsql_door_test PRIVATE $<$<TARGET_EXISTS:icu_extension>:TSQL_TEST_ICU>)
+  target_link_libraries(tsql_door_test
+                        $<$<TARGET_EXISTS:icu_extension>:icu_extension>)
 endif()

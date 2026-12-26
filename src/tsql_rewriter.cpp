@@ -236,30 +236,6 @@ expr_ptr MapAddition(FunctionExpression &function) {
 	                std::move(arguments[1].GetExpressionMutable()));
 }
 
-//! The text of 'x', and of N'x', which DuckDB's grammar reads as a cast to a plain VARCHAR. False for anything else
-bool ReadLiteral(const ParsedExpression &expr, string &text, bool &unicode) {
-	reference<const ParsedExpression> literal(expr);
-	unicode = false;
-	if (expr.GetExpressionClass() == ExpressionClass::CAST) {
-		auto &cast = expr.Cast<CastExpression>();
-		auto &type = cast.TargetType();
-		if (type.GetTypeName() != "VARCHAR" || !type.GetChildren().empty() || cast.IsTryCast()) {
-			return false;
-		}
-		literal = cast.Child();
-		unicode = true;
-	}
-	if (literal.get().GetExpressionClass() != ExpressionClass::CONSTANT) {
-		return false;
-	}
-	auto &value = literal.get().Cast<ConstantExpression>().GetLiteral();
-	if (value.kind != LiteralKind::STRING) {
-		return false;
-	}
-	text = value.text;
-	return true;
-}
-
 //! How many digits a whole number written in the query has, 0 for anything else
 idx_t WrittenDigits(const ParsedExpression &expr) {
 	if (expr.GetExpressionClass() != ExpressionClass::CONSTANT) {
@@ -313,10 +289,10 @@ expr_ptr MapOperator(FunctionExpression &function) {
 	if (written.get().GetExpressionClass() == ExpressionClass::COLLATE) {
 		written = written.get().Cast<CollateExpression>().Child();
 	}
-	if (ReadLiteral(written.get(), pattern, unicode) && !StringUtil::Contains(pattern, "[")) {
+	if (TsqlReadLiteral(written.get(), pattern, unicode) && !StringUtil::Contains(pattern, "[")) {
 		// DuckDB refuses a pattern that ends with its escape, where T-SQL finds nothing
 		string escape;
-		if (arguments.size() == 2 || (ReadLiteral(arguments[2].GetExpression(), escape, unicode) &&
+		if (arguments.size() == 2 || (TsqlReadLiteral(arguments[2].GetExpression(), escape, unicode) &&
 		                              escape.size() == 1 && !StringUtil::EndsWith(pattern, escape))) {
 			return nullptr;
 		}
@@ -333,7 +309,7 @@ expr_ptr MapOperator(FunctionExpression &function) {
 void StateNational(expr_ptr &expr) {
 	string text;
 	bool unicode;
-	if (!ReadLiteral(*expr, text, unicode) || !unicode) {
+	if (!TsqlReadLiteral(*expr, text, unicode) || !unicode) {
 		return;
 	}
 	TsqlTextInfo type;
@@ -366,7 +342,7 @@ void StateBinary(expr_ptr &expr) {
 	string text;
 	bool unicode;
 	auto &arguments = expr->Cast<FunctionExpression>().GetArguments();
-	if (arguments.size() != 1 || !ReadLiteral(arguments[0].GetExpression(), text, unicode)) {
+	if (arguments.size() != 1 || !TsqlReadLiteral(arguments[0].GetExpression(), text, unicode)) {
 		return;
 	}
 	TsqlBinaryInfo info;
@@ -381,7 +357,7 @@ void StateLiteral(expr_ptr &expr) {
 	StateBinary(expr);
 	string text;
 	bool unicode;
-	if (ReadLiteral(*expr, text, unicode)) {
+	if (TsqlReadLiteral(*expr, text, unicode)) {
 		TsqlTextInfo info;
 		info.length = text.size() > 8000 ? 0 : MaxValue(UnsafeNumericCast<int32_t>(text.size()), 1);
 		StateType(expr, TsqlText(info));
@@ -1720,6 +1696,29 @@ void TsqlNumberParameters(SQLStatement &statement) {
 	ParameterCounter counter;
 	counter.Statement(statement);
 	statement.named_param_map = std::move(counter.parameters);
+}
+
+bool TsqlReadLiteral(const ParsedExpression &expr, string &text, bool &unicode) {
+	reference<const ParsedExpression> literal(expr);
+	unicode = false;
+	if (expr.GetExpressionClass() == ExpressionClass::CAST) {
+		auto &cast = expr.Cast<CastExpression>();
+		auto &type = cast.TargetType();
+		if (type.GetTypeName() != "VARCHAR" || !type.GetChildren().empty() || cast.IsTryCast()) {
+			return false;
+		}
+		literal = cast.Child();
+		unicode = true;
+	}
+	if (literal.get().GetExpressionClass() != ExpressionClass::CONSTANT) {
+		return false;
+	}
+	auto &value = literal.get().Cast<ConstantExpression>().GetLiteral();
+	if (value.kind != LiteralKind::STRING) {
+		return false;
+	}
+	text = value.text;
+	return true;
 }
 
 void TsqlRewriteStatement(SQLStatement &statement) {

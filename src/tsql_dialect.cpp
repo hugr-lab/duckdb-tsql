@@ -1,6 +1,7 @@
 #include "tsql_dialect.hpp"
 #include "tsql_types.hpp"
 #include "tds_session.hpp"
+#include "tsql_convert.hpp"
 #include "tsql_metadata.hpp"
 #include "tsql_quack.hpp"
 #include "tsql_tokenizer.hpp"
@@ -294,22 +295,14 @@ LogicalType CastTarget(const LogicalType &type, ParseResult &written) {
 	return TsqlText(text);
 }
 
-// CastExpression <- CastOrTryCast '(' Expression 'AS' Type ')'
-arena_ptr<TransformResultValue> FinalizeCast(PEGTransformer &transformer, ParseResult &parse_result) {
-	auto &list = parse_result.Cast<ListParseResult>();
-	auto try_cast = transformer.Transform<bool>(list.GetChild(0));
-	auto expression = transformer.Transform<unique_ptr<ParsedExpression>>(list.GetChild(2));
-	auto type = CastTarget(transformer.Transform<LogicalType>(list.GetChild(4)), list.GetChild(4));
-	return transformer.MakeResult<unique_ptr<ParsedExpression>>(
-	    make_uniq<CastExpression>(type, std::move(expression), try_cast));
-}
-
 //===--------------------------------------------------------------------===//
-// CONVERT / TRY_CONVERT (type, expression [, style])
+// CAST and CONVERT, TRY_ or not: CONVERT(type, expression [, style])
 //===--------------------------------------------------------------------===//
 
-//! What applies a style on the way to a type, nullptr for a type that has none (tsql_convert.hpp)
-const char *StyleFunction(const LogicalType &type) {
+constexpr const char *DATE_TEXT = "tsql_date_text";
+
+//! What applies a style on the way to a type, empty for a type that has none (tsql_convert.hpp)
+string StyleFunction(const LogicalType &type) {
 	TsqlTextInfo text;
 	if (TryGetTsqlText(type, text)) {
 		return "tsql_format";
@@ -319,11 +312,11 @@ const char *StyleFunction(const LogicalType &type) {
 		return "tsql_bytes";
 	}
 	if (!type.IsUnbound()) {
-		return nullptr;
+		return string();
 	}
 	auto &expression = *UnboundType::GetTypeExpression(type);
 	if (expression.GetExpressionClass() != ExpressionClass::TYPE) {
-		return nullptr;
+		return string();
 	}
 	auto name = StringUtil::Upper(expression.Cast<TypeExpression>().GetTypeName().GetIdentifierName());
 	if (name == "BLOB") {
@@ -331,10 +324,49 @@ const char *StyleFunction(const LogicalType &type) {
 	}
 	for (auto known : {"DATE", "TIME", "DATETIME", "DATETIME2", "SMALLDATETIME", "DATETIMEOFFSET"}) {
 		if (name == known) {
-			return "tsql_date_text";
+			return DATE_TEXT;
 		}
 	}
-	return nullptr;
+	return string();
+}
+
+//! CAST(tsql_date_text(x, style) AS type) and its like. Without a style a text is read as with style 0, but a function
+//! in the query keeps DuckDB from offering it to an attached database. So a literal is read here, and only TRY_CAST,
+//! which would give NULL without a word, gets the function: CAST of a column fails instead
+unique_ptr<ParsedExpression> CastTo(const LogicalType &type, unique_ptr<ParsedExpression> expression,
+                                    unique_ptr<ParsedExpression> style, bool try_cast) {
+	const string function = StyleFunction(type);
+	if (!style && function == DATE_TEXT) {
+		string written;
+		string text;
+		bool unicode;
+		const bool literal = TsqlReadLiteral(*expression, written, unicode);
+		if (literal && TsqlDateText(written, text)) {
+			return make_uniq<CastExpression>(type, ConstantExpression::FromValue(Value(text)), try_cast);
+		}
+		if (literal || try_cast) {
+			style = ConstantExpression::Integer(0);
+		}
+	}
+	if (style && !function.empty()) {
+		vector<unique_ptr<ParsedExpression>> arguments;
+		arguments.push_back(std::move(expression));
+		arguments.push_back(std::move(style));
+		if (try_cast) {
+			arguments.push_back(ConstantExpression::FromValue(Value::BOOLEAN(true)));
+		}
+		expression = make_uniq<FunctionExpression>(Identifier(function), std::move(arguments));
+	}
+	return make_uniq<CastExpression>(type, std::move(expression), try_cast);
+}
+
+// CastExpression <- CastOrTryCast '(' Expression 'AS' Type ')'
+arena_ptr<TransformResultValue> FinalizeCast(PEGTransformer &transformer, ParseResult &parse_result) {
+	auto &list = parse_result.Cast<ListParseResult>();
+	auto try_cast = transformer.Transform<bool>(list.GetChild(0));
+	auto expression = transformer.Transform<unique_ptr<ParsedExpression>>(list.GetChild(2));
+	auto type = CastTarget(transformer.Transform<LogicalType>(list.GetChild(4)), list.GetChild(4));
+	return transformer.MakeResult<unique_ptr<ParsedExpression>>(CastTo(type, std::move(expression), nullptr, try_cast));
 }
 
 // TsqlConvertExpression <- TsqlConvertName '(' Type ',' Expression TsqlConvertStyle? ')'
@@ -343,20 +375,12 @@ arena_ptr<TransformResultValue> FinalizeConvert(PEGTransformer &transformer, Par
 	auto try_cast = MatchedKeyword(list.GetChild(0)) == "TRY_CONVERT";
 	auto type = CastTarget(transformer.Transform<LogicalType>(list.GetChild(2)), list.GetChild(2));
 	auto expression = transformer.Transform<unique_ptr<ParsedExpression>>(list.GetChild(4));
-	if (auto style = OptionalChild(list, 5)) {
-		if (auto function = StyleFunction(type)) {
-			vector<unique_ptr<ParsedExpression>> arguments;
-			arguments.push_back(std::move(expression));
-			arguments.push_back(
-			    transformer.Transform<unique_ptr<ParsedExpression>>(style->Cast<ListParseResult>().GetChild(1)));
-			if (try_cast) {
-				arguments.push_back(ConstantExpression::FromValue(Value::BOOLEAN(true)));
-			}
-			expression = make_uniq<FunctionExpression>(Identifier(function), std::move(arguments));
-		}
+	unique_ptr<ParsedExpression> style;
+	if (auto written = OptionalChild(list, 5)) {
+		style = transformer.Transform<unique_ptr<ParsedExpression>>(written->Cast<ListParseResult>().GetChild(1));
 	}
 	return transformer.MakeResult<unique_ptr<ParsedExpression>>(
-	    make_uniq<CastExpression>(type, std::move(expression), try_cast));
+	    CastTo(type, std::move(expression), std::move(style), try_cast));
 }
 
 //===--------------------------------------------------------------------===//
@@ -377,6 +401,11 @@ unique_ptr<ParsedExpression> SystemType(const Identifier &name, type_modifiers_t
 	}
 	if (type == "TINYINT") {
 		return TypeNamed("UTINYINT");
+	}
+	if (type == "REAL") {
+		// SQL Server pushes it to a linked server as real(24)
+		TypeNumber(modifiers, type, 1, 24, 24);
+		return TypeNamed("REAL");
 	}
 	if (type == "FLOAT") {
 		// 8 bytes unless the precision fits in 4
@@ -921,6 +950,8 @@ void TsqlDialect::ApplyGrammarChanges(GrammarChangesInput &input) {
 	                    "NumericModType <- 'NUMERIC'", "TimeType <- 'TIME'"}) {
 		grammar.ReplaceRule(name + " TypeModifiers?", Start<FinalizeKeywordType>);
 	}
+	grammar.AddRule("TsqlRealType <- 'REAL' TypeModifiers?", Start<FinalizeKeywordType>);
+	grammar.PrependChoice("TypeVariations", "TsqlRealType");
 	grammar.AddRule("TsqlTimestampType <- 'TIMESTAMP'", Start<FinalizeTimestampType>);
 	grammar.PrependChoice("TypeVariations", "TsqlTimestampType");
 	grammar.SetTransformProcess("QualifiedSimpleType", Start<FinalizeNamedType>);

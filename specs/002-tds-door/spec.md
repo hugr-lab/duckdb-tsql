@@ -1,6 +1,6 @@
 # Spec 002: the TDS door - logins, sessions, batches and parameters
 
-- **Status**: implemented; step 5 revised on 2026-12-25
+- **Status**: implemented; step 5 revised on 2026-12-25, the time zone added on 2026-12-26
 - **Date**: 2026-12-24
 - **Author**: hugr-lab
 
@@ -218,6 +218,14 @@ rest are 50000 with DuckDB's message.
   configure. `NOTICE` gains mssql-extension (MIT).
 - Loading both extensions into one process works, because a loadable's symbols are private. **Linking both statically into one
   binary does not**, and is not supported.
+
+### The time zone
+
+A `datetime` has no zone, and SQL Server gives it the offset zero as a `datetimeoffset`. DuckDB takes ICU's setting `TimeZone`, which
+is the machine's: the same query moved a value by an hour in Berlin and by none in a container. A connection of the door has
+`TimeZone = 'UTC'` unless the client sets another (`QUACK SET TimeZone = '...'`), which a reset takes back. So GETDATE() and
+SYSDATETIME() are in UTC, as in Azure SQL. `tsql_serve` loads ICU where DuckDB may load extensions by itself; without ICU there is no
+such setting, and it is set as soon as there is one. A `TSQL` statement outside the door keeps the zone of its connection.
 
 ## Enforcement & security
 

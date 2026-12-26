@@ -313,3 +313,8 @@ SELECT "Expr1002",MAX("Col1008") "Expr1003",MIN("Col1009") "Expr1004",MAX("Col10
 SELECT "Tbl1001"."id" "Col1003","Tbl1001"."created" "Col1004","Tbl1001"."dt" "Col1005","Tbl1001"."flag" "Col1006",CASE WHEN "Tbl1001"."flag"=(1) THEN "Tbl1001"."created" ELSE "Tbl1001"."dt" END "Expr1002" FROM "tsql_pushdown"."dbo"."t1" "Tbl1001" WHERE "Tbl1001"."id"<(9)
 SELECT "Tbl1001"."id" "Col1002" FROM "tsql_pushdown"."dbo"."t1" "Tbl1001" WHERE "Tbl1001"."created">convert(datetime2(7), '2025-01-01T00:00:00') AND "Tbl1001"."dt"<convert(datetime2(7), '2025-06-01T00:00:00')
 SELECT "Tbl1001"."id" "Col1002" FROM "tsql_pushdown"."dbo"."t1" "Tbl1001" WHERE "Tbl1001"."d"=convert(date, '2024-01-05') AND ("Tbl1001"."code"='C3' OR "Tbl1001"."code"='C2' OR "Tbl1001"."code"='C1')
+SELECT "Tbl1001"."id" "Col1004","Tbl1001"."amount" "Col1005",CONVERT(real(24),"Tbl1001"."amount",0) "Expr1002",TRY_CAST("Tbl1001"."id" AS real(24)) "Expr1003" FROM "tsql_pushdown"."dbo"."t1" "Tbl1001"
+SELECT "Tbl1001"."id" "Col1002" FROM "tsql_pushdown"."dbo"."t1" "Tbl1001" WHERE CONVERT(datetimeoffset(3),"Tbl1001"."created",0)=convert(datetimeoffset(7), '2024-05-01T02:00:00+02:00')
+SELECT "Tbl1001"."id" "Col1003" FROM "tsql_pushdown"."dbo"."t1" "Tbl1001" WHERE CONVERT(datetime2(3),"Tbl1001"."dto",0)<convert(datetime2(7), '2026-01-01T00:00:05')
+SELECT "Tbl1001"."id" "Col1003","Tbl1001"."code" "Col1004" FROM "tsql_pushdown"."dbo"."t1" "Tbl1001" WHERE "Tbl1001"."id"<(60)
+SELECT "Tbl1001"."id" "Col1004","Tbl1001"."code" "Col1005",TRY_CAST("Tbl1001"."code" AS datetime2(3)) "Expr1002",convert(date, '2024-02-29') "Expr1003" FROM "tsql_pushdown"."dbo"."t1" "Tbl1001" WHERE TRY_CAST("Tbl1001"."code" AS datetime2(3)) IS NULL AND "Tbl1001"."id"<(60)
