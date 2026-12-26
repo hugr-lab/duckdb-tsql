@@ -43,7 +43,7 @@ set(TSQL_EMBEDDED ON)
 include(<duckdb-tsql>/tsql_sources.cmake)      # -> TSQL_SOURCES; finds OpenSSL and simdutf
 build_static_extension(... ${TSQL_SOURCES})    # the targets of the embedder
 build_loadable_extension(... ${TSQL_SOURCES})
-tsql_configure_targets(<static> <loadable>)    # -> the libraries, winsock on Windows
+tsql_configure_targets(<static> <loadable>)    # -> tsql's own headers, the libraries, winsock on Windows
 ```
 
 - Paths come from the file's own place (`TSQL_ROOT`), DuckDB's from the build's tree. The embedder checks out our submodule
@@ -74,8 +74,8 @@ void Load(ExtensionLoader &loader, shared_ptr<door::TdsPlatform> platform);
 
 - **The platform is an argument without a default.** The embedder says who decides about the door's clients. Null is an answer too: the door then has
   its own users, `tsql_login`, as without an embedder. It cannot be forgotten, and tsql need not guess by whom it was built in.
-- `Load` refuses, before it changes anything: when tsql is there already; when another platform is registered; when the host's
-  functions go into another schema than `main`.
+- `Load` refuses, before it changes anything: when tsql is there already; when another platform is registered.
+- tsql's functions go into `main`, whatever schema the embedder has for its own: `Load` registers them through an `ExtensionLoader` of its own.
 - **The embedder asks `IsLoaded` before it registers anything of its own**, and fails as a whole (the owner, 2026-12-26). The message says what to do: do not load `tsql`
   beside it.
 - `LOAD tsql` after the host fails as today, with a message that says where tsql is.
@@ -122,7 +122,8 @@ description of its package say so in a note:
 - **A host in our own build** (`test/cpp`, on every platform): an extension that includes `tsql_sources.cmake` with `TSQL_EMBEDDED` and registers a
   toy platform. T-SQL, a client that signs in, `tsql_version()`; a null platform; tsql loaded before and after; two databases; a schema of its own.
 - **The loadable beside the host**: `LOAD tsql` refused, the host goes on.
-- **Exports**: the host's archive has no visible symbol of `duckdb::tsql`, `duckdb::mssql` or `duckdb::tds` (Linux and macOS).
+- **Exports**: the host's archive has no visible symbol of `duckdb::tsql`, `duckdb::mssql` or `duckdb::tds` (Linux and macOS,
+  `scripts/ci/check_symbols.sh`).
 - Everything there is today, as our own build uses the same file.
 - Not here: acl's own platform against real clients, `mssql` loaded beside acl on Linux. duckdb-acl tests that.
 
@@ -140,7 +141,7 @@ description of its package say so in a note:
 
 ## Steps
 
-1. `tsql_sources.cmake`, `Load` and `IsLoaded`, the host in the tests. In this repository only.
+1. `tsql_sources.cmake`, `Load` and `IsLoaded`, the host in the tests. In this repository only. **Built.**
 2. A build of duckdb-acl with it, in a copy that is not pushed: OpenSSL 3.6.3, the size, the time of the build. What it finds comes back here.
 
 The platform itself (`PolicyStore` behind `Open`, `Bind`, `Admit`) is duckdb-acl's work and its spec, after its v0.1.0.

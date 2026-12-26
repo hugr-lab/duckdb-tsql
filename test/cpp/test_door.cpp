@@ -34,7 +34,11 @@
 #include "tds_socket.hpp"
 #include "tds_wire.hpp"
 #include "tsql_dialect.hpp"
+#ifdef TSQL_TEST_HOST
+#include "tsql_embedding.hpp"
+#else
 #include "tsql_extension.hpp"
+#endif
 #include "tsql_variables.hpp"
 
 #include "tds/encoding/utf16.hpp"
@@ -901,6 +905,39 @@ static unique_ptr<QueryResult> Run(Connection &con, const string &sql) {
 	return result;
 }
 
+#ifdef TSQL_TEST_HOST
+//! An extension with tsql built in
+class HostExtension : public Extension {
+public:
+	void Load(ExtensionLoader &loader) override {
+		if (tsql::IsLoaded(loader.GetDatabaseInstance())) {
+			throw InvalidInputException("host: tsql is there already");
+		}
+		loader.UseDedicatedSchemaForExtension("host");
+		loader.RegisterFunction(ScalarFunction("host_first", {}, LogicalType::INTEGER,
+		                                       [](DataChunk &args, ExpressionState &, Vector &result) {
+			                                       result.Reference(Value::INTEGER(1), count_t(args.size()));
+		                                       }));
+		tsql::Load(loader, Platform());
+	}
+	std::string Name() override {
+		return "host";
+	}
+	std::string Version() const override {
+		return "of the host";
+	}
+
+	//! For the databases that load it from now on
+	static shared_ptr<TdsPlatform> &Platform() {
+		static shared_ptr<TdsPlatform> platform;
+		return platform;
+	}
+};
+using TestedExtension = HostExtension;
+#else
+using TestedExtension = TsqlExtension;
+#endif
+
 struct Server {
 	unique_ptr<DuckDB> db;
 	unique_ptr<Connection> con;
@@ -913,7 +950,7 @@ struct Server {
 #ifdef TSQL_TEST_ICU
 		db->LoadStaticExtension<IcuExtension>();
 #endif
-		db->LoadStaticExtension<TsqlExtension>();
+		db->LoadStaticExtension<TestedExtension>();
 		con = make_uniq<Connection>(*db);
 		Run(*con, "SET memory_limit = '2GB'");
 		Run(*con, "SET secret_directory = 'tsql_door_test_secrets'");
@@ -2147,7 +2184,7 @@ static void TestDescriptors() {
 
 static void TestDeclarations() {
 	DuckDB db(nullptr);
-	db.LoadStaticExtension<TsqlExtension>();
+	db.LoadStaticExtension<TestedExtension>();
 	Connection connection(db);
 	const parser::TsqlGrammars grammars(*connection.context);
 	auto types = [&](const string &text) {
@@ -4186,6 +4223,84 @@ static void TestTokens() {
 	Check(toy->AllWrong().empty(), toy->AllWrong());
 }
 
+#ifdef TSQL_TEST_HOST
+#ifdef TSQL_TEST_LOADABLE
+extern "C" int32_t duckdb_extension_loadable_extensions_describe(duckdb_extension_descriptor *descriptor);
+#endif
+
+//! tsql inside of another extension
+static void TestEmbedding() {
+	using texts = vector<string>;
+	const string shorter = "TSQL 'SELECT TOP 1 CAST(5 AS varchar(10)) + ''x'' AS x'";
+	auto value = [](Connection &con, const string &sql) {
+		return Run(con, sql)->Fetch()->GetValue(0, 0).ToString();
+	};
+	auto fails = [](const std::function<void()> &run, const string &reason) {
+		string error;
+		try {
+			run();
+		} catch (std::exception &ex) {
+			error = ErrorData(ex).Message();
+		}
+		Check(StringUtil::Contains(error, reason), "refused, " + reason + ": " + error);
+	};
+	auto toy = make_shared_ptr<ToyPlatform>();
+	{
+		HostExtension::Platform() = toy;
+		Server server;
+		HostExtension::Platform() = nullptr;
+		Server other;
+		Client client(server.port);
+		Check(client.SignIn().login_ack && toy->opened == 1 &&
+		          client.Batch("SELECT SUSER_SNAME() AS x").values == texts {"toy|reader"},
+		      "the host's platform decides");
+		Client beside(other.port);
+		Check(beside.SignIn().login_ack && toy->opened == 1 &&
+		          beside.Batch("SELECT SUSER_SNAME() AS x").values == texts {"reader"},
+		      "in another database tsql_login does, as its host said");
+		Check(value(*server.con, shorter) == "5x", "a statement");
+		Check(value(*server.con, "SELECT string_agg(DISTINCT schema_name, ',') FROM duckdb_functions() "
+		                         "WHERE function_name IN ('tsql_version', 'tsql_to_int', 'tsql_serve')") == "main" &&
+		          value(*server.con, "SELECT schema_name FROM duckdb_functions() WHERE function_name = 'host_first'") ==
+		              "host",
+		      "each has its schema");
+		Check(value(*server.con, "SELECT tsql_version()") != "of the host", "and its version");
+		Check(tsql::IsLoaded(*server.db->instance), "it is loaded");
+		ExtensionLoader loader(*server.db->instance, "second");
+		fails([&] { tsql::Load(loader, nullptr); }, "only one of them");
+	}
+	{
+		DuckDB db(nullptr);
+		Check(!tsql::IsLoaded(*db.instance), "it is not loaded");
+		Register(db, toy);
+		ExtensionLoader loader(*db.instance, "host");
+		fails([&] { tsql::Load(loader, make_shared_ptr<ToyPlatform>()); }, "another platform");
+		Check(!tsql::IsLoaded(*db.instance), "a refusal registers nothing");
+	}
+#ifdef TSQL_TEST_LOADABLE
+	const string load = string("LOAD '") + TSQL_TEST_LOADABLE + "'";
+	for (bool host_first : {true, false}) {
+		DBConfig config;
+		config.SetOptionByName("allow_unsigned_extensions", Value(true));
+		DuckDB db(nullptr, &config);
+		db.LoadStaticExtension(&duckdb_extension_loadable_extensions_describe);
+		db.LoadStaticExtension<CoreFunctionsExtension>();
+		Connection con(db);
+		if (host_first) {
+			db.LoadStaticExtension<HostExtension>();
+			fails([&] { con.Query(load)->ThrowIfError(); }, "only one of them");
+		} else {
+			Run(con, load);
+			fails([&] { db.LoadStaticExtension<HostExtension>(); }, "tsql is there already");
+			Check(con.Query("SELECT host.host_first()")->HasError(), "nothing of the host is there");
+		}
+		Check(value(con, shorter) == "5x", "the first one goes on");
+	}
+#endif
+	Check(toy->AllWrong().empty(), toy->AllWrong());
+}
+#endif
+
 //! For test/clients: a door with the toy platform, until the input ends
 static int ServeToy(const string &password, const string &token) {
 	auto toy = make_shared_ptr<ToyPlatform>();
@@ -4269,6 +4384,14 @@ static void TestMeters() {
 
 int main(int argc, char **argv) {
 	const vector<string> chosen(argv + 1, argv + argc);
+#ifdef TSQL_TEST_HOST
+	// the rest does not depend on who registers tsql
+	const vector<std::pair<const char *, void (*)()>> tests = {{"embedding", TestEmbedding},
+	                                                           {"login", TestLogin},
+	                                                           {"platform", TestPlatform},
+	                                                           {"batches", TestBatches},
+	                                                           {"metadata", TestMetadata}};
+#else
 	const vector<std::pair<const char *, void (*)()>> tests = {{"verifier", TestVerifier},
 	                                                           {"login", TestLogin},
 	                                                           {"passwords", TestPasswords},
@@ -4300,6 +4423,7 @@ int main(int argc, char **argv) {
 	                                                           {"malformed", TestMalformed},
 	                                                           {"stop", TestStop},
 	                                                           {"close", TestClose}};
+#endif
 	if (chosen == vector<string> {"--list"}) {
 		for (auto &test : tests) {
 			std::cout << test.first << std::endl;

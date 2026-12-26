@@ -33,6 +33,7 @@ the function catalog in `functions/`).
 ## Project structure
 
 ```text
+tsql_sources.cmake       # what tsql compiles and links, for its own build and for an embedder (spec 012)
 src/
   tsql_extension.cpp     # entry: the dialect, tsql_transpile, the T-SQL types and functions
   tsql_tokenizer.cpp     # lexical rewrites ([name], @v, #t, 0x..) with offsets mapped back to the source
@@ -58,6 +59,7 @@ src/
   tds_call.cpp           # a call read from the wire: the procedure and its arguments
   tds_describe.cpp       # the answers of the describe procedures
   tds_session.cpp        # what MARS sessions share: the login, the environment, the transaction, who may run
+  include/tsql_embedding.hpp # for an extension that has tsql built in: IsLoaded, Load (spec 012)
   tds_platform_link.cpp  # a client's session of the platform (acl), over the contract in include/tds_platform.hpp
   tds_login.cpp          # the tsql_login secret: a scrypt verifier
   tds_memory.cpp         # what the door allocates, counted in DuckDB's buffer pool: buffers, rows that wait for the client (spec 010)
@@ -69,6 +71,7 @@ src/
   mssql_codec_stubs.cpp  # names the codec files mention and never call (spec 002)
   include/
 test/cpp/                # what SQL cannot reach (make test-cpp)
+test/embedding/          # an extension that has tsql built in, as duckdb-acl will: test_door.cpp against it
 test/clients/            # ODBC, FreeTDS, go-mssqldb and sqlcmd against the door, compared with SQL Server's recorded answers; load
 test/sanitizers/         # a CMake project that builds it with a sanitizer (scripts/ci/sanitize.sh)
 test/sql/                # sqllogictests: parsing (tsql_transpile) and execution through TSQL
@@ -76,7 +79,7 @@ bench/                   # a logging TDS proxy in front of SQL Server 2025, scen
                          #   captures of what clients send (bench/README.md)
 docs/design.md           # the design
 specs/                   # one lightweight spec per feature, NNN-slug/spec.md (specs/README.md)
-scripts/ci/              # smoke_load.sh, assert_ran.sh, sanitize.sh, prune_vcpkg_cache.sh
+scripts/ci/              # smoke_load.sh, assert_ran.sh, check_symbols.sh, sanitize.sh, prune_vcpkg_cache.sh
 design/                  # LOCAL, gitignored, Russian: research NNN-topic/, SESSION-KICKOFF.md, tools/
 ```
 
