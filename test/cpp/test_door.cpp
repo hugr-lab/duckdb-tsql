@@ -1864,6 +1864,55 @@ static void TestLimits() {
 	Check(next.SignIn().login_ack, "a client waits while a hundred are before their login");
 }
 
+//! The sizes change how an answer is cut, not what is in it
+static void TestSizes() {
+	const vector<string> queries = {
+	    MANY_ROWS, "QUACK SELECT i AS x, repeat('é', (i % 700)::INTEGER) AS t FROM range(3000) r(i)",
+	    "QUACK SELECT repeat('x', 3000000) AS x", "SELECT 1::INTEGER AS x", "SELECT 1::INTEGER AS x WHERE 1 = 0"};
+	// whole answers, without the headers of their packets
+	vector<TdsBytes> expected;
+	const vector<std::pair<string, string>> sizes = {
+	    {"1MB", "64KB"}, {"1B", "1B"}, {"1KB", "1KB"}, {"10KB", "5000B"}, {"100MB", "1MB"}};
+	for (auto &size : sizes) {
+		Server server("SET GLOBAL tsql_answer_piece_size = '" + size.first + "'; SET GLOBAL tsql_send_buffer_size = '" +
+		              size.second + "'");
+		Client client(server.port);
+		client.SignIn();
+		MarsClient mars(server.port);
+		auto &session = mars.sessions[0];
+		for (idx_t i = 0; i < queries.size(); i++) {
+			const string what = "query " + to_string(i) + " with " + size.first + " and " + size.second;
+			client.SendBatch(queries[i]);
+			auto answer = client.ReadMessage();
+			if (expected.size() == i) {
+				expected.push_back(answer);
+			}
+			Check(answer == expected[i], what);
+			mars.SendBatch(0, queries[i]);
+			mars.Accept(0);
+			while (session.messages.empty()) {
+				mars.ReadFrame(0);
+			}
+			Check(session.messages.front() == expected[i], what + ", MARS");
+			session.messages.pop_front();
+		}
+	}
+	Check(expected[0].size() > 400000 && expected[2].size() > 3000000, "the answers are whole");
+
+	Server small("SET GLOBAL tsql_max_request_size = '1MB'");
+	Client client(small.port);
+	client.SignIn();
+	Check(client.Batch("SELECT len('" + string(400000, 'x') + "') AS x").errors.empty(), "a request under the limit");
+	bool refused = false;
+	try {
+		client.SendBatch("SELECT len('" + string(600000, 'x') + "') AS x");
+		refused = HangsUp(client);
+	} catch (std::exception &) {
+		refused = true;
+	}
+	Check(refused, "a request over the limit");
+}
+
 //! With no descriptor left the door waits instead of spinning
 static void TestDescriptors() {
 #ifndef _WIN32
@@ -3327,6 +3376,7 @@ int main(int argc, char **argv) {
 	                                                           {"reset", TestReset},
 	                                                           {"descriptors", TestDescriptors},
 	                                                           {"limits", TestLimits},
+	                                                           {"sizes", TestSizes},
 	                                                           {"declarations", TestDeclarations},
 	                                                           {"calls", TestCalls},
 	                                                           {"quack", TestQuack},

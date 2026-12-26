@@ -38,6 +38,7 @@ public:
 	void AcceptTls(TdsTlsContext &context, bool inside_prelogin);
 	//! Exactly `size` bytes
 	void Read(data_ptr_t buffer, idx_t size);
+	//! At once: what TLS makes of it waits in memory meanwhile
 	void Write(const TdsBytes &bytes);
 
 private:

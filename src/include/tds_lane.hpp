@@ -11,9 +11,19 @@ namespace duckdb {
 namespace tsql {
 namespace door {
 
-//! Cuts a message into packets. Without `last` an incomplete packet stays: `position` says where it begins
-void AppendTdsPackets(const TdsBytes &body, idx_t &position, bool last, idx_t packet_size, uint16_t spid,
-                      uint8_t &packet_id, idx_t max_packets, vector<TdsBytes> &out);
+//! How much a door holds and takes at once, by its settings
+struct TdsSizes {
+	//! Rows of an answer are encoded and sent in pieces of about this size
+	idx_t answer_piece = 0;
+	//! Packets are encrypted and sent in blocks of this size, one at least
+	idx_t send_buffer = 0;
+	idx_t max_request = 0;
+};
+
+//! Writes one packet with what `body` has from `position` on. `last`: the message ends with the body. True when the
+//! packet ends the message
+bool AppendTdsPacket(const TdsBytes &body, idx_t &position, bool last, idx_t packet_size, uint16_t spid,
+                     uint8_t &packet_id, TdsWriter &out);
 
 constexpr uint8_t SMP_MAGIC = 0x53;
 constexpr idx_t SMP_HEADER = 16;
@@ -24,11 +34,13 @@ constexpr uint8_t SMP_DATA = 8;
 
 //! What the lanes of a connection share
 struct TdsLaneContext {
-	TdsLaneContext(TdsChannel &channel, TdsSession &session) : channel(channel), session(session) {
+	TdsLaneContext(TdsChannel &channel, TdsSession &session, const TdsSizes &sizes)
+	    : channel(channel), session(session), sizes(sizes) {
 	}
 
 	TdsChannel &channel;
 	TdsSession &session;
+	const TdsSizes sizes;
 	std::function<void(const string &)> log;
 	idx_t packet_size = 4096;
 	bool utf8 = false;
@@ -78,7 +90,7 @@ private:
 	//! Waits for the running request, and interrupts it when nobody waits for its answer
 	void Join();
 	//! Packets of an answer, as the window allows. Returns when all are sent
-	void Send(TdsBytes &tokens, bool last, uint8_t &packet_id);
+	void Send(TdsBytes &tokens, bool last, uint8_t &packet_id, TdsWriter &block);
 	void SendFrame(uint8_t flags);
 	//! Tells the client it may send more
 	void Acknowledge();

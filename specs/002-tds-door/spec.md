@@ -49,7 +49,7 @@ CALL tsql_stop('tds://127.0.0.1:1433');
   restores the login's environment.
 - Neither function can be called through a door, and `tsql_serve` obeys `enable_external_access`. The certificate and the key are
   read through DuckDB's file system.
-- Settings, all GLOBAL: `tsql_max_connections` (default 1000) and `tsql_login_timeout` (15 s).
+- Settings, all GLOBAL: `tsql_max_connections` (default 1000) and `tsql_login_timeout` (15 s); the sizes of spec 010.
 - `tsql_connections()` lists the signed-in connections of every door of the database: `id` (a counter, never reused), `spid`,
   `login`, `database`, `client` (the program's name), `address`, `state` (`idle` or `running`), `started`. Never a statement's text.
   It cannot be called through a door. `client` is what the program says of itself; `database` follows `USE`. A client is listed
@@ -236,7 +236,7 @@ such setting, and it is set as soon as there is one. A `TSQL` statement outside 
 - No `tsql_login` secret: nobody gets in. A platform that fails refuses.
 - Queries are not limited: one client may use all threads and memory of the instance. Under acl its resource groups are for that.
 - Everything before the login comes from anyone: each length and offset is checked, a login message is at most 128 KB and a request
-  64 MB. At most 2100 parameters per call and 100,000 handles per connection.
+  `tsql_max_request_size` (64 MB). At most 2100 parameters per call and 100,000 handles per connection.
 
 ## Testing
 

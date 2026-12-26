@@ -1,6 +1,7 @@
 #include "tds_lane.hpp"
 
 #include "duckdb/common/error_data.hpp"
+#include "duckdb/common/string_util.hpp"
 
 #include <chrono>
 
@@ -10,9 +11,6 @@ namespace door {
 
 namespace {
 
-constexpr idx_t MAX_REQUEST = 64ULL << 20;
-//! Rows are sent in pieces of about this size
-constexpr idx_t SEND_SIZE = 64ULL << 10;
 //! Packets a MARS session may send ahead
 constexpr uint32_t WINDOW = 4;
 constexpr uint16_t HEADER_TRANSACTION = 2;
@@ -25,31 +23,22 @@ int32_t Distance(uint32_t from, uint32_t to) {
 
 } // namespace
 
-void AppendTdsPackets(const TdsBytes &body, idx_t &position, bool last, idx_t packet_size, uint16_t spid,
-                      uint8_t &packet_id, idx_t max_packets, vector<TdsBytes> &out) {
-	const idx_t payload = packet_size - TDS_PACKET_HEADER;
-	while (out.size() < max_packets) {
-		auto count = MinValue<idx_t>(payload, body.size() - position);
-		bool ends = last && position + count == body.size();
-		if (count < payload && !ends) {
-			return;
-		}
-		auto length = count + TDS_PACKET_HEADER;
-		TdsBytes packet {static_cast<uint8_t>(TdsPacketType::RESPONSE),
-		                 ends ? TDS_STATUS_LAST : uint8_t(0),
-		                 UnsafeNumericCast<uint8_t>(length >> 8),
-		                 UnsafeNumericCast<uint8_t>(length & 0xFF),
-		                 UnsafeNumericCast<uint8_t>(spid >> 8),
-		                 UnsafeNumericCast<uint8_t>(spid & 0xFF),
-		                 packet_id++,
-		                 0};
-		packet.insert(packet.end(), body.data() + position, body.data() + position + count);
-		position += count;
-		out.push_back(std::move(packet));
-		if (ends) {
-			return;
-		}
-	}
+bool AppendTdsPacket(const TdsBytes &body, idx_t &position, bool last, idx_t packet_size, uint16_t spid,
+                     uint8_t &packet_id, TdsWriter &out) {
+	const auto count = MinValue<idx_t>(packet_size - TDS_PACKET_HEADER, body.size() - position);
+	const auto length = count + TDS_PACKET_HEADER;
+	const bool ends = last && position + count == body.size();
+	out.WriteByte(static_cast<uint8_t>(TdsPacketType::RESPONSE));
+	out.WriteByte(ends ? TDS_STATUS_LAST : 0);
+	out.WriteByte(UnsafeNumericCast<uint8_t>(length >> 8));
+	out.WriteByte(UnsafeNumericCast<uint8_t>(length & 0xFF));
+	out.WriteByte(UnsafeNumericCast<uint8_t>(spid >> 8));
+	out.WriteByte(UnsafeNumericCast<uint8_t>(spid & 0xFF));
+	out.WriteByte(packet_id++);
+	out.WriteByte(0);
+	out.WriteBytes(body.data() + position, count);
+	position += count;
+	return ends;
 }
 
 //===--------------------------------------------------------------------===//
@@ -62,9 +51,13 @@ public:
 	}
 
 	void Flush() override {
-		if (tokens.bytes.size() >= SEND_SIZE) {
-			lane.Send(tokens.bytes, false, packet_id);
+		if (tokens.bytes.size() >= lane.context.sizes.send_buffer) {
+			lane.Send(tokens.bytes, false, packet_id, block);
 		}
+	}
+
+	idx_t PieceSize() const override {
+		return lane.context.sizes.answer_piece;
 	}
 
 	bool Cancelled() override {
@@ -89,7 +82,7 @@ public:
 		} else {
 			tokens.WriteDone(status, command, rows, token);
 		}
-		lane.Send(tokens.bytes, true, packet_id);
+		lane.Send(tokens.bytes, true, packet_id, block);
 		{
 			lock_guard<mutex> guard(lane.lock);
 			lane.answering = false;
@@ -102,18 +95,22 @@ public:
 		TdsWriter confirmation;
 		confirmation.WriteDone(TDS_DONE_ATTENTION);
 		packet_id = 1;
-		lane.Send(confirmation.bytes, true, packet_id);
+		lane.Send(confirmation.bytes, true, packet_id, block);
 	}
 
 private:
 	TdsLane &lane;
 	uint8_t packet_id = 1;
+	//! The packets on their way: kept for the whole answer
+	TdsWriter block;
 };
 
-void TdsLane::Send(TdsBytes &tokens, bool last, uint8_t &packet_id) {
+void TdsLane::Send(TdsBytes &tokens, bool last, uint8_t &packet_id, TdsWriter &block) {
 	idx_t position = 0;
 	const idx_t payload = context.packet_size - TDS_PACKET_HEADER;
-	while (last || tokens.size() - position >= payload) {
+	const idx_t packet_space = context.packet_size + (mars ? SMP_HEADER : 0);
+	bool complete = false;
+	while (!complete && (last || tokens.size() - position >= payload)) {
 		idx_t room = NumericLimits<idx_t>::Maximum();
 		if (mars) {
 			std::unique_lock<mutex> guard(lock);
@@ -124,29 +121,24 @@ void TdsLane::Send(TdsBytes &tokens, bool last, uint8_t &packet_id) {
 			}
 			room = UnsafeNumericCast<idx_t>(distance);
 		}
-		vector<TdsBytes> packets;
-		AppendTdsPackets(tokens, position, last, context.packet_size, context.spid, packet_id, room, packets);
-		bool complete = last && (packets.back()[1] & TDS_STATUS_LAST);
-		TdsBytes bytes;
+		block.bytes.clear();
 		lock_guard<mutex> sending(send_lock);
-		for (auto &packet : packets) {
+		do {
 			if (mars) {
 				lock_guard<mutex> guard(lock);
-				TdsWriter frame;
-				frame.WriteByte(SMP_MAGIC);
-				frame.WriteByte(SMP_DATA);
-				frame.WriteUInt16(id);
-				frame.WriteUInt32(UnsafeNumericCast<uint32_t>(SMP_HEADER + packet.size()));
-				frame.WriteUInt32(++sent);
-				frame.WriteUInt32(window);
-				bytes.insert(bytes.end(), frame.bytes.begin(), frame.bytes.end());
+				auto length = TDS_PACKET_HEADER + MinValue<idx_t>(payload, tokens.size() - position);
+				block.WriteByte(SMP_MAGIC);
+				block.WriteByte(SMP_DATA);
+				block.WriteUInt16(id);
+				block.WriteUInt32(UnsafeNumericCast<uint32_t>(SMP_HEADER + length));
+				block.WriteUInt32(++sent);
+				block.WriteUInt32(window);
 			}
-			bytes.insert(bytes.end(), packet.begin(), packet.end());
-		}
-		context.channel.Write(bytes);
-		if (complete) {
-			break;
-		}
+			complete = AppendTdsPacket(tokens, position, last, context.packet_size, context.spid, packet_id, block);
+			room--;
+		} while (!complete && room > 0 && (last || tokens.size() - position >= payload) &&
+		         block.bytes.size() + packet_space <= context.sizes.send_buffer);
+		context.channel.Write(block.bytes);
 	}
 	tokens.erase(tokens.begin(), tokens.begin() + UnsafeNumericCast<int64_t>(position));
 }
@@ -227,8 +219,8 @@ void TdsLane::Receive(const TdsBytes &packet) {
 	} else if (incoming.type != type) {
 		throw TdsDisconnect("a packet of another message");
 	}
-	if (incoming.body.size() + length > MAX_REQUEST) {
-		throw TdsDisconnect("a request over 64 MB");
+	if (incoming.body.size() + length > context.sizes.max_request) {
+		throw TdsDisconnect("a request over " + StringUtil::BytesToHumanReadableString(context.sizes.max_request));
 	}
 	incoming.body.insert(incoming.body.end(), packet.begin() + TDS_PACKET_HEADER, packet.end());
 	if (status & TDS_STATUS_LAST) {

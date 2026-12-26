@@ -192,7 +192,9 @@ login packet only, which is limited to 128 KB. The message of 701 names no sizes
 
 ## Steps
 
-1. The settings, packets in place, one allocator in the process. Measure again.
+1. The settings, packets in place, one allocator in the process. **Built.** Measured against the build before it, both doors at once and in turns:
+   the four answers of the speed table from 2% slower to 6% faster, `SELECT 1` the same; a client that does not read rows of 8 KB costs 59 MB in
+   place of 99, a value of 100 MB 428 in place of 1188. MARS was not measured for speed.
 2. `TdsBuffer`, the reservation for rows, error 701, the end of the database.
 3. The contract: the queue and the metrics.
 

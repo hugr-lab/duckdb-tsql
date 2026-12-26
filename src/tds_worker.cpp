@@ -32,8 +32,6 @@ constexpr uint8_t ENVIRONMENT_COMMIT = 9;
 constexpr uint8_t ENVIRONMENT_ROLLBACK = 10;
 constexpr uint8_t ENVIRONMENT_RESET = 18;
 constexpr uint8_t ISOLATION_SERIALIZABLE = 4;
-//! Text of the rows encoded at once: a chunk of large values would be gigabytes
-constexpr idx_t PIECE_SIZE = 4ULL << 20;
 
 struct SqlServerError {
 	uint32_t number;
@@ -766,7 +764,7 @@ TdsWorker::Done TdsWorker::Rows(Place &place, Running &query, unique_ptr<QueryRe
 		}
 		auto size = chunk->size();
 		for (idx_t from = 0; from < size && !answer.Cancelled();) {
-			auto count = encoder.RowsThatFit(*chunk, from, PIECE_SIZE);
+			auto count = encoder.RowsThatFit(*chunk, from, answer.PieceSize());
 			if (count == size) {
 				encoder.WriteRows(*chunk, answer.tokens.bytes);
 			} else {

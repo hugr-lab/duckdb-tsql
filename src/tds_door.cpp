@@ -27,6 +27,9 @@ namespace {
 
 const char *const MAX_CONNECTIONS_SETTING = "tsql_max_connections";
 const char *const LOGIN_TIMEOUT_SETTING = "tsql_login_timeout";
+const char *const ANSWER_PIECE_SETTING = "tsql_answer_piece_size";
+const char *const SEND_BUFFER_SETTING = "tsql_send_buffer_size";
+const char *const MAX_REQUEST_SETTING = "tsql_max_request_size";
 constexpr idx_t MAX_BEFORE_LOGIN = 100;
 constexpr idx_t BUSY_MILLISECONDS = 5;
 //! How often a door looks whether it should stop
@@ -41,10 +44,11 @@ constexpr idx_t MAX_PEM_SIZE = 1ULL << 20;
 class TdsDoor : public enable_shared_from_this<TdsDoor> {
 public:
 	TdsDoor(shared_ptr<TdsReferences> references, TdsTlsContext tls, shared_ptr<TdsPlatform> platform,
-	        const string &host, uint16_t port, idx_t max_connections_p, idx_t login_timeout)
+	        const string &host, uint16_t port, idx_t max_connections_p, idx_t login_timeout, const TdsSizes &sizes)
 	    : services(std::move(references), std::move(tls)), listener(make_uniq<TdsListener>(host, port)),
 	      port(listener->Port()), max_connections(max_connections_p) {
 		services.login_timeout = login_timeout;
+		services.sizes = sizes;
 		services.platform = std::move(platform);
 	}
 
@@ -389,6 +393,14 @@ idx_t DoorSetting(ClientContext &context, const char *name) {
 	return value.GetValue<uint64_t>();
 }
 
+idx_t DoorSize(ClientContext &context, const char *name) {
+	Value value;
+	if (!DBConfig::GetConfig(context).TryGetCurrentSetting(name, value) || value.IsNull()) {
+		throw InternalException("tsql: no setting %s", name);
+	}
+	return DBConfig::ParseMemoryLimitOrMaximum(StringValue::Get(value));
+}
+
 void ServeFunction(ClientContext &context, TableFunctionInput &input, DataChunk &output) {
 	auto &state = input.global_state->Cast<DoorFunctionState>();
 	if (state.done) {
@@ -412,9 +424,13 @@ void ServeFunction(ClientContext &context, TableFunctionInput &input, DataChunk 
 	if (!doors->references) {
 		doors->references = make_shared_ptr<TdsReferences>(weak_ptr<DatabaseInstance>(instance.shared_from_this()));
 	}
+	TdsSizes sizes;
+	sizes.answer_piece = DoorSize(context, ANSWER_PIECE_SETTING);
+	sizes.send_buffer = DoorSize(context, SEND_BUFFER_SETTING);
+	sizes.max_request = DoorSize(context, MAX_REQUEST_SETTING);
 	auto door = make_shared_ptr<TdsDoor>(doors->references, std::move(tls), FindTdsPlatform(instance), address.host,
 	                                     address.port, DoorSetting(context, MAX_CONNECTIONS_SETTING),
-	                                     DoorSetting(context, LOGIN_TIMEOUT_SETTING));
+	                                     DoorSetting(context, LOGIN_TIMEOUT_SETTING), sizes);
 	address.port = door->Port();
 	door->Start();
 	ProcessDoors::Get().Add(door);
@@ -504,10 +520,23 @@ void ConnectionsFunction(ClientContext &, TableFunctionInput &input, DataChunk &
 // Settings
 //===--------------------------------------------------------------------===//
 
-void CheckDoorSetting(ClientContext &, SetScope scope, Value &value) {
+void CheckDoorScope(SetScope scope) {
 	if (scope == SetScope::SESSION || scope == SetScope::LOCAL) {
 		throw InvalidInputException("the settings of a door are global: use SET GLOBAL");
 	}
+}
+
+//! OpenSSL counts what it encrypts at once in an int
+void CheckDoorSize(ClientContext &, SetScope scope, Value &value) {
+	CheckDoorScope(scope);
+	auto size = value.IsNull() ? 0 : DBConfig::ParseMemoryLimitOrMaximum(StringValue::Get(value));
+	if (size == 0 || size > NumericLimits<int32_t>::Maximum()) {
+		throw InvalidInputException("the setting must be a size like '1MB', under 2 GiB");
+	}
+}
+
+void CheckDoorSetting(ClientContext &, SetScope scope, Value &value) {
+	CheckDoorScope(scope);
 	if (value.IsNull() || value.GetValue<uint64_t>() == 0 || value.GetValue<uint64_t>() > 1000000) {
 		throw InvalidInputException("the setting must be between 1 and 1000000");
 	}
@@ -525,6 +554,14 @@ void RegisterTsqlDoor(ExtensionLoader &loader) {
 	config.AddExtensionOption(LOGIN_TIMEOUT_SETTING,
 	                          "Seconds a client of a TDS door has to sign in. A door reads it when it starts",
 	                          LogicalType::UBIGINT, Value::UBIGINT(15), CheckDoorSetting, SetScope::GLOBAL);
+
+	auto add_size = [&](const char *name, const char *description, const char *value) {
+		config.AddExtensionOption(name, string(description) + ". A door reads it when it starts", LogicalType::VARCHAR,
+		                          Value(value), CheckDoorSize, SetScope::GLOBAL);
+	};
+	add_size(ANSWER_PIECE_SETTING, "Rows of an answer a TDS door encodes and sends at once, about", "1MB");
+	add_size(SEND_BUFFER_SETTING, "Packets a TDS door encrypts and sends at once, one at least", "64KB");
+	add_size(MAX_REQUEST_SETTING, "The largest request a TDS door takes from a client", "64MB");
 
 	TableFunction serve("tsql_serve", {LogicalType::VARCHAR}, ServeFunction, ServeBind, DoorFunctionInit);
 	serve.GetSignature().AddKeywordOnly("cert", LogicalType::VARCHAR, Value(LogicalType::VARCHAR));

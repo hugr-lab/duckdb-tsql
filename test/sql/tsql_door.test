@@ -81,6 +81,35 @@ SET GLOBAL tsql_login_timeout = 0
 ----
 between 1 and 1000000
 
+query III
+SELECT current_setting('tsql_answer_piece_size'), current_setting('tsql_send_buffer_size'), current_setting('tsql_max_request_size')
+----
+1MB	64KB	64MB
+
+statement ok
+SET GLOBAL tsql_send_buffer_size = '256KB'
+
+statement ok
+RESET GLOBAL tsql_send_buffer_size
+
+statement error
+SET SESSION tsql_send_buffer_size = '256KB'
+----
+global
+
+foreach size 0MB 2GiB -1 none
+
+statement error
+SET GLOBAL tsql_answer_piece_size = '${size}'
+----
+under 2 GiB
+
+endloop
+
+statement error
+SET GLOBAL tsql_max_request_size = 'much'
+----
+
 # nobody is connected
 query II
 SELECT count(*), count(id + spid) + count(login || database || client || address || state) + count(started) FROM tsql_connections()

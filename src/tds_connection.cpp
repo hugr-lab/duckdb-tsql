@@ -42,16 +42,12 @@ void TdsDoorServices::Log(const string &text) const {
 }
 
 void TdsConnection::SendMessage(const TdsBytes &body) {
-	vector<TdsBytes> packets;
+	TdsWriter packets;
 	idx_t position = 0;
 	uint8_t packet_id = 1;
-	AppendTdsPackets(body, position, true, lane_context.packet_size, lane_context.spid, packet_id,
-	                 NumericLimits<idx_t>::Maximum(), packets);
-	TdsBytes bytes;
-	for (auto &packet : packets) {
-		bytes.insert(bytes.end(), packet.begin(), packet.end());
+	while (!AppendTdsPacket(body, position, true, lane_context.packet_size, lane_context.spid, packet_id, packets)) {
 	}
-	channel.Write(bytes);
+	channel.Write(packets.bytes);
 }
 
 //===--------------------------------------------------------------------===//
@@ -59,7 +55,8 @@ void TdsConnection::SendMessage(const TdsBytes &body) {
 //===--------------------------------------------------------------------===//
 
 TdsConnection::TdsConnection(TdsDoorServices &services_p, unique_ptr<TdsSocket> socket)
-    : services(services_p), channel(std::move(socket)), session(services.references), lane_context(channel, session) {
+    : services(services_p), channel(std::move(socket)), session(services.references),
+      lane_context(channel, session, services.sizes) {
 	address = channel.Socket().PeerAddress();
 	lane_context.log = [this](const string &text) {
 		services.Log(address + ": " + text);

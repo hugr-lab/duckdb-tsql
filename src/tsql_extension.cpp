@@ -116,8 +116,20 @@ void TsqlVersionFunction(DataChunk &args, ExpressionState &state, Vector &result
 
 } // namespace
 
+//! A loadable extension has a copy of DuckDB's default allocator, on Linux with a heap of its own whose freed pages
+//! nobody returns. Once in a process, and the old one stays: memory taken from it is given back to it
+static void UseAllocatorOf(const DBConfig &config) {
+	static const auto OWN = Allocator::DefaultAllocatorReference();
+	static const bool DONE = [&] {
+		Allocator::DefaultAllocatorReference() = config.default_allocator;
+		return true;
+	}();
+	(void)DONE;
+}
+
 static void LoadInternal(ExtensionLoader &loader) {
 	auto &config = DBConfig::GetConfig(loader.GetDatabaseInstance());
+	UseAllocatorOf(config);
 	DialectExtension::Register(config, make_shared_ptr<parser::TsqlDialect>());
 	DialectExtension::Register(
 	    config, make_shared_ptr<parser::TsqlDialect>(parser::TsqlDialect::NAME_QUOTED_IDENTIFIER_OFF, false));

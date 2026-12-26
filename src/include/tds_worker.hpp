@@ -25,6 +25,8 @@ public:
 public:
 	//! Sends what is ready once there is enough of it
 	virtual void Flush() = 0;
+	//! Rows are encoded in pieces of about this size
+	virtual idx_t PieceSize() const = 0;
 	//! The client asked to stop, or is gone
 	virtual bool Cancelled() = 0;
 	//! The client is gone
