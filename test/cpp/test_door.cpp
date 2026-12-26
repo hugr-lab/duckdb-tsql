@@ -601,7 +601,9 @@ public:
 		SendPacket(16, LoginMessage(options));
 		auto body = ReadMessage();
 		TdsReader reader(body);
-		Check(reader.ReadByte() == 0xEE && reader.ReadUInt32() == reader.Remaining(), "FEDAUTHINFO");
+		const auto kind = reader.ReadByte();
+		const idx_t length = reader.ReadUInt32();
+		Check(kind == 0xEE && length == reader.Remaining(), "FEDAUTHINFO");
 		auto start = body.size() - reader.Remaining();
 		vector<string> result;
 		auto count = reader.ReadUInt32();
