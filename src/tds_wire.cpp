@@ -406,7 +406,9 @@ string ReadToken(TdsReader &reader) {
 
 string TdsLogin::ParseToken(const TdsBytes &message) {
 	TdsReader reader(message);
-	if (reader.ReadUInt32() != reader.Remaining()) {
+	// not in one expression: C++ leaves open which side is read first
+	const idx_t length = reader.ReadUInt32();
+	if (length != reader.Remaining()) {
 		throw TdsDisconnect("FEDAUTH_TOKEN has another length than it says");
 	}
 	auto token = ReadToken(reader);
