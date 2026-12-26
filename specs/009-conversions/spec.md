@@ -122,7 +122,8 @@ The functions read values only. Under a platform (acl) they have to be allowed, 
 - `tsql_transpile` for what each cast becomes, and that a query with literals only has no function in it.
 - `test/clients/pushdown_queries.sql`: a query for each pair of types, in the select list, in WHERE and in GROUP BY, recorded from SQL
   Server 2025.
-- The run of 3400 queries once more, by hand.
+- The run of 3400 queries once more, by hand. Done over DuckDB's tables: of 896 general queries 6 differ, 17 before; of 2540 with each type 278,
+  369 before.
 - The time of a cast of a whole number, a `decimal`, a `float` and a text column against DuckDB's, before and after.
 
 ## Steps
@@ -152,7 +153,10 @@ The functions read values only. Under a platform (acl) they have to be allowed, 
 - A text too large for `int` and its like is error 245, not 244 or 248.
 - CONCAT and other functions that take any type make DuckDB's text of a number: only a written cast is SQL Server's.
 - Styles 128 and 129 of a `float`, made for old XML, are style 0. A number below 2.2e-308 is one here and 0 in SQL Server.
-- A `sql_variant` is converted by DuckDB, which rounds. So is what no cast is written for: a `decimal` put into an `int` column.
+- A `sql_variant` is converted by DuckDB, which rounds. So is what no cast is written for: a `decimal` put into an `int` column
+  (`docs/design.md`, section 7, says what to write instead).
+- A text `10:20:29.999` as `smalldatetime` is 10:20, not 10:21. `TRY_CAST` of a `time` to `date` is NULL, not an error. A long `varbinary(max)` to a
+  whole number gives its last bytes, where SQL Server fails.
 - Numbers other than whole ones, and dates, to `varbinary` stay an error.
 - `uniqueidentifier` in `<`, `>`, MIN and MAX has DuckDB's order (spec 007).
 
@@ -167,4 +171,4 @@ The functions read values only. Under a platform (acl) they have to be allowed, 
 ## Decisions
 
 By the owner, 2026-12-26: casts in conditions give SQL Server's answer, at the price above; the text of `float` has 6 digits, for T-SQL's text
-types only; NaN is an error that names the column.
+types only; NaN is an error that names the column. What is stored without a cast keeps DuckDB's rule, and the documentation says so.
