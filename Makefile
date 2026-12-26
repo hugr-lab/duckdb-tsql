@@ -38,15 +38,17 @@ vcpkg-setup:
 tidy-check: vcpkg-setup
 tidy-check: EXT_DEBUG_FLAGS += $(VCPKG_MANIFEST_FLAGS)
 
-# --- C++ tests: one program, built with the extension (CMakeLists.txt) ---
+# --- C++ tests: built with the extension (CMakeLists.txt) ---
 TEST_CPP_BUILD ?= release
 .PHONY: test-cpp
 test-cpp:
-	@for name in tsql_cpp_test tsql_door_test; do \
+	@for name in tsql_cpp_test tsql_door_test test/embedding/tsql_host_test; do \
 		bin=$$(ls build/$(TEST_CPP_BUILD)/extension/tsql/$$name* 2>/dev/null | grep -E 'test(\.exe)?$$' | head -1); \
 		test -n "$$bin" || { echo "test-cpp: no $$name in build/$(TEST_CPP_BUILD): run make first" >&2; exit 1; }; \
 		echo "$$bin"; "$$bin" || { echo "$$bin: exit code $$?" >&2; exit 1; }; \
 	done
+	@case "$$(uname)" in Linux|Darwin) \
+		scripts/ci/check_symbols.sh build/$(TEST_CPP_BUILD)/extension/tsql/test/embedding/libtsql_host.a ;; esac
 
 # The distribution runs `make test_release` on every platform. Its second Linux pass, on the host, cannot run what the
 # container built (LINUX_CI_IN_DOCKER=0).
