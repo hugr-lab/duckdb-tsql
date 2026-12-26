@@ -171,7 +171,7 @@ SELECT CAST(1 AS dbo.float)
 query IRR
 TSQL $$SELECT tsql_transpile('SELECT CAST(a AS real(24)), TRY_CAST(a AS real), convert(real(24), a, 0)') AS x, CAST(0.1 AS real(24)) AS y, CAST(1 AS [real]) AS z$$
 ----
-SELECT CAST(a AS REAL), TRY_CAST(a AS REAL), CAST(a AS REAL)	0.1	1.0
+SELECT CAST(tsql_number_text(a, 'real') AS REAL), TRY_CAST(tsql_number_text(a, 'real', true) AS REAL), CAST(tsql_number_text(a, 'real') AS REAL)	0.1	1.0
 
 statement error
 SELECT tsql_transpile('SELECT CAST(1 AS real(25))')

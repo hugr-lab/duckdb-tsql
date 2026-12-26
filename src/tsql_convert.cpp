@@ -8,6 +8,7 @@
 #include "duckdb/common/types/date.hpp"
 #include "duckdb/common/types/time.hpp"
 #include "duckdb/common/types/timestamp.hpp"
+#include "duckdb/common/types/uuid.hpp"
 #include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/common/vector/vector_writer.hpp"
 #include "duckdb/function/function_binder.hpp"
@@ -19,6 +20,9 @@ namespace duckdb {
 namespace tsql {
 
 namespace {
+
+//! CAST, and CONVERT without a style
+constexpr int32_t NO_STYLE = NumericLimits<int32_t>::Minimum();
 
 const char *const MONTHS[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
 constexpr int32_t MAX_VARCHAR = 8000;
@@ -49,12 +53,26 @@ void ResolveAdd(ResolveScalarFunctionTypesInput &input) {
 	}
 }
 
+//! What the text of a number may not do is lose its end: such a text says so by its type
+void ResolveFormat(ResolveScalarFunctionTypesInput &input) {
+	ResolveStyled(input);
+	switch (input.GetArgumentType(0).id()) {
+	case LogicalTypeId::FLOAT:
+	case LogicalTypeId::DOUBLE:
+	case LogicalTypeId::UUID:
+		input.GetBoundFunction().SetReturnType(TsqlWholeText());
+		break;
+	default:
+		break;
+	}
+}
+
 bool IsBinary(const LogicalType &type) {
 	return type.id() == LogicalTypeId::BLOB;
 }
 
 //===--------------------------------------------------------------------===//
-// tsql_format: dates, times and bytes as text
+// tsql_format: dates, times, bytes, floats and uniqueidentifier as text
 //===--------------------------------------------------------------------===//
 
 //! A value of a date or time type, in parts
@@ -268,6 +286,7 @@ bool FormatMoment(const Moment &moment, int32_t style, const LogicalType &type, 
 	case 121:
 	case 126:
 	case 127:
+	case NO_STYLE:
 		date = StringUtil::Format("%04d-%02d-%02d", moment.year, moment.month, moment.day);
 		time = Clock(moment);
 		if (style != 20 && style != 120 && (style < 126 || moment.fraction != 0)) {
@@ -288,12 +307,169 @@ bool FormatMoment(const Moment &moment, int32_t style, const LogicalType &type, 
 	return true;
 }
 
+//! 2024-02-29 10:20:30.500000, what a date and a time are without a style. Most of them, and without a detour
+bool WriteIso(const Moment &moment, string &result) {
+	if (moment.has_date && (moment.year < 0 || moment.year > 9999)) {
+		return false;
+	}
+	char buffer[40];
+	idx_t size = 0;
+	auto write = [&](int32_t number, idx_t digits, char after) {
+		for (idx_t i = digits; i > 0; i--) {
+			buffer[size + i - 1] = static_cast<char>('0' + number % 10);
+			number /= 10;
+		}
+		size += digits;
+		if (after) {
+			buffer[size++] = after;
+		}
+	};
+	if (moment.has_date) {
+		write(moment.year, 4, '-');
+		write(moment.month, 2, '-');
+		write(moment.day, 2, moment.has_time ? ' ' : '\0');
+	}
+	if (moment.has_time) {
+		write(moment.hour, 2, ':');
+		write(moment.minute, 2, ':');
+		write(moment.second, 2, moment.digits > 0 ? '.' : '\0');
+		if (moment.digits > 0) {
+			write(moment.fraction, 7, '\0');
+			size -= 7 - UnsafeNumericCast<idx_t>(moment.digits);
+		}
+	}
+	result.assign(buffer, size);
+	if (moment.has_time && moment.has_zone) {
+		result += " +00:00";
+	}
+	return true;
+}
+
+//===--------------------------------------------------------------------===//
+// Numbers
+//===--------------------------------------------------------------------===//
+
+//! A double by its decimal digits. SQL Server takes 17 of them and rounds those again, half away from zero
+class DecimalDigits {
+public:
+	DecimalDigits(double value, idx_t count) {
+		value = std::fabs(value);
+		if (value >= 1 && value < 1e15 && value == std::floor(value)) {
+			// a whole number is many times faster
+			digits = to_string(static_cast<int64_t>(value));
+			exponent = UnsafeNumericCast<int32_t>(digits.size()) - 1;
+			digits.resize(17, '0');
+		} else {
+			// d.dddddddddddddddde+xx
+			auto text = StringUtil::Format("%.16e", value);
+			exponent = std::stoi(text.substr(text.find('e') + 1));
+			digits = text[0] + text.substr(2, 16);
+		}
+		const bool up = count < digits.size() && digits[count] >= '5';
+		digits.resize(count);
+		if (!up) {
+			return;
+		}
+		idx_t i = count;
+		while (i > 0 && digits[i - 1] == '9') {
+			digits[--i] = '0';
+		}
+		if (i > 0) {
+			digits[i - 1]++;
+		} else {
+			digits = "1" + digits.substr(0, count - 1);
+			exponent++;
+		}
+	}
+
+	//! 1.234500e+006
+	string Scientific() const {
+		auto result = digits.substr(0, 1);
+		if (digits.size() > 1) {
+			result += "." + digits.substr(1);
+		}
+		return result + StringUtil::Format("e%s%03d", exponent < 0 ? "-" : "+", std::abs(exponent));
+	}
+
+	//! As short as it gets, and with an exponent where the digits do not reach
+	string General() {
+		const auto count = UnsafeNumericCast<int32_t>(digits.size());
+		while (digits.size() > 1 && digits.back() == '0') {
+			digits.pop_back();
+		}
+		if (exponent < -4 || exponent >= count) {
+			return Scientific();
+		}
+		if (exponent < 0) {
+			return "0." + string(UnsafeNumericCast<idx_t>(-exponent - 1), '0') + digits;
+		}
+		const auto whole = UnsafeNumericCast<idx_t>(exponent + 1);
+		if (digits.size() <= whole) {
+			return digits + string(whole - digits.size(), '0');
+		}
+		return digits.substr(0, whole) + "." + digits.substr(whole);
+	}
+
+private:
+	string digits;
+	int32_t exponent;
+};
+
+constexpr idx_t FLOAT_DIGITS = 6;
+
+string FormatFloat(double value, int32_t style, bool is_real) {
+	if (!Value::DoubleIsFinite(value)) {
+		return Value::DOUBLE(value).ToString(); // SQL Server has none
+	}
+	const string sign = std::signbit(value) ? "-" : "";
+	switch (style) {
+	case 1:
+		return sign + DecimalDigits(value, 8).Scientific();
+	case 2:
+		return sign + DecimalDigits(value, 16).Scientific();
+	case 3:
+		return sign + DecimalDigits(value, 17).Scientific();
+	case 126:
+		return sign + DecimalDigits(value, is_real ? 8 : 16).Scientific();
+	default:
+		break;
+	}
+	const auto whole = std::fabs(value);
+	if (whole < 1e6 && whole == std::floor(whole)) {
+		return sign + to_string(static_cast<int64_t>(whole));
+	}
+	return sign + DecimalDigits(value, FLOAT_DIGITS).General();
+}
+
+//! `value` in ten thousandths, with 2 decimals, or 4 where the style is 2 or 126. The other styles have commas
+string FormatMoney(hugeint_t value, int32_t style) {
+	const bool negative = value < hugeint_t(0);
+	auto rest = (negative ? -value : value).lower; // 19 digits
+	idx_t decimals = 4;
+	if (style != 2 && style != 126) {
+		rest = (rest + 50) / 100;
+		decimals = 2;
+	}
+	auto digits = to_string(rest);
+	if (digits.size() <= decimals) {
+		digits = string(decimals + 1 - digits.size(), '0') + digits;
+	}
+	auto whole = digits.substr(0, digits.size() - decimals);
+	if (style != 0 && decimals == 2) {
+		for (auto i = UnsafeNumericCast<int64_t>(whole.size()) - 3; i > 0; i -= 3) {
+			whole.insert(UnsafeNumericCast<idx_t>(i), ",");
+		}
+	}
+	return (negative ? "-" : "") + whole + "." + digits.substr(digits.size() - decimals);
+}
+
 //! Calls `convert(value, style, result)` for every row. It returns false for a value the style has no text for, which
 //! is NULL when the third argument is true
 template <class T, class CONVERT>
 void ConvertRows(DataChunk &args, Vector &result, CONVERT &&convert) {
 	auto values = args.data[0].Values<T>();
-	auto styles = args.data[1].Values<int32_t>();
+	Vector none(Value::INTEGER(NO_STYLE), count_t(args.size()));
+	auto styles = (args.ColumnCount() > 1 ? args.data[1] : none).Values<int32_t>();
 	const bool can_try = args.ColumnCount() > 2;
 	auto writer = FlatVector::Writer<string_t>(result, args.size());
 	for (idx_t i = 0; i < args.size(); i++) {
@@ -330,7 +506,11 @@ void FormatRows(DataChunk &args, Vector &result) {
 	auto &type = args.data[0].GetType();
 	ConvertRows<T>(args, result, [&](T value, int32_t style, string &text) {
 		Moment moment;
-		return ReadMoment(value, type, moment) && FormatMoment(moment, style, type, text);
+		if (ReadMoment(value, type, moment)) {
+			return (style == NO_STYLE && WriteIso(moment, text)) || FormatMoment(moment, style, type, text);
+		}
+		text = Value::CreateValue<T>(value).ToString(); // infinity, which no style has
+		return style == NO_STYLE;
 	});
 }
 
@@ -342,6 +522,24 @@ void FormatFunction(DataChunk &args, ExpressionState &, Vector &result) {
 		break;
 	case LogicalTypeId::TIME:
 		FormatRows<dtime_t>(args, result);
+		break;
+	case LogicalTypeId::FLOAT:
+		ConvertRows<float>(args, result, [&](float value, int32_t style, string &text) {
+			text = FormatFloat(value, style, true);
+			return true;
+		});
+		break;
+	case LogicalTypeId::DOUBLE:
+		ConvertRows<double>(args, result, [&](double value, int32_t style, string &text) {
+			text = FormatFloat(value, style, false);
+			return true;
+		});
+		break;
+	case LogicalTypeId::UUID:
+		ConvertRows<hugeint_t>(args, result, [&](hugeint_t value, int32_t, string &text) {
+			text = StringUtil::Upper(UUID::ToString(value));
+			return true;
+		});
 		break;
 	case LogicalTypeId::BLOB:
 		ConvertRows<string_t>(args, result, [&](string_t value, int32_t style, string &text) {
@@ -365,17 +563,28 @@ void FormatFunction(DataChunk &args, ExpressionState &, Vector &result) {
 	}
 }
 
-//! Only dates, times and bytes have styles
+void MoneyTextFunction(DataChunk &args, ExpressionState &, Vector &result) {
+	ConvertRows<hugeint_t>(args, result, [&](hugeint_t value, int32_t style, string &text) {
+		text = FormatMoney(value, style);
+		return true;
+	});
+}
+
+//! Anything else is the same text in DuckDB, a date and bytes without a style too
 unique_ptr<Expression> BindFormat(FunctionBindExpressionInput &input) {
 	switch (input.children[0]->GetReturnType().id()) {
 	case LogicalTypeId::DATE:
+	case LogicalTypeId::BLOB:
+		return input.children.size() > 1 ? nullptr : std::move(input.children[0]);
 	case LogicalTypeId::TIME:
 	case LogicalTypeId::TIMESTAMP:
 	case LogicalTypeId::TIMESTAMP_SEC:
 	case LogicalTypeId::TIMESTAMP_MS:
 	case LogicalTypeId::TIMESTAMP_NS:
 	case LogicalTypeId::TIMESTAMP_TZ:
-	case LogicalTypeId::BLOB:
+	case LogicalTypeId::FLOAT:
+	case LogicalTypeId::DOUBLE:
+	case LogicalTypeId::UUID:
 		return nullptr;
 	default:
 		return std::move(input.children[0]);
@@ -841,7 +1050,24 @@ void RegisterTsqlConvert(ExtensionLoader &loader) {
 		}
 		loader.RegisterFunction(std::move(set));
 	};
-	add("tsql_format", LogicalType::VARCHAR, FormatFunction, BindFormat);
+	ScalarFunctionSet format("tsql_format");
+	ScalarFunctionSet money("tsql_money_text");
+	vector<LogicalType> arguments;
+	for (auto type : {LogicalTypeId::ANY, LogicalTypeId::INTEGER, LogicalTypeId::BOOLEAN}) {
+		arguments.push_back(LogicalType(type));
+		ScalarFunction any(arguments, LogicalType::VARCHAR, FormatFunction);
+		any.SetResolveTypesCallback(ResolveFormat);
+		any.SetBindExpressionCallback(BindFormat);
+		any.SetFallible();
+		format.AddFunction(std::move(any));
+		if (arguments.size() > 1) {
+			auto of_money = arguments;
+			of_money[0] = LogicalType::DECIMAL(19, 4);
+			money.AddFunction(ScalarFunction(std::move(of_money), TsqlWholeText(), MoneyTextFunction));
+		}
+	}
+	loader.RegisterFunction(std::move(format));
+	loader.RegisterFunction(std::move(money));
 	add("tsql_date_text", LogicalType::VARCHAR, DateTextFunction, BindFromText);
 	add("tsql_bytes", LogicalType::BLOB, BytesFunction, BindFromText);
 

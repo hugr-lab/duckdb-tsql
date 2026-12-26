@@ -1,0 +1,221 @@
+# name: test/sql/tsql_number.test
+# description: casts to numbers as SQL Server does them
+# group: [sql]
+
+require tsql
+
+# what a cast becomes; CAST and CONVERT are the same
+query T
+SELECT tsql_transpile($t$UPDATE t SET a = CAST(x AS int), b = TRY_CAST(x AS tinyint), c = CONVERT(bigint, x, 1), d = CAST(x AS bit), e = TRY_CONVERT(decimal(5,2), x), f = CAST(x AS float), g = CAST(x AS money)$t$)
+----
+UPDATE t SET a = CAST(tsql_whole(x, 'int') AS INTEGER), b = TRY_CAST(tsql_whole(x, 'tinyint', true) AS UTINYINT), c = CAST(tsql_whole(x, 'bigint') AS BIGINT), d = CAST(tsql_number_text(x, 'bit') AS BOOLEAN), e = TRY_CAST(tsql_number_text(x, 'decimal', true) AS DECIMAL(5, 2)), f = CAST(tsql_number_text(x, 'float') AS DOUBLE), g = CAST(tsql_number_text(x, 'money') AS money)
+
+# no function where the query tells what is cast
+query T
+SELECT tsql_transpile($t$SELECT CAST(12.75 AS int), CAST(-12.75 AS int), CAST(.5 AS int), CAST(1.5e3 AS int), CAST(12 AS bigint), CAST('12' AS int), CAST(N' 7 ' AS int), CAST('' AS int), CAST('1e3' AS float), CAST('' AS money), TRY_CAST('x' AS int), CAST(NULL AS int), CAST(1.5 AS decimal(5,0)), CAST(1 AS bit)$t$)
+----
+SELECT CAST(12 AS INTEGER), CAST(-12 AS INTEGER), CAST(0 AS INTEGER), CAST(1500 AS INTEGER), CAST(12 AS BIGINT), CAST('12' AS INTEGER), CAST('7' AS INTEGER), CAST('0' AS INTEGER), CAST('1e3' AS DOUBLE), CAST('0' AS money), TRY_CAST(NULL AS INTEGER), CAST(NULL AS INTEGER), CAST(1.5 AS DECIMAL(5, 0)), CAST(1 AS BOOLEAN)
+
+# money is rounded, a decimal is cut
+query T
+SELECT tsql_transpile($t$SELECT CAST(CAST(x AS money) AS int), CAST(CAST(x AS decimal(9,2)) AS int), CAST(CAST(x AS smallint) AS int), CAST(CAST(x AS dbo.money) AS int)$t$)
+----
+SELECT CAST(CAST(tsql_number_text(x, 'money') AS money) AS INTEGER), CAST(tsql_whole(CAST(tsql_number_text(x, 'decimal') AS DECIMAL(9, 2)), 'int') AS INTEGER), CAST(CAST(tsql_whole(x, 'smallint') AS SMALLINT) AS INTEGER), CAST(tsql_whole(CAST(x AS dbo.money), 'int') AS INTEGER)
+
+query IIIIIIII
+TSQL $$SELECT CAST(12.75 AS int), CAST(CAST(12.5 AS money) AS int), CAST(CAST(-12.5 AS smallmoney) AS bigint), CAST(CAST(12.75 AS decimal(9,2)) AS int), CAST(2147483647.9 AS int), CAST(255.9e0 AS tinyint), CAST(-0.9e0 AS tinyint), CAST('0000000000000000000000000000007' AS int)$$
+----
+12	13	-13	12	2147483647	255	0	7
+
+statement ok
+CREATE TABLE n AS SELECT * FROM (VALUES
+	(1, 12.75::DECIMAL(9,2), 255.9::DOUBLE, 12.75::FLOAT, 5::INTEGER, true, 7::DECIMAL(5,0), 170141183460469231731687303715884105727::HUGEINT, '7'::ENUM ('7', 'x')),
+	(2, -12.75, -0.9, -1.5, -5, false, -7, 3, 'x'),
+	(3, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)) v(id, d, f, r, i, b, w, h, e)
+
+query IIIIIIIII
+TSQL $$SELECT id, CAST(d AS int), CAST(f AS tinyint), CAST(r AS smallint), CAST(i AS bigint), CAST(b AS int), CAST(w AS int), TRY_CAST(h AS int), TRY_CAST(e AS int) FROM n ORDER BY id$$
+----
+1	12	255	12	5	1	7	NULL	7
+2	-12	0	-1	-5	0	-7	3	NULL
+3	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL
+
+# in a condition and in a group
+query I
+TSQL $$SELECT id FROM n WHERE CAST(d AS int) = 12$$
+----
+1
+
+query II
+TSQL $$SELECT CAST(r AS int), COUNT(*) FROM n GROUP BY CAST(r AS int) ORDER BY CAST(r AS int) DESC$$
+----
+12	1
+-1	1
+NULL	1
+
+# DuckDB's own cast stays
+query I
+TSQL $$QUACK SELECT CAST(12.75 AS INTEGER)$$
+----
+13
+
+# nothing is left of the function where there is nothing to do
+query II
+EXPLAIN SELECT CAST(tsql_whole(i, 'int') AS INTEGER) + 0 AS x, CAST(tsql_number_text(d, 'decimal') AS DECIMAL(9,2)) AS y FROM n
+----
+physical_plan	<!REGEX>:.*tsql_.*
+
+# the limits of each type
+
+foreach type tinyint smallint int bigint
+
+statement ok
+CREATE OR REPLACE TABLE limits AS SELECT * FROM (VALUES ('tinyint', '0', '255', '256', '-1'),
+	('smallint', '-32768', '32767', '32768', '-32769'),
+	('int', '-2147483648', '2147483647', '2147483648', '-2147483649'),
+	('bigint', '-9223372036854775808', '9223372036854775807', '9223372036854775808', '-9223372036854775809')) v(t, low, high, over, under)
+WHERE t = '{type}'
+
+query IIII
+TSQL $$SELECT CASE WHEN CAST(CAST(low AS {type}) AS varchar(30)) = low THEN 1 END, CASE WHEN CAST(CAST(high AS {type}) AS varchar(30)) = high THEN 1 END, TRY_CAST(over AS {type}), TRY_CAST(under AS {type}) FROM limits$$
+----
+1	1	NULL	NULL
+
+statement error
+TSQL $$SELECT CAST(over AS {type}) FROM limits$$
+----
+
+endloop
+
+# every text in every type, as SQL Server 2025 answers
+statement ok
+CREATE TABLE texts AS SELECT row_number() OVER () AS n, t FROM (SELECT unnest(['', '  ', ' 5 ', '+5', '-5', '- 5', '+', '--5', '5-', '007', '1.5', '5.', '.5', '.', '1,234.5', ',5', '$5', '-$5', '$ -5', '$$5', '1e3', '1E-3', '1d3', '1e', '.e3', '1e400', '1e39', '1e-400', '0x1F', '1_000', 'nan', 'inf', ' TRUE ', 'false', 'yes', 't', '2', '0.0', '1.255', '1 2', NULL]) AS t)
+
+query IIIIRRRR
+TSQL $$SELECT n, TRY_CAST(t AS int), TRY_CAST(t AS bigint), CAST(TRY_CAST(t AS bit) AS int), TRY_CAST(t AS decimal(9,2)), TRY_CAST(t AS float), TRY_CAST(t AS real), TRY_CAST(t AS money) FROM texts ORDER BY n$$
+----
+1	0	0	0	NULL	0.0	0.0	0.0000
+2	0	0	0	NULL	0.0	0.0	0.0000
+3	5	5	1	5.00	5.0	5.0	5.0000
+4	5	5	1	5.00	5.0	5.0	5.0000
+5	-5	-5	1	-5.00	-5.0	-5.0	-5.0000
+6	-5	-5	1	-5.00	NULL	NULL	-5.0000
+7	0	0	0	NULL	NULL	NULL	0.0000
+8	NULL	NULL	NULL	NULL	NULL	NULL	NULL
+9	NULL	NULL	NULL	NULL	NULL	NULL	NULL
+10	7	7	1	7.00	7.0	7.0	7.0000
+11	NULL	NULL	NULL	1.50	1.5	1.5	1.5000
+12	NULL	NULL	NULL	5.00	5.0	5.0	5.0000
+13	NULL	NULL	NULL	0.50	0.5	0.5	0.5000
+14	NULL	NULL	NULL	NULL	NULL	NULL	0.0000
+15	NULL	NULL	NULL	NULL	NULL	NULL	1234.5000
+16	NULL	NULL	NULL	NULL	NULL	NULL	5.0000
+17	NULL	NULL	NULL	NULL	NULL	NULL	5.0000
+18	NULL	NULL	NULL	NULL	NULL	NULL	-5.0000
+19	NULL	NULL	NULL	NULL	NULL	NULL	-5.0000
+20	NULL	NULL	NULL	NULL	NULL	NULL	NULL
+21	NULL	NULL	NULL	NULL	1000.0	1000.0	NULL
+22	NULL	NULL	NULL	NULL	0.001	0.001	NULL
+23	NULL	NULL	NULL	NULL	1000.0	1000.0	NULL
+24	NULL	NULL	NULL	NULL	NULL	NULL	NULL
+25	NULL	NULL	NULL	NULL	NULL	NULL	NULL
+26	NULL	NULL	NULL	NULL	NULL	NULL	NULL
+27	NULL	NULL	NULL	NULL	1e+39	NULL	NULL
+28	NULL	NULL	NULL	NULL	0.0	0.0	NULL
+29	NULL	NULL	NULL	NULL	NULL	NULL	NULL
+30	NULL	NULL	NULL	NULL	NULL	NULL	NULL
+31	NULL	NULL	NULL	NULL	NULL	NULL	NULL
+32	NULL	NULL	NULL	NULL	NULL	NULL	NULL
+33	NULL	NULL	1	NULL	NULL	NULL	NULL
+34	NULL	NULL	0	NULL	NULL	NULL	NULL
+35	NULL	NULL	NULL	NULL	NULL	NULL	NULL
+36	NULL	NULL	NULL	NULL	NULL	NULL	NULL
+37	2	2	1	2.00	2.0	2.0	2.0000
+38	NULL	NULL	NULL	0.00	0.0	0.0	0.0000
+39	NULL	NULL	NULL	1.26	1.255	1.255	1.2550
+40	NULL	NULL	NULL	NULL	NULL	NULL	NULL
+41	NULL	NULL	NULL	NULL	NULL	NULL	NULL
+
+# with SQL Server's words
+statement error
+TSQL $$SELECT CAST('1.5' AS int)$$
+----
+Conversion failed when converting the varchar value '1.5' to data type int.
+
+statement error
+TSQL $$SELECT CAST(t AS bigint) FROM texts WHERE t = 'yes'$$
+----
+Error converting data type varchar to bigint.
+
+statement error
+TSQL $$SELECT CAST('' AS decimal(5,2))$$
+----
+Error converting data type varchar to numeric.
+
+statement error
+TSQL $$SELECT CAST('1e400' AS float)$$
+----
+Arithmetic overflow error converting expression to data type float.
+
+statement error
+TSQL $$SELECT CAST('5 000' AS money)$$
+----
+Cannot convert a char value to money.
+
+statement error
+TSQL $$SELECT CAST('a' AS smallmoney)$$
+----
+Cannot convert char value to smallmoney.
+
+# bytes: the last ones of the type's size
+query IIIIIII
+TSQL $$SELECT CAST(0x01 AS int), CAST(0xFFFFFFFF AS int), CAST(0xFFFFFFFF AS bigint), CAST(0x01FFFFFFFF AS int), CAST(0x AS int), CAST(0xFFFF AS smallint), CAST(0x01FF AS tinyint)$$
+----
+1	-1	4294967295	-1	0	-1	255
+
+# a parameter, with and without its type
+statement ok
+PREPARE p AS TSQL $$SELECT CAST($1 AS int), TRY_CAST($2 AS decimal(5,2))$$
+
+query II
+EXECUTE p(12.75, '1e3')
+----
+12	NULL
+
+query II
+EXECUTE p('7', 2)
+----
+7	2.00
+
+query III
+TSQL 'SELECT CAST(@a AS int), TRY_CAST(@b AS bit), CAST(@c AS money)' (a := 12.75, b := 'yes', c := '1,234.5')
+----
+12	NULL	1234.5000
+
+# a view keeps the function
+statement ok
+TSQL $$CREATE VIEW v AS SELECT CAST(d AS int) AS k FROM n$$
+
+query IT
+SELECT k, typeof(k) FROM v WHERE k > 0
+----
+12	INTEGER
+
+# many rows, short and long texts, and NULL
+query II
+SELECT count(*), count(*) FILTER (a IS DISTINCT FROM b) FROM (
+	SELECT i AS a, CAST(tsql_number_text(CASE WHEN i % 7 <> 0 THEN repeat('0', i % 20) || i END, 'decimal') AS DECIMAL(18,0)) AS b
+	FROM range(10000) r(i) WHERE i % 7 <> 0)
+----
+8571	0
+
+# what the dialect alone writes has to be right
+statement error
+SELECT tsql_whole('5', 'decimal')
+----
+has no type "decimal"
+
+statement error
+SELECT tsql_whole(t, t) FROM texts
+----
+the type has to be a constant
