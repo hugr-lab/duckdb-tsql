@@ -79,10 +79,11 @@ private:
 	//! A whole message before the login: anyone may send it
 	TdsBytes ReadLoginMessage(TdsPacketType expected, idx_t limit);
 	void SignIn();
-	//! Whether the login may come in. The password is wiped
-	bool CheckPassword(TdsLogin &login, TdsClaims &claims);
-	//! Asks the platform for the client's session. An exception says why there is none
-	shared_ptr<TdsPlatformLink> OpenPlatform(const TdsLogin &login, TdsClaims claims);
+	//! Whether a tsql_login secret lets the login in
+	bool CheckPassword(const TdsLogin &login);
+	//! The platform's session for the client, or none without a platform. Refuses who may not come in
+	shared_ptr<TdsPlatformLink> Authenticate(const TdsLogin &login, const string &who,
+	                                         std::chrono::steady_clock::time_point deadline);
 	[[noreturn]] void Refuse(uint32_t number, const string &text, const string &reason);
 	void SendMessage(const TdsBytes &body);
 	void ReadRequests();

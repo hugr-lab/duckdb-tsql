@@ -144,8 +144,7 @@ rule comes from a grammar extension, so acl's grammar works beside it and acl de
 ### 4.4 SQL logins: `tsql_login` secrets
 
 ```sql
-CREATE SECRET eq_reader (TYPE tsql_login, USER 'eq_reader', PASSWORD '...', CLAIMS MAP {'roles': ['automation']},
-                         SCOPE 'login:eq_reader');
+CREATE SECRET eq_reader (TYPE tsql_login, USER 'eq_reader', PASSWORD '...', SCOPE 'login:eq_reader');
 ```
 
 - **A verifier, not the password**: `PASSWORD` is salted and hashed (scrypt or argon2) when the secret is created;
@@ -156,9 +155,6 @@ CREATE SECRET eq_reader (TYPE tsql_login, USER 'eq_reader', PASSWORD '...', CLAI
   (`ALTER DATABASE SCOPED CREDENTIAL`, `sp_addlinkedsrvlogin` through mssql-extension), then the old verifier removed.
 - DuckDB matches scopes by prefix (`login:eq` would match `login:eq_reader`): `USER` is compared exactly after the
   lookup.
-- **Claims are for the platform**: without one they are unused. acl maps them as claims of a pseudo-issuer
-  `local` (subject `local|<login>`) through an ordinary acl client of that issuer (`ROLES FROM ('roles')`,
-  `UNMAPPED IGNORE`), so a tresor administrator cannot grant what the policy does not allow.
 - **A local login has no IdP token**, so tresor's delegation (ext-common spec 005, built on exchanging the session's
   token) does not serve it: it reads what acl grants, and no secret as a user. An account that needs those signs in
   through the IdP.
@@ -181,7 +177,7 @@ CREATE SECRET eq_reader (TYPE tsql_login, USER 'eq_reader', PASSWORD '...', CLAI
 ## 5. What acl needs (addenda to duckdb-acl)
 
 1. The platform contract of spec 002: `Open`, `Bind`, `Use`, `Ended`, `Internal`, `Close`; `tsql_serve` in the never set.
-2. The pseudo-issuer `local` for the claims of `tsql_login` secrets (4.4).
+2. Its native users (`acl_user`) for passwords, and its issuers for tokens (spec 011).
 3. A list of queries as one statement (acl spec 235): batches of several statements.
 4. The placement refusal through the contract, machine-readable (reason and groups, as `x-acl-resource-groups`).
 5. The door's name in session events and the audit (`door = 'tds'`).

@@ -2911,7 +2911,23 @@ struct ToyPlatform : public TdsPlatform {
 	vector<string> written;
 	vector<string> own;
 	vector<TdsSessionEnd> ends;
-	TdsPlatformLogin login;
+	//! What the last one that was let in presented
+	struct {
+		TdsCredentialKind kind;
+		string login;
+		string credential;
+		string database;
+		string application;
+		string address;
+	} login;
+	//! Its users have one password
+	string password = "pass-word";
+	atomic<bool> busy {false};
+	atomic<bool> no_session {false};
+	atomic<bool> no_name {false};
+	//! How long a check takes
+	atomic<idx_t> slow {0};
+	std::chrono::steady_clock::time_point deadline;
 	idx_t opened = 0;
 	idx_t bound = 0;
 	//! What to refuse from now on
@@ -2993,7 +3009,7 @@ struct ToyPlatform : public TdsPlatform {
 		lock_guard<mutex> guard(lock);
 		return ends;
 	}
-	shared_ptr<TdsPlatformSession> Open(const TdsPlatformLogin &client, string &why) override;
+	TdsSignIn Open(const TdsPlatformLogin &client, shared_ptr<TdsPlatformSession> &session, string &why) override;
 };
 
 struct ToyConnection : public ClientContextState {
@@ -3080,9 +3096,15 @@ public:
 };
 
 struct ToySession : public TdsPlatformSession {
-	explicit ToySession(ToyPlatform &platform_p)
-	    : platform(platform_p),
+	ToySession(ToyPlatform &platform_p, string name_p)
+	    : platform(platform_p), name(std::move(name_p)),
 	      catalog(make_shared_ptr<string>(platform_p.catalogs.empty() ? "" : platform_p.catalogs[0])) {
+	}
+	string Name() override {
+		if (platform.no_name) {
+			throw InvalidInputException("toy: nameless");
+		}
+		return name;
 	}
 	bool Bind(ClientContext &context, string &why) override {
 		if (platform.no_bind) {
@@ -3204,24 +3226,39 @@ struct ToySession : public TdsPlatformSession {
 	}
 
 	ToyPlatform &platform;
+	const string name;
 	shared_ptr<string> catalog;
 	atomic<idx_t> uses {0};
 	atomic<bool> closed {false};
 	vector<weak_ptr<ToyConnection>> connections;
 };
 
-shared_ptr<TdsPlatformSession> ToyPlatform::Open(const TdsPlatformLogin &client, string &why) {
+TdsSignIn ToyPlatform::Open(const TdsPlatformLogin &client, shared_ptr<TdsPlatformSession> &session, string &why) {
+	std::this_thread::sleep_for(std::chrono::milliseconds(slow.load()));
 	if (throws) {
 		throw InvalidInputException("toy: thrown");
 	}
 	if (no_open) {
 		why = "toy: a stranger";
-		return nullptr;
+		return TdsSignIn::REFUSED;
+	}
+	if (busy) {
+		why = "toy: no turn";
+		return TdsSignIn::BUSY;
+	}
+	if (client.credential != password) {
+		why = "toy: another password";
+		return TdsSignIn::REFUSED;
+	}
+	if (no_session) {
+		return TdsSignIn::OPEN;
 	}
 	lock_guard<mutex> guard(lock);
-	login = client;
+	login = {client.kind, client.login, client.credential, client.database, client.application, client.address};
+	deadline = client.deadline;
 	opened++;
-	return make_shared_ptr<ToySession>(*this);
+	session = make_shared_ptr<ToySession>(*this, "toy|" + client.login);
+	return TdsSignIn::OPEN;
 }
 
 static void Register(DuckDB &db, const shared_ptr<TdsPlatform> &platform) {
@@ -3267,16 +3304,17 @@ static void TestPlatform() {
 		Register(db, toy);
 	};
 	{
-		Server server("CREATE OR REPLACE SECRET r (TYPE tsql_login, USER 'reader', PASSWORD 'pass-word', "
-		              "CLAIMS MAP {'roles': ['a', 'b'], 'team': ['x']})",
-		              with_toy);
+		// its secret lets nobody in: the platform's users have another password
+		toy->password = "of the platform";
+		Server server("", with_toy);
 		Run(*server.con, logging);
 		{
 			Client client(server.port);
 			LoginOptions options;
-			options.password = "a guess";
 			Check(client.SignIn(options).errors == numbers {18456} && toy->opened == 0,
-			      "a wrong password opens nothing");
+			      "a tsql_login secret is not read beside a platform");
+			Check(LogSays(server, "toy: another password"), "the platform decides");
+			toy->password = options.password;
 		}
 		{
 			Client client(server.port);
@@ -3287,7 +3325,13 @@ static void TestPlatform() {
 			Check(login.login == "reader" && login.database == "sales" && login.application == "test" &&
 			          StringUtil::StartsWith(login.address, "127.0.0.1"),
 			      "what the platform learns");
-			Check(login.claims == TdsClaims {{"roles", {"a", "b"}}, {"team", {"x"}}}, "the claims");
+			Check(login.kind == TdsCredentialKind::PASSWORD && login.credential == "pass-word", "the password too");
+			auto left = toy->deadline - std::chrono::steady_clock::now();
+			Check(left > std::chrono::seconds(5) && left <= std::chrono::seconds(15), "and until when it may take");
+			Check(client.Batch("SELECT SUSER_SNAME() AS x").values == texts {"toy|reader"} &&
+			          Run(*server.con, "SELECT login FROM tsql_connections()")->Fetch()->GetValue(0, 0).ToString() ==
+			              "toy|reader",
+			      "who that is, the platform says");
 			Check(toy->Has(toy->written, "TSQL $tsql$USE [sales]$tsql$"), "the login's database is the client's USE");
 
 			Check(client.Batch("SELECT x FROM o").values == texts {"7"}, "a batch");
@@ -3393,6 +3437,16 @@ static void TestPlatform() {
 		};
 		refused(toy->no_open, "toy: a stranger");
 		refused(toy->throws, "toy: thrown");
+		refused(toy->no_session, "it opened no session");
+		toy->busy = true;
+		{
+			Client client(server.port);
+			auto answer = client.SignIn();
+			Check(answer.errors == numbers {40501} && !StringUtil::Contains(answer.error_text, "toy"),
+			      "busy: " + answer.error_text);
+			Check(LogSays(server, "toy: no turn"), "the log says why");
+		}
+		toy->busy = false;
 		Check(toy->Ends(2).size() == 2, "a refused login has no session to close");
 		refused(toy->no_bind, "toy: no connection");
 		Check(toy->Ends(3).back() == TdsSessionEnd::PLATFORM, "closed after a refused connection");
@@ -3552,9 +3606,9 @@ static void TestPlatform() {
 		Check(result->HasError() && StringUtil::Contains(result->GetError(), reason), "no door starts: " + reason);
 	};
 	refuses("does not join the door", [](DuckDB &db) { db.LoadStaticExtension<AclExtension>(); });
-	refuses("version 4 of the tds_platform contract", [](DuckDB &db) {
+	refuses("version 5 of the tds_platform contract", [](DuckDB &db) {
 		string why;
-		TdsPlatformRegistry::Reach(db.instance->GetObjectCache(), why)->contract_version = 4;
+		TdsPlatformRegistry::Reach(db.instance->GetObjectCache(), why)->contract_version = 5;
 	});
 	for (bool joins : {false, true}) {
 		Server server(logging);
@@ -3796,6 +3850,93 @@ static void TestQueue() {
 	Check(!platform->doors[0]->Read().open, "its door can still be read");
 }
 
+//! Who comes in, the platform decides: once for a connection, whatever runs in it
+static void TestPlatformSignIn() {
+	using numbers = vector<uint32_t>;
+	using texts = vector<string>;
+	auto toy = make_shared_ptr<ToyPlatform>();
+	{
+		Server server("CALL enable_logging(level := 'warning'); SET GLOBAL tsql_login_timeout = 2",
+		              [&](DuckDB &db) { Register(db, toy); });
+		{
+			MarsClient mars(server.port, 4);
+			auto bound = toy->bound;
+			// the first one waits for its reader, so the second one runs beside it
+			mars.SendBatch(0, LARGE_ANSWER);
+			for (uint16_t i = 1; i < 4; i++) {
+				Check(mars.Batch(i, "SELECT SUSER_SNAME() AS x").values == texts {"toy|reader"}, "the same user");
+			}
+			Check(mars.ReadAnswer(0).rows == 100000, "all of them get their answers");
+			Check(toy->opened == 1, "MARS sessions are one sign-in: " + to_string(toy->opened));
+			Check(toy->bound >= bound + 2, "their connections are bound to it: " + to_string(toy->bound));
+			mars.Send(1, 3, Rpc("sp_reset_connection").Message(0));
+			Check(mars.ReadAnswer(1).errors.empty() && mars.Batch(2, "SELECT 1::INTEGER AS x").values == texts {"1"} &&
+			          toy->opened == 1,
+			      "a reset is no sign-in");
+			mars.SendBatch(0, LONG_QUERY);
+			mars.SendBatch(1, LONG_QUERY);
+			std::this_thread::sleep_for(std::chrono::milliseconds(100));
+			toy->ended = true;
+			Check(toy->Ends(1) == vector<TdsSessionEnd> {TdsSessionEnd::PLATFORM}, "one end stops all of them");
+			toy->ended = false;
+		}
+		{
+			Client one(server.port);
+			Client other(server.port);
+			Check(one.SignIn().login_ack && other.SignIn().login_ack && toy->opened == 3,
+			      "two connections are two sessions");
+		}
+		Check(toy->Ends(3).size() == 3, "each with its end");
+
+		toy->no_name = true;
+		{
+			Client client(server.port);
+			Check(client.SignIn().errors == numbers {18456} && LogSays(server, "toy: nameless"), "without a name");
+		}
+		toy->no_name = false;
+		Check(toy->Ends(4).back() == TdsSessionEnd::LOGIN, "its session is closed");
+
+		// many checks at once: the limit is the platform's
+		toy->slow = 500;
+		auto time = Seconds([&] {
+			vector<std::thread> threads;
+			atomic<idx_t> in {0};
+			for (idx_t i = 0; i < 8; i++) {
+				threads.emplace_back([&] {
+					try {
+						Client client(server.port);
+						in += client.SignIn().login_ack ? 1 : 0;
+					} catch (std::exception &) {
+					}
+				});
+			}
+			for (auto &thread : threads) {
+				thread.join();
+			}
+			Check(in == 8, "all come in: " + to_string(in.load()));
+		});
+		Check(time < 1.8, "the door does not queue them: " + to_string(time));
+		Check(toy->Ends(12).size() == 12, "and leave");
+
+		// longer than the login may take
+		toy->slow = 2500;
+		{
+			Client client(server.port);
+			bool dropped = false;
+			try {
+				client.SignIn();
+			} catch (std::exception &) {
+				dropped = true;
+			}
+			Check(dropped, "a check that takes too long");
+		}
+		Check(toy->Ends(13).size() == 13 && toy->Ends(13).back() == TdsSessionEnd::LOGIN, "closed as well");
+		toy->slow = 0;
+		Check(!StringUtil::Contains(DoorLog(server), "pass-word"), "no password in the log");
+	}
+	Check(toy->AllWrong().empty(), toy->AllWrong());
+}
+
 //! What a door says of itself, with a platform and without
 static void TestMeters() {
 	auto toy = make_shared_ptr<ToyPlatform>();
@@ -3870,6 +4011,7 @@ int main(int argc, char **argv) {
 	                                                           {"connections", TestConnections},
 	                                                           {"platform", TestPlatform},
 	                                                           {"queue", TestQueue},
+	                                                           {"platform_sign_in", TestPlatformSignIn},
 	                                                           {"meters", TestMeters},
 	                                                           {"batches", TestBatches},
 	                                                           {"cancel", TestCancel},

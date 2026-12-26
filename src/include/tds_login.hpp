@@ -18,12 +18,8 @@ string MakeTsqlVerifier(const string &password);
 //! What a check of a password takes while it runs
 idx_t TsqlLoginMemory();
 
-//! CLAIMS of a secret
-using TdsClaims = vector<std::pair<string, vector<string>>>;
-
 //! Whether a tsql_login secret lets this login in. An unknown login costs the same work as a known one
-bool CheckTsqlLogin(ClientContext &context, const string &user, const string &password,
-                    optional_ptr<TdsClaims> claims = nullptr);
+bool CheckTsqlLogin(ClientContext &context, const string &user, const string &password);
 
 } // namespace door
 } // namespace tsql

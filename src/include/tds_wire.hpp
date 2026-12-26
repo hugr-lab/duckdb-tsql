@@ -27,6 +27,7 @@ public:
 
 	//! The platform has no place for a request: Azure's number for a busy service, after which libraries try again
 	static constexpr uint32_t BUSY = 40501;
+	static constexpr const char *BUSY_TEXT = "The service is currently busy. Retry the request later.";
 
 	//! The severity: 15 for an error of the text, 17 for the lack of a resource
 	uint8_t Severity() const {

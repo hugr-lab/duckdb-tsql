@@ -192,10 +192,10 @@ public:
 	TdsSession &operator=(const TdsSession &) = delete;
 
 public:
-	//! Whether the secrets let the login in, and the claims there
-	bool CheckPassword(const string &login, const string &password, TdsClaims &claims);
-	//! The connections of a client that may come in
-	void Open(shared_ptr<TdsPlatformLink> platform, bool utf8);
+	//! Whether the secrets let the login in
+	bool CheckPassword(const string &login, const string &password);
+	//! The connections of a client that may come in, as `login`
+	void Open(shared_ptr<TdsPlatformLink> platform, const string &login, bool utf8);
 	//! False when there is no such database. Empty or master: the instance's default
 	bool OpenDatabase(const string &database);
 	string Database();

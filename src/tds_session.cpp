@@ -281,15 +281,16 @@ unique_ptr<TdsDuckConnection> TdsSession::ConnectBeside() {
 	return result;
 }
 
-bool TdsSession::CheckPassword(const string &login_p, const string &password, TdsClaims &claims) {
+bool TdsSession::CheckPassword(const string &login_p, const string &password) {
 	login = login_p;
-	// not the client's: the platform has no session for it yet
+	// not the client's: it is not in yet
 	auto duck = Connect(0);
-	return CheckTsqlLogin(duck->Context(), login, password, claims);
+	return CheckTsqlLogin(duck->Context(), login, password);
 }
 
-void TdsSession::Open(shared_ptr<TdsPlatformLink> platform_p, bool utf8_p) {
+void TdsSession::Open(shared_ptr<TdsPlatformLink> platform_p, const string &login_p, bool utf8_p) {
 	platform = std::move(platform_p);
+	login = login_p;
 	utf8 = utf8_p;
 	shared = Connect(0);
 	grammars = parser::TsqlGrammars(shared->Context());

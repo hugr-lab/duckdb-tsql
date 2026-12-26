@@ -20,15 +20,19 @@ class TdsPlatformLink {
 public:
 	using log_t = std::function<void(const string &)>;
 
-	//! Null when the platform refuses the login
-	static shared_ptr<TdsPlatformLink> Open(TdsPlatform &platform, const TdsPlatformLogin &login, log_t log,
-	                                        string &why);
+	//! With OPEN there is a link. What the platform throws is a refusal
+	static TdsSignIn Open(TdsPlatform &platform, const TdsPlatformLogin &login, log_t log,
+	                      shared_ptr<TdsPlatformLink> &link, string &why);
 	//! Closes a session that nobody closed
 	~TdsPlatformLink();
 	TdsPlatformLink(const TdsPlatformLink &) = delete;
 	TdsPlatformLink &operator=(const TdsPlatformLink &) = delete;
 
 public:
+	//! Who signed in
+	const string &Name() const {
+		return name;
+	}
 	//! These three throw TdsDisconnect on a refusal
 	void Bind(ClientContext &context);
 	void BeginUse();
@@ -55,6 +59,7 @@ private:
 private:
 	const shared_ptr<TdsPlatformSession> session;
 	const log_t log;
+	string name;
 	atomic<bool> refused {false};
 	atomic<bool> closed {false};
 };

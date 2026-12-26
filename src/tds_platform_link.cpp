@@ -60,19 +60,38 @@ TdsPlatformLink::~TdsPlatformLink() {
 	Close(TdsSessionEnd::LOGIN);
 }
 
-shared_ptr<TdsPlatformLink> TdsPlatformLink::Open(TdsPlatform &platform, const TdsPlatformLogin &login, log_t log,
-                                                  string &why) {
+TdsSignIn TdsPlatformLink::Open(TdsPlatform &platform, const TdsPlatformLogin &login, log_t log,
+                                shared_ptr<TdsPlatformLink> &link, string &why) {
 	shared_ptr<TdsPlatformSession> session;
-	bool opened = Ask(
+	auto result = TdsSignIn::REFUSED;
+	bool answered = Ask(
 	    [&] {
-		    session = platform.Open(login, why);
-		    return session != nullptr;
+		    result = platform.Open(login, session, why);
+		    return true;
 	    },
 	    why);
-	if (!opened) {
-		return nullptr;
+	if (session) {
+		// from here on it is closed, whatever comes
+		link = shared_ptr<TdsPlatformLink>(new TdsPlatformLink(std::move(session), std::move(log)));
 	}
-	return shared_ptr<TdsPlatformLink>(new TdsPlatformLink(std::move(session), std::move(log)));
+	if (answered && result != TdsSignIn::OPEN) {
+		link.reset();
+		return result == TdsSignIn::BUSY ? TdsSignIn::BUSY : TdsSignIn::REFUSED;
+	}
+	if (answered && !link) {
+		why = "it opened no session";
+	}
+	if (!answered || !link ||
+	    !Ask(
+	        [&] {
+		        link->name = link->session->Name();
+		        return true;
+	        },
+	        why)) {
+		link.reset();
+		return TdsSignIn::REFUSED;
+	}
+	return TdsSignIn::OPEN;
 }
 
 void TdsPlatformLink::Refuse(const string &what, const string &why) {
