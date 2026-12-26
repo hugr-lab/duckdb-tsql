@@ -116,8 +116,9 @@ void TsqlVersionFunction(DataChunk &args, ExpressionState &state, Vector &result
 
 } // namespace
 
-//! A loadable extension has a copy of DuckDB's default allocator, on Linux with a heap of its own whose freed pages
-//! nobody returns. Once in a process, and the old one stays: memory taken from it is given back to it
+//! What DuckDB's code inside of a loadable extension allocates belongs into the heap of the DuckDB that loads it: that
+//! one is counted, purged and trimmed. Once in a process, and the copy's own allocator stays: memory taken from it
+//! before is given back to it
 static void UseAllocatorOf(const DBConfig &config) {
 	static const auto OWN = Allocator::DefaultAllocatorReference();
 	static const bool DONE = [&] {

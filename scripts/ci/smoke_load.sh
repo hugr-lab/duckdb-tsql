@@ -4,7 +4,8 @@
 # the tree and loaded by the CLI from a different directory, as an operator would, then:
 #   1. tsql_transpile turns T-SQL into DuckDB SQL;
 #   2. a TSQL statement runs through the dialect.
-# Before that: it needs no library of the build machine (openssl and simdutf are linked in, from vcpkg).
+# Before that: it needs no library of the build machine (openssl and simdutf are linked in, from vcpkg), and has no
+# allocator of its own.
 #
 #   scripts/ci/smoke_load.sh [<extension file>] [<duckdb binary>]
 set -euo pipefail
@@ -19,6 +20,12 @@ if command -v otool >/dev/null; then libs="$(otool -L "$ext_abs" | tail -n +2)";
 if foreign="$(grep -iE 'libssl|libcrypto|simdutf|homebrew' <<<"$libs")"; then
 	echo "smoke_load: the artifact needs libraries of the build machine:" >&2
 	echo "$foreign" >&2
+	exit 1
+fi
+
+# the allocator is the one of the DuckDB that loads it (Makefile)
+if grep -qa '<jemalloc>' "$ext_abs"; then
+	echo "smoke_load: the artifact has a jemalloc of its own" >&2
 	exit 1
 fi
 

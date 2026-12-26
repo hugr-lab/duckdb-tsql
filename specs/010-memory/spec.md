@@ -113,7 +113,10 @@ it does not double. A piece of rows is `tsql_answer_piece_size`, for a single va
 - A piece of rows up to that size and the buffers to send it are counted all the same, without a refusal. An answer that has begun does not
   fail for one piece, and a request has one at most.
 
-### One allocator in the process
+### The extension has no allocator of its own
+
+By the owner, 2026-12-26: there must be no second allocator. It is built with `ENABLE_JEMALLOC=FALSE`, an option of DuckDB's own build, so no jemalloc is
+linked into it, and `smoke_load.sh` fails if one is there.
 
 When it loads, the extension points its `Allocator::DefaultAllocatorReference()` to the allocator of the database, `DBConfig::default_allocator`.
 What DuckDB's code inside of the extension allocates goes to DuckDB's heap then. duckdb-acl is about to do the same.
