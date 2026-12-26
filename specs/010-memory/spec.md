@@ -1,0 +1,225 @@
+# Spec 010: the door's memory and speed, and the places for a platform's queue and metrics
+
+- **Status**: accepted
+- **Date**: 2026-12-26
+- **Author**: hugr lab
+
+## Summary
+
+An answer or a request on its way through the door is held once and not five times, in memory that DuckDB allocates and counts, so that
+`memory_limit` holds for it too, and it gets no slower by that. When there is no memory a client gets error 701 and keeps its connection.
+A platform (duckdb-acl, which the door will be linked into) can put requests into its queue and read what the door does.
+
+## Problem
+
+### In flight
+
+The live heap of a door (`heap`, macOS arm64, `memory_limit = '300MB'`), over its idle state, while clients have asked and do not read:
+
+| Case | Live heap, MB | DuckDB knows of, MB |
+| --- | --- | --- |
+| 1 client, rows of 8 KB | 85 | 8 |
+| 8 clients, rows of 8 KB | 653 | 65 |
+| 8 clients, narrow rows | 115 | 1 |
+| 1 client, one value of 100 MB | 613 | 0 |
+| 100 idle connections | 12 | 0 |
+
+By the place of the allocation:
+
+| What | Rows of 8 KB, MB | A value of 100 MB, MB | Allocated by |
+| --- | --- | --- | --- |
+| the packets joined to be sent, `TdsLane::Send` | 16 | 128 | `std::vector` |
+| the packets, `AppendTdsPackets` | 5 | 126 | `std::vector`, 4 KB each |
+| encoded rows, `EncodeChunk` | 4 | 128 | `std::vector` |
+| encrypted bytes and OpenSSL's buffer | 2.4 | 2.4 | `std::vector`, malloc |
+| the rows DuckDB keeps for the reader, `BufferedData` | 49 | 128 | DuckDB's default allocator |
+| the constant of the query's plan | | 100 | DuckDB |
+
+So the door holds about 27 MB for a client that does not read, where 4 MB are the rows themselves. Nothing of it is known to DuckDB.
+
+### Leaks
+
+None was found. Nine scenarios, five rounds each, the live heap after every round: 200 logins, 2000 queries, 2000 errors, 2000 syntax errors,
+answers left half read, requests of 2 MB, 100 thousand rows, connections cut before the login, calls with temporary tables. `leaks` finds
+nothing, and eight of them end each round with the same heap. The ninth grows by 300 bytes for each `INSERT` into a temporary table that is
+dropped afterwards; DuckDB without the door grows by the same.
+
+### Memory that is free and not returned
+
+On Linux the picture is another one. The build of the CI in a container, `memory_limit = '300MB'`, `anon` of the cgroup over the start:
+
+| Moment | anon, MB | the same with one arena of glibc, MB |
+| --- | --- | --- |
+| 8 clients that do not read, third time | 975 | 792 |
+| they have left | 747 | 442 |
+| two values of 60 MB | 1486 | 1212 |
+| they have left | 824 | 548 |
+| 12 seconds of rest | 897 | 547 |
+
+By then `duckdb_memory()` says 0. The process has three heaps: DuckDB's jemalloc; **a second jemalloc inside of the loadable extension**, which
+`Allocator::DefaultAllocator()` means there and which DuckDB neither counts nor purges; and glibc's, where every `std::vector` goes and
+whose arenas keep what was freed.
+
+### Speed
+
+A client that only receives bytes (TLS, packets of 4 KB, 4 threads, M4 Max), a throwaway build with packets written in place against today's.
+MB/s, the best of two runs in opposite order; the machine was busy, so differences of a few percent mean nothing:
+
+| | Narrow, 3 million rows | 16 numbers, 1 million | Rows of 8 KB | A value of 200 MB | Live heap of a client that does not read, MB |
+| --- | --- | --- | --- | --- | --- |
+| today: pieces of 4 MB, two copies | 1091 | 1711 | 2518 | 874 | 98 |
+| in place, 64 KB, pieces of 4 MB | 1122 | 1723 | 2515 | 957 | 72 |
+| in place, 64 KB, pieces of 1 MB | 1111 | 1772 | 2869 | 969 | 60 |
+| in place, 64 KB, pieces of 256 KB | 1132 | 1668 | 2726 | 949 | 57 |
+| in place, 256 KB, pieces of 1 MB | 1121 | 1789 | 2945 | 997 | 61 |
+
+So less memory costs no speed. Of the last column about 57 MB are DuckDB's own.
+
+## Design
+
+### The sizes are settings
+
+No size and no time below is fixed in the code (the owner, 2026-12-26). GLOBAL settings, which a door reads when it starts, as
+`tsql_max_connections`; the table above is where the defaults come from:
+
+| Setting | Default | What |
+| --- | --- | --- |
+| `tsql_answer_piece_size` | `'1MB'` | rows are encoded and sent in pieces of about this size, and what is not larger is never refused |
+| `tsql_send_buffer_size` | `'64KB'` | packets are put together, encrypted and sent in blocks of this size, at least one packet |
+| `tsql_max_request_size` | `'64MB'` | the largest request a client may send, fixed until now |
+
+They take the sizes DuckDB takes for `memory_limit`. The times of the queue are the platform's and come with its answers.
+
+### Packets are written in place
+
+`TdsLane::Send` writes the header of a packet and its part of the encoded rows into one buffer of
+`tsql_send_buffer_size`, encrypts it and sends it. The buffer
+and the one for the encrypted bytes stay with the connection while an answer is sent. The vector
+of packets and the joined copy go away, and OpenSSL never holds more than one block. MARS frames go the same way, within the client's window.
+
+### Buffers come from DuckDB
+
+`TdsBuffer` takes its bytes from the database's `BlockAllocator`, which is DuckDB's own allocator and not the extension's copy, and counts them in the
+buffer pool under the tag EXTENSION, as duckdb-acl does. It is used for the body of a request, received and waiting, for the buffers a connection
+sends from, and for the chunks the door makes itself.
+
+Encoded rows stay in a `vector<uint8_t>`: mssql-extension's encoder writes into nothing else. They are counted beside it, by the larger of the
+door's estimate and the encoder's, corrected to the vector's capacity afterwards. The vector gets its capacity before the rows are encoded, so
+it does not double. A piece of rows is `tsql_answer_piece_size`, for a single value as much as it needs.
+
+**What may be refused, and what may not.** `ReserveMemory` makes DuckDB drop its caches and fails when that is not enough.
+
+- The body of a request, and a value over `tsql_answer_piece_size`, are refused then: error 701.
+- A piece of rows up to that size and the buffers to send it are counted all the same, without a refusal. An answer that has begun does not
+  fail for one piece, and a request has one at most.
+
+### One allocator in the process
+
+When it loads, the extension points its `Allocator::DefaultAllocatorReference()` to the allocator of the database, `DBConfig::default_allocator`.
+What DuckDB's code inside of the extension allocates goes to DuckDB's heap then. duckdb-acl is about to do the same.
+
+### What DuckDB keeps for a reader
+
+It is DuckDB's buffer, bounded by `max_streaming_buffer_size` and by what each of its threads holds beyond that. The door sets nothing by
+itself: an administrator's setting holds for its connections too. Whether a smaller value is worth it is measured in step 1.
+
+### Refusal
+
+- Error 701, `There is insufficient system memory to run this query`. DuckDB's own out-of-memory error, 50000 today, becomes the same.
+- A request that finds no memory is read to its end and dropped, and the connection stays.
+- An answer that fails half way, for a large value or because the query itself ran out of memory, ends with the error, as today.
+- A client that does not read costs one piece of rows and one buffer, and its query stands still, as today.
+
+### For a platform
+
+The contract (`tds_platform.hpp`) gets a new version. Each call has a default, so a door without a platform, or with one that does not care,
+works as today and pays nothing.
+
+**The queue.** A request of a client, a batch or a call as a whole, has one place from its beginning to the last row, the cancel or the error; the
+statements in it take none.
+
+- Before the request the door calls `Admit(ticket)`: READY, WAIT, or REFUSED with a reason for the client. The call does not block. After WAIT the
+  platform calls `ticket.Wake()` from any thread, and the door asks again; it also asks by itself after the time that
+  came with WAIT, since nothing tells the platform that the pool has room again.
+- The door's own thread of the request waits, so a cancel by the client, the end of the session and the stop of the door end the wait.
+- `Leave(ticket)` comes exactly once for every `Admit`, however it ended: after WAIT, or after READY when the request is over.
+- A ticket tells the kind of the request, whether a transaction is open, and whether another request of the same session has a place already. With
+  MARS a second one must not wait for the first, which waits for its reader. What a session may use (`operator_memory_limit`) the platform reads from
+  its connection. Order, priorities, the time limit and all numbers are the platform's.
+- A refusal ends the request with an error, and neither the connection nor the open transaction.
+- `ticket.Yield(patience)`: the platform asks for the place of an answer its client does not read. The door interrupts the query and ends the answer with an
+  error, as when the query fails half way; if the client still reads nothing for the time given, it is disconnected.
+
+**The metrics.**
+
+- `EndUse` gets what the request was: rows, bytes in and out, the time to the first row, the time in the queue, the time the client did not read,
+  the outcome (complete, cancelled, yielded, refused, failed), the number of the error and its class. Never its text, which may hold values.
+- While it runs: the bytes held for it, and when the client last read.
+- A snapshot of a door, which the platform reads when it wants to: the door's address; now - connections, requests that run and that wait, bytes held;
+  since the start - connections, requests by outcome, rows, bytes in and out, refusals for memory and by the queue, failed logins. Without a
+  platform a table function shows the same.
+- The counters are atomics that change once for a piece of rows, never for a row.
+
+**Memory.** Nothing of the door's has to be parked: a client that does not read costs one piece. What a query takes, its scan above all, only the
+queue can bound.
+
+**Linked into duckdb-acl** (the owner, 2026-12-26). Spec 002 has the door in an extension of its own, and the contract works through the object
+cache of the database. Nothing here depends on which of the two it is: the contract stays the only way between them, also inside one binary. How the
+sources are linked, and what happens when `tsql` is loaded beside such an acl, is a spec of its own.
+
+### The end of the database
+
+A buffer of the pool must not outlive the database, and the door must not keep a closed one open. A buffer is taken only together with a
+count in `TdsReferences`, as the door's DuckDB connections are. A connection that waits for a request holds none. One that has received half of
+a request does, and gives it up when the database closes: the client is disconnected. The memory is freed before the count is.
+
+## Enforcement & security
+
+A client that has signed in can no longer take many times `memory_limit` by asking and not reading. Before the login a client can send a
+login packet only, which is limited to 128 KB. The message of 701 names no sizes and no other clients.
+
+## Testing
+
+- A door test for each case of the first table, by the counter of the pool: what the door holds for a client that does not read stays under two
+  pieces and two blocks, and for a value of n MB under 1.3 n. With other sizes set, those hold.
+- After every case the pool's counter is back at zero.
+- Under a small limit: an answer or error 701, and the next query of the same connection works.
+- A database closed while a request is half received, while an answer waits for its reader, and after a refusal; under ASan and TSan too.
+- By hand on Linux, before and after: `anon` against `duckdb_memory()` as in the last table, since macOS has no second allocator.
+- The speed as in the table above, before and after each step: no case may get slower by more than the noise of the run.
+- A platform in the door test that lets a request wait, wakes it, refuses it; a cancel, a stop and a closed database while it waits; the numbers
+  of `EndUse` and of the snapshot against what the test did.
+
+## Steps
+
+1. The settings, packets in place, one allocator in the process. Measure again.
+2. `TdsBuffer`, the reservation for rows, error 701, the end of the database.
+3. The contract: the queue and the metrics.
+
+## Known differences
+
+- **Parsing is not counted.** DuckDB's parser allocates through DuckDB's default allocator, which `memory_limit` does not see: 1.3 to 2.6 KB for a
+  token, for DuckDB's own SQL too. That is how DuckDB is, and the door adds nothing to it.
+- The rows DuckDB keeps for a reader are not counted by DuckDB.
+- OpenSSL, the threads and their stacks are not counted; `tsql_max_connections` bounds them.
+- SQL Server waits for memory before it gives 701; the door refuses at once.
+
+## Alternatives considered
+
+- **`BufferManager::GetBufferAllocator()`**: counts and allocates in one step, but always refuses when there is no room, so that an answer half sent
+  would fail for one piece.
+- **A budget for all answers of the door, with waiting**, as duckdb-acl has: it keeps up to a quarter of the limit for one stream. Here a client
+  costs one piece, and what is left is bounded by the number of connections. The queue before a request is the platform's.
+- **The platform's queue called with a wait inside**: a cancel of the client could not end it.
+- **Smaller arenas of glibc by `mallopt`**: a setting of the whole process, which is not the extension's.
+- **A smaller limit for a request**: it may be one harmless value.
+
+## Decisions
+
+By the owner, 2026-12-26:
+
+- Error 701 at once when the pool is empty; waiting belongs to the platform's queue, which sees all doors.
+- One place in the queue for a request, not for each statement in it: a batch that waits half way holds its temporary tables and its
+  transaction.
+- Of a request inside of an open transaction the platform is told, and it decides.
+- Sizes and times are settings or the platform's, never constants in the code.
