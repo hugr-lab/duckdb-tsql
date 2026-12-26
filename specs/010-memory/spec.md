@@ -212,11 +212,22 @@ login packet only, which is limited to 128 KB. The message of 701 names no sizes
 2. Everything counted, error 701, the end of the database. **Built.** The live heap on macOS against `duckdb_memory()`: a client that does not
    read rows of 8 KB 58.6 MB and 57.3, in place of 85 and 8 before; a value of 100 MB 356 and 228, where 128 are the constant in DuckDB's
    plan. Against step 1 the four answers of the speed table are 2 to 13% faster, `SELECT 1` the same, from one client and from 60 at once.
-   MARS was not measured for speed.
+   MARS was not measured for speed. On Linux, as in the table of memory that is not returned:
+
+   | Moment | anon, MB | with one arena of glibc, MB | `duckdb_memory()`, MB |
+   | --- | --- | --- | --- |
+   | 8 clients that do not read, up to 3 of them refused | 427 to 515 | 290 to 308 | 256 to 280 |
+   | they have left | 316 to 502 | 161 to 281 | 0 |
+   | two values of 60 MB | 776 to 979 | 549 to 710 | 248 |
+   | they have left | 234 to 416 | 4 to 182 | 0 |
+   | 12 seconds of rest | 416 | 208 | 0 |
 3. The contract: the queue and the metrics.
 
 ## Known differences
 
+- **On Linux the process still keeps what was freed.** By its memory map after the clients left: some 200 MB in 68 arenas of glibc, which are gone
+  with one arena, and 140 to 280 MB in mappings that are not glibc's arenas, by all signs the heap of DuckDB itself. The encoded rows go to
+  glibc's until mssql-extension's encoder writes into a buffer of DuckDB's allocator. `MALLOC_ARENA_MAX=1` for the process makes it less.
 - **Parsing is not counted.** DuckDB's parser allocates through DuckDB's default allocator, which `memory_limit` does not see: 1.3 to 2.6 KB for a
   token, for DuckDB's own SQL too. That is how DuckDB is, and the door adds nothing to it.
 - What a request becomes in DuckDB - its parsed statements, plans and their constants - is DuckDB's, and not counted by it.
