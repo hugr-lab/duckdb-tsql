@@ -3003,6 +3003,12 @@ static void TestPlatform() {
 			Check(client.Batch("QUACK SELECT 1 AS forbidden").errors == numbers {50000}, "is decided too");
 			Check(client.Batch("SELECT x FROM sales.dbo.o").errors.size() == 1 && toy->Has(toy->asked, "sales"),
 			      "dbo stays as written when the platform does not know");
+			Run(*server.con,
+			    "CREATE SCHEMA sales.p; CREATE SCHEMA sales.p.q; CREATE SCHEMA sales.\"p.q\"; "
+			    "CREATE TABLE sales.p.q.o AS SELECT 8 AS x; CREATE TABLE sales.\"p.q\".o AS SELECT 9 AS x");
+			auto nested = client.Batch("SELECT x FROM sales.[p.q].o");
+			Check(nested.values == texts {"8"},
+			      "a name with a dot is a path: DuckDB does not know a platform's schemas: " + nested.error_text);
 			Check(client.Call(Rpc("[sales].[sys].sp_columns_100_rowset").Add("o").Add("main")).rows == 1 &&
 			          toy->Has(toy->written, "TSQL $tsql$EXEC [sales].[sys].[sp_columns_100_rowset] @tsql_argument_0, "
 			                                 "@tsql_argument_1$tsql$"),
@@ -3017,6 +3023,7 @@ static void TestPlatform() {
 			auto refused = client.Batch("SELECT 1 AS forbidden");
 			Check(refused.errors == numbers {50000} && StringUtil::Contains(refused.error_text, "toy: not allowed"),
 			      "a refused statement: " + refused.error_text);
+			Check(client.Batch("SELECT @@nonsense AS x").errors == numbers {137}, "an unknown global name");
 			auto misspelt = client.Batch("SELECT nope FROM sales.o");
 			Check(misspelt.errors == numbers {207} && !StringUtil::Contains(misspelt.error_text, "LINE"),
 			      "no place in a text the client did not write: " + misspelt.error_text);

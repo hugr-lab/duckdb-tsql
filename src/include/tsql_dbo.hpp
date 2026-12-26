@@ -11,8 +11,10 @@ namespace duckdb {
 namespace tsql {
 namespace parser {
 
-//! Which schema dbo is (spec 006): what a platform says, else the database's own dbo, else its default schema, else dbo
-//! as written. Texts are read before they run, so the USE and CREATE SCHEMA of a text are followed here
+//! What the schema of a T-SQL name is in DuckDB.
+//! dbo (spec 006): what a platform says, else the database's own dbo, else its default schema, else dbo as written.
+//! [a.b] (spec 008): the schema of that name, else b in a, else as written; under a platform always b in a.
+//! Texts are read before they run, so the USE and CREATE SCHEMA of a text are followed here
 class TsqlDbo {
 public:
 	explicit TsqlDbo(ClientContext &context_p) : context(context_p) {
@@ -25,6 +27,10 @@ public:
 public:
 	//! `database`: empty for the one that is current at this place of the text
 	Identifier Schema(const Identifier &database);
+	//! May the schema need Qualification?
+	static bool IsSpecial(const Identifier &schema);
+	//! What stands before the name of a table instead of `database` and `schema`
+	vector<Identifier> Qualification(const Identifier &database, const Identifier &schema);
 	//! A statement was read: what follows it sees what it did
 	void After(const SQLStatement &statement);
 
@@ -34,6 +40,8 @@ private:
 	//! The database a name means at this place. Empty: the default one of the platform
 	Identifier Database(const Identifier &written) const;
 	Identifier Find(const Identifier &database);
+	//! The database's catalog, in a transaction. Null when there is none of that name
+	optional_ptr<Catalog> Attached(const Identifier &database);
 
 private:
 	ClientContext &context;

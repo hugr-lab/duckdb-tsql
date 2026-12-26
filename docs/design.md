@@ -66,8 +66,9 @@ server (the door) that lets Microsoft clients talk to DuckDB as to a SQL Server.
 - **Grammar**: batches (`stmt; stmt` and `stmt stmt`), `TOP n [PERCENT]`, `CONVERT` / `TRY_CONVERT` (style parsed,
   ignored for now), `BIT`, `VARCHAR(MAX)` / `NVARCHAR(MAX)` / `VARBINARY(MAX)`, `EXEC[UTE] proc args` to `CALL`, optional
   `INTO` / `FROM` in INSERT, DELETE and MERGE.
-- **Rewriter** (on the AST after the parse): TOP placed after ORDER BY; `@@x` to `tsql_global('x')`, `@x` to a named
-  parameter; collations mapped to DuckDB's (`nocase`, `noaccent`) or dropped; functions mapped (ISNULL, IIF, LEN,
+- **Rewriter** (on the AST after the parse): TOP placed after ORDER BY; `@@x` to `tsql_global('x')` (error 137 for one
+  it does not know), `@x` to a named parameter; the schema `[a.b]` to the path `a.b` (spec 008);
+  collations mapped to DuckDB's (`nocase`, `noaccent`) or dropped; functions mapped (ISNULL, IIF, LEN,
   DATALENGTH, CHARINDEX, DATEADD, DATEDIFF, DATEPART, EOMONTH, GETDATE, NEWID, ...); T-SQL type names registered
   (`datetime2`, `money`, `uniqueidentifier`, `sysname`, ...).
 - **Status**: 3 test files, 47 assertions; 36 of 37 corpus statements parse (CROSS APPLY not yet). Built against

@@ -224,6 +224,22 @@ try:
     at_door("CREATE MACRO tsql_test.lower(x) AS 'broken'")
     check("a macro named as a function", run(f"SELECT COUNT(*) FROM {SERVER}.tsql_test.dbo.v WHERE id < 3"), [(3,)])
 
+    # a nested schema is one name with dots; its namesake in another schema has other columns
+    for schema in ("a", "a.b", "c", "c.b"):
+        at_door(f"CREATE SCHEMA tsql_test.{schema}")
+    at_door("CREATE TABLE tsql_test.a.b.t AS SELECT 1::INTEGER AS id, 'a.b' AS place")
+    at_door("CREATE TABLE tsql_test.c.b.t AS SELECT 'c.b' AS other")
+    nested = f"SELECT * FROM {SERVER}.tsql_test.[a.b].t"
+    check("a nested schema", run(nested + " WHERE id = 1"), [(1, "a.b")])
+    check("its namesake", run(f"SELECT * FROM {SERVER}.tsql_test.[c.b].t"), [("c.b",)])
+    joined = f"SELECT COUNT(*) FROM {SERVER}.tsql_test.[a.b].t x JOIN {SERVER}.tsql_test.dbo.t y ON x.id = y.id"
+    check("a join with it", run(joined), [(1,)])
+    fails(f"SELECT * FROM {SERVER}.tsql_test.b.t", 7314)
+
+    # the provider asks @@max_precision before it sends a decimal
+    passed = "DECLARE @d decimal(18, 4) = 12.3456, @i int = 7; EXEC ('SELECT ? AS d, ? + 1 AS i', @d, @i) AT " + SERVER
+    check("parameters of EXEC AT", run(passed), [(Decimal("12.3456"), 8)])
+
     # the compiled plan of the same text is no longer right, and SQL Server compiles it again
     changing = f"EXEC sp_executesql N'SELECT * FROM {SERVER}.tsql_test_other.dbo.u WHERE id = 1'"
     check("before a change", run(changing), [(1,)])
