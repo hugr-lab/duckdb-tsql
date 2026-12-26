@@ -9,12 +9,11 @@ To let clients see less:
 
 - Run a DuckDB process of its own for them, with only the data they may see, under a user of the system with few rights.
 - Attach databases with `READ_ONLY`.
-- Turn off what the process does not need. `tsql_serve` reads its certificate and DuckDB reads persistent secrets from files, so do this
-  last, and have the secrets read before:
+- Turn off what the process does not need. `tsql_serve` reads its certificate and the persistent secrets from files, so do this after
+  it:
 
 ```sql
 CALL tsql_serve('tds://127.0.0.1:1433', cert := '/tls/cert.pem', key := '/tls/key.pem');
-SELECT count(*) FROM duckdb_secrets();   -- reads them; otherwise no login can be checked any more
 SET enable_external_access = false;
 SET lock_configuration = true;
 ```

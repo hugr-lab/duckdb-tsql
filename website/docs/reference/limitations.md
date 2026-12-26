@@ -16,7 +16,7 @@ An error, never another answer:
 
 ## Other answers than SQL Server's
 
-- **`TOP n PERCENT` rounds down**, SQL Server up: `TOP 10 PERCENT` of three rows is no row here and one there.
+- `TOP n PERCENT` with `*` cannot be ordered by a position (`ORDER BY 2`): write the name of the column.
 - `<`, `>`, `MIN`, `MAX` and `TOP ... ORDER BY` of a `uniqueidentifier` use DuckDB's order.
 - [Conversions](conversions.md#differences-that-stay) and [pushed queries](https://github.com/hugr-lab/duckdb-tsql/blob/main/specs/007-pushdown/spec.md#known-differences)
   have lists of their own.
