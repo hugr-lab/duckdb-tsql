@@ -53,3 +53,5 @@ A fix or a small change needs no spec of its own: it updates the spec whose beha
 | [006](006-linked-server-metadata/spec.md) | metadata for a linked server: four-part names, `dbo` | implemented |
 | [007](007-pushdown/spec.md) | the queries a linked server pushes: aggregates, text types, `uniqueidentifier` | implemented |
 | [008](008-linked-server-tree/spec.md) | a linked server in SSMS, nested schemas, Elastic Query | accepted |
+| [009](009-conversions/spec.md) | conversions as SQL Server does them: whole numbers, texts, the precision of times | accepted |
+| [010](010-memory/spec.md) | the door's memory and speed, and the places for a platform's queue and metrics | accepted |
