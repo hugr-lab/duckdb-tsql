@@ -110,7 +110,8 @@ DuckDB reads SQL Server itself, attached with mssql-extension. The recipe goes t
 - C++: the calls with the bytes the provider sends; under the test's platform `[a.b]` is a path.
 - By hand against SQL Server 2025, in `test/clients/linked_server.py`: `sp_catalogs`, `sp_tables_ex`, `sp_columns_ex`, a nested table by its
   four-part name with a filter pushed, `EXEC ... AT` with a parameter of every type, rows as JSON.
-- SSMS itself: once, on a Windows machine, with a screenshot of the tree. Needs the owner's go-ahead for the machine.
+- SSMS itself: on a Windows machine, with a screenshot of the tree (`bench/ssms/`). Done on 2026-12-26 with SSMS 22.13, SQL Server 2025
+  and the Windows build of step 2. Needs the owner's go-ahead for the machine.
 
 **Measured before this spec**: what SSMS and the four procedures send, over a linked server that leads back to its own server; the
 path by oids, for DuckDB's databases and for an attached SQL Server, 8 ms against 5 ms on 3000 tables of ten columns.

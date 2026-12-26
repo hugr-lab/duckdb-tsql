@@ -6,7 +6,7 @@ surface the `tsql` door has to answer. The captures of the first runs are in `ca
 [docs/design.md](../docs/design.md) ("What clients send").
 
 Requirements: Docker, Python 3, `openssl`. The Entra part needs the Azure CLI signed in to a tenant where you may
-create app registrations and assign app roles. The Azure part needs a subscription.
+create app registrations and assign app roles. The Azure and SSMS parts need a subscription.
 
 ## The proxy (`proxy.py`)
 
@@ -114,6 +114,30 @@ azure/down.sh       # deletes the resource group
 Expected: all queries pass; no metadata requests; filters and LIKE pushed down, TOP/ORDER BY and GROUP BY not; one
 connection per head session; an idle close survived (new connection, new login).
 
+## SSMS (`ssms/`)
+
+SSMS 22 on a Windows VM in Azure, next to SQL Server 2025: what its Object Explorer shows and sends. Nothing can connect to the VM;
+it is driven by `az vm run-command`, and files go through a private container of the same group.
+
+```sh
+ssms/up.sh                       # resource group, VM (D4ds_v6, about 0.4 EUR an hour, switched off at 22:00 UTC), storage
+ssms/prepare.sh                  # SSMS, a desktop that logs in by itself, a restart: about 20 minutes
+ssms/duck.sh <run id>            # the windows_amd64 build of that distribution.yml run serves a door on the VM; linked server DUCK
+ssms/walk.sh -Linked,DUCK 60     # SSMS expands it; screenshots, walk.log and duck.txt -> logs-ssms/
+ssms/down.sh                     # deletes the resource group and .env.ssms
+```
+
+- `duck.sql` is the check of a linked server: `sp_catalogs`, `sp_tables_ex`, `sp_columns_ex`, four-part names, a nested schema, a join
+  pushed as one query, parameters of `EXEC ... AT`, rows as JSON. It runs anywhere with `DOOR` and `DOOR_PASSWORD` in the environment.
+- To record what SSMS itself asks a SQL Server: `bash -c '. ssms/common.sh; remote ssms/sql.ps1'` makes a sample database, a linked
+  server that leads back (LOOP) and an event session writing to `C:\bench\out`; then `ssms/walk.sh`.
+- The passwords are made for the VM and die with it: the administrator's is in `.env.ssms`, the door's never leaves the VM. The first
+  one and the storage key are arguments of `az`, so other users of your machine could see them while it runs.
+- The door's DuckDB is pinned in `door.ps1` with its checksum (docs/UPDATING.md).
+
+Expected: `mart`, `memory` and `shop` under DUCK, `archive.eu.orders` and `sales.eu.orders` among the tables of `shop`, empty system folders.
+Run on 2026-12-26 with SSMS 22.13 and SQL Server 17.0.1000.7: as expected.
+
 ## Captures (`captures/`)
 
 | file | what |
@@ -129,9 +153,9 @@ secret or token is in them (checked on export).
 
 ## Secrets
 
-- `.env`, `.env.entra`, `.env.azure`, `tls/`, `logs*/` are never committed (`.gitignore`).
+- `.env`, `.env.entra`, `.env.azure`, `.env.ssms`, `tls/`, `logs*/` are never committed (`.gitignore`).
 - Credentials reach containers through the environment (`-e NAME` without a value, `secureValue` in ACI), never the
-  command line.
+  command line. `ssms/` is the exception: see there.
 - Anything sent through the proxy is logged: redaction covers `PASSWORD = '...'` and `SECRET = '...'`, nothing else.
   Setting up a login through the proxy before the redaction existed leaked a test password into an ACI log once; the
   group was recreated and the password rotated.
