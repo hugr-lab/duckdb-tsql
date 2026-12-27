@@ -1,46 +1,84 @@
 # duckdb-tsql
 
-T-SQL for DuckDB: a dialect for DuckDB's PEG parser that parses T-SQL into DuckDB's own AST, and a TDS
-server so that SQL Server, Power BI, SSMS and Azure SQL Elastic Query talk to DuckDB as to a SQL Server.
+[![CI](https://github.com/hugr-lab/duckdb-tsql/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/hugr-lab/duckdb-tsql/actions/workflows/ci.yml)
+[![Documentation](https://img.shields.io/badge/docs-hugr--lab.github.io-blue)](https://hugr-lab.github.io/duckdb-tsql/)
+[![DuckDB v2.0.1](https://img.shields.io/badge/duckdb-v2.0.1-blue)](https://github.com/duckdb/duckdb/releases/tag/v2.0.1)
+[![License: BUSL-1.1](https://img.shields.io/badge/license-BUSL--1.1-blue)](LICENSE)
 
-**Documentation**: https://hugr-lab.github.io/duckdb-tsql/, built from [`website/docs/`](website/docs/index.md).
+T-SQL for DuckDB, in one extension, `tsql`:
+
+- **A dialect.** DuckDB's own parser reads T-SQL into DuckDB's own statements, with SQL Server's answers where DuckDB's would
+  silently be others.
+- **A TDS server.** SQL Server reads DuckDB as a linked server; `sqlcmd` and the SQL Server drivers connect to it directly.
+
+## Documentation
+
+**[hugr-lab.github.io/duckdb-tsql](https://hugr-lab.github.io/duckdb-tsql/)**
+
+| | |
+| --- | --- |
+| [Getting started](https://hugr-lab.github.io/duckdb-tsql/getting-started/) | T-SQL in DuckDB, then a server that `sqlcmd` connects to |
+| [The dialect](https://hugr-lab.github.io/duckdb-tsql/dialect/), [QUACK](https://hugr-lab.github.io/duckdb-tsql/quack/) | what is read, variables, `dbo`; DuckDB's own SQL in a place that takes T-SQL |
+| [Linked server](https://hugr-lab.github.io/duckdb-tsql/sql-server/linked-server/), [recipes](https://hugr-lab.github.io/duckdb-tsql/sql-server/recipes/) | set up SQL Server, query DuckDB's tables, keep and join the answers |
+| [Serving](https://hugr-lab.github.io/duckdb-tsql/serving/), [clients](https://hugr-lab.github.io/duckdb-tsql/clients/), [security](https://hugr-lab.github.io/duckdb-tsql/security/) | logins, certificates, what connects, what a login may do |
+| [Functions](https://hugr-lab.github.io/duckdb-tsql/reference/functions/), [settings](https://hugr-lab.github.io/duckdb-tsql/reference/settings/), [types](https://hugr-lab.github.io/duckdb-tsql/reference/types/), [conversions](https://hugr-lab.github.io/duckdb-tsql/reference/conversions/) | the reference |
+| [Limitations](https://hugr-lab.github.io/duckdb-tsql/reference/limitations/) | what does not work, and what answers otherwise than SQL Server |
+| [Embedding](https://hugr-lab.github.io/duckdb-tsql/embedding/) | tsql built into another extension, which may decide about the clients |
+
+## T-SQL in DuckDB
 
 ```sql
-LOAD tsql;
+CREATE TABLE customers (id INTEGER, name VARCHAR, region VARCHAR, total DOUBLE);
+INSERT INTO customers VALUES (1, 'Ann', 'north', 150), (2, 'Bob', 'north', NULL), (3, 'Cid', 'south', 20);
 
 TSQL $$SELECT TOP 2 [name], ISNULL(total, 0) AS total, IIF(total > 100, 'vip', 'regular') AS tier
 FROM dbo.customers WHERE region = @region ORDER BY total DESC$$ (region := 'north');
 
+-- what a text becomes in DuckDB's SQL
 SELECT tsql_transpile('SELECT TOP 5 * FROM [dbo].[orders] WHERE created >= DATEADD(month, -1, GETDATE())');
 ```
 
-The door:
+## DuckDB for SQL Server
+
+In DuckDB, open a server. It always encrypts, so it needs a certificate:
 
 ```sql
-CREATE SECRET reader (TYPE tsql_login, USER 'reader', PASSWORD '...');   -- keeps a scrypt verifier, not the password
-CALL tsql_serve('tds://127.0.0.1:1433', cert := 'cert.pem', key := 'key.pem');   -- always encrypted
-FROM tsql_connections();                                                         -- who is signed in
-FROM tsql_doors();                                                               -- what each door does and did
-CALL tsql_stop('tds://127.0.0.1:1433');
+CREATE SECRET reader (TYPE tsql_login, USER 'reader', PASSWORD '...');
+CALL tsql_serve('tds://0.0.0.0:1433', cert := 'cert.pem', key := 'key.pem');
 ```
 
-**Every login has all the rights of the DuckDB instance**, its files and its other secrets included, unless
-a platform decides about them (spec 002): serve only people you would give the process itself.
+> **Every login has all the rights of the DuckDB process**, its files and its other secrets included, unless an extension with
+> tsql built in decides about the clients. Read [Security](https://hugr-lab.github.io/duckdb-tsql/security/) before you open a port.
 
-**Status**: a prototype (2026-12). The dialect parses most of T-SQL's query and DML surface (CTEs, subqueries, TOP,
-OFFSET/FETCH, MERGE, EXEC). The door is being built ([spec 002](specs/002-tds-door/spec.md)): clients sign in,
-send batches and calls with parameters, prepare statements, run transactions and use MARS; a linked server reads by
-four-part names (`srv.db.dbo.t`), `OPENQUERY` and `EXEC ... AT`. SSMS needs a system catalog, which is not there yet.
-Built against DuckDB v2.0.1.
+In SQL Server, once it is [a linked server](https://hugr-lab.github.io/duckdb-tsql/sql-server/linked-server/) named `duckdb`:
+
+```sql
+SELECT TOP 10 * FROM duckdb.sales.dbo.orders ORDER BY amount DESC;
+
+SELECT * FROM OPENQUERY(duckdb, 'QUACK SELECT region, count(*) AS n FROM sales.main.customers GROUP BY ALL');
+
+EXEC ('SELECT name FROM sales.dbo.customers WHERE id = ?', 42) AT duckdb;
+```
+
+## Status
+
+Under development, for DuckDB v2.0.1. There is no release yet: it is [built from source](#build-and-test).
+
+- **Works**: queries and DML in T-SQL; linked servers (checked with SQL Server 2025); `sqlcmd`, ODBC, go-mssqldb and FreeTDS, tested on
+  every change against answers recorded from SQL Server 2025; parameters, prepared statements, transactions, MARS.
+- **Not yet**: `DECLARE`, `IF` and the rest of batch logic, procedures, `CROSS APPLY`, OUTPUT parameters. SSMS shows DuckDB as a
+  linked server, but does not work when connected to it directly. Power BI has not been tried, nor Azure SQL Elastic Query against a
+  live database.
 
 ## Layout
 
 | path | what |
 | --- | --- |
-| `src/` | the extension: tokenizer (lexical rewrites), dialect (grammar delta), rewriter (functions, variables, collations), entry point |
+| `src/` | the extension: the dialect (tokenizer, grammar delta, rewriter), the T-SQL types and functions, the TDS server |
 | `test/sql/` | sqllogictests: parsing (`tsql_transpile`) and execution through the `TSQL` statement |
 | `test/cpp/` | C++ tests of what SQL cannot reach |
-| `docs/design.md` | the design: dialect, door, authentication, acl and hugr integration, SQL Server recipes, what clients send |
+| `test/clients/` | the real clients, and a linked server by hand |
+| [`docs/design.md`](docs/design.md) | the design: dialect, door, authentication, acl and hugr integration, SQL Server recipes, what clients send |
 | `website/` | the documentation site (Docusaurus); its versions are made from the release tags |
 | `specs/` | one spec per feature: [specs/README.md](specs/README.md) |
 | `bench/` | a logging TDS proxy, SQL Server scenarios, Entra and Azure recipes, captures - see [bench/README.md](bench/README.md) |
@@ -55,6 +93,8 @@ build/release/test/unittest 'test/sql/*'
 make test-cpp
 scripts/ci/smoke_load.sh               # the built file loads from outside the tree
 ```
+
+The guide for contributors is [CLAUDE.md](CLAUDE.md).
 
 Platforms: Linux x64 and arm64, macOS arm64, Windows x64 (MSVC and MinGW), as mssql-extension. A tag `vX.Y.Z` that
 matches `description.yml` builds and publishes a release.

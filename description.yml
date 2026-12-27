@@ -2,7 +2,7 @@
 # anything; the copy in duckdb/community-extensions names the tag's commit SHA instead of the tag.
 extension:
   name: tsql
-  description: "T-SQL for DuckDB: a T-SQL dialect and, in progress, a TDS server for SQL Server clients."
+  description: "T-SQL for DuckDB: a T-SQL dialect and a TDS server for SQL Server clients."
   version: "0.1.0"
   language: "C++"
   build: "cmake"
@@ -26,4 +26,5 @@ docs:
     LOAD tsql;
     TSQL 'SELECT TOP 2 ISNULL(NULL, i) AS v FROM range(5) t(i) ORDER BY v DESC'
   extended_description: |
-    Runs T-SQL batches in DuckDB: a dialect for DuckDB's parser turns them into DuckDB's own statements. A TDS server, so that SQL Server linked servers, sqlcmd and the SQL Server drivers can query DuckDB, is being built.
+    Runs T-SQL batches in DuckDB: a dialect for DuckDB's parser turns them into DuckDB's own statements. A TDS server lets SQL Server linked servers, sqlcmd and the SQL Server drivers query DuckDB.
+    Documentation: https://hugr-lab.github.io/duckdb-tsql/

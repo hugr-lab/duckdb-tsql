@@ -200,7 +200,9 @@ bounded by a max age from `iat`, refused after a kill or under `every_use`.
   `tdsIdleClose` (below `acl_session_idle_timeout`), past `tdsMaxAge`, for a drain or a rebalance, after a kill, when the
   node dies. The client reconnects with a new login; the acl session is simply created again. The front knows whether
   a connection is pinned from a service signal at the start of each node response.
-- **Front to node: TDS itself.** A pool of TDS connections per node, each opened once with the front's own login and a
+- **Front to node: TDS itself, first one to one**: each client's connection has one of its own to a node. The front repeats the
+  login there while the client waits, in another group after a refusal, and then passes the bytes on.
+- **Later a pool** of TDS connections per node, each opened once with the front's own login and a
   `hugr-front` FeatureExt. A client message travels verbatim on any free pooled connection with a `hugr-session` header
   added to ALL_HEADERS; the response comes back verbatim (re-packetized to the client's size). ATTENTION rides the
   connection of its request; BULK_LOAD binds a pooled connection until the stream ends. Control RPCs:
@@ -357,3 +359,4 @@ FEDAUTH ack in FEATUREEXTACK is accepted.
 | 2026-12-25 | acl joins through a C++ contract, not hooks named in settings (spec 002) |
 | 2026-12-26 | The license grants production use for internal purposes; as a part of a commercial product it needs a commercial license. duckdb-acl with tsql in it needs none until its TDS door is used. hugr-node has its own license |
 | 2026-12-25 | The variables of a batch and OUTPUT parameters get a spec of their own, after the door's step 5 |
+| 2026-12-27 | The front proxies connections one to one at first; the pool of 2026-11-03 comes later |
