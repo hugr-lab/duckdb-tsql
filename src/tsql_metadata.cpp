@@ -179,14 +179,6 @@ void WireTypeFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 		}
 		auto type = ReadType(entry.GetValue().GetString(), context);
 		auto wire = door::TdsRowStream({type}, {string()}, utf8).WireType(0);
-		TsqlTextInfo stated;
-		if (wire.token == 0xA7 && wire.max_length != MAX_LENGTH && !TryGetTsqlText(type, stated)) {
-			// The text of an MSSQL_VARCHAR(n) does not tell a code page, and a varchar(n) of one is sent as
-			// nvarchar(n). SQL Server converts what it gets to what it was told, and cuts without a word. n UTF-16
-			// units hold either
-			wire.token = 0xE7; // the row stream sends one over 4000 as max
-			wire.max_length *= 2;
-		}
 		auto ole = OleTypeOf(wire);
 		const bool is_text = ole.type == 129 || ole.type == 130;
 		result.Append(

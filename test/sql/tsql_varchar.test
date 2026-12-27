@@ -1,62 +1,62 @@
 # name: test/sql/tsql_varchar.test
-# description: MSSQL_VARCHAR(n), its casts and common type, tsql_length
+# description: TSQL_VARCHAR(n), its casts and common type, tsql_length
 # group: [sql]
 
 require tsql
 
 # text is cut to n bytes, never inside a character
 query III
-SELECT 'abcdef'::MSSQL_VARCHAR(3), 'Привет'::MSSQL_VARCHAR(5), 'a🦆b'::MSSQL_VARCHAR(3)
+SELECT 'abcdef'::TSQL_VARCHAR(3), 'Привет'::TSQL_VARCHAR(5), 'a🦆b'::TSQL_VARCHAR(3)
 ----
 abc	Пр	a
 
 query TTT
-SELECT typeof('x'::MSSQL_VARCHAR(3)), 'abc'::MSSQL_VARCHAR('max'), NULL::MSSQL_VARCHAR(3)
+SELECT typeof('x'::TSQL_VARCHAR(3)), 'abc'::TSQL_VARCHAR('max'), NULL::TSQL_VARCHAR(3)
 ----
-MSSQL_VARCHAR(3)	abc	NULL
+TSQL_VARCHAR(3)	abc	NULL
 
 query II
-SELECT length('abcdef'::MSSQL_VARCHAR(3)), length('abcdef'::MSSQL_VARCHAR(5)::MSSQL_VARCHAR(2))
+SELECT length('abcdef'::TSQL_VARCHAR(3)), length('abcdef'::TSQL_VARCHAR(5)::TSQL_VARCHAR(2))
 ----
 3	2
 
 # as SQL Server: int that does not fit is '*', dates are cut, the other numbers fail
 query TTTT
-SELECT 12345::MSSQL_VARCHAR(2), (-7)::MSSQL_VARCHAR(2), DATE '2026-12-24'::MSSQL_VARCHAR(4), true::MSSQL_VARCHAR(4)
+SELECT 12345::TSQL_VARCHAR(2), (-7)::TSQL_VARCHAR(2), DATE '2026-12-24'::TSQL_VARCHAR(4), true::TSQL_VARCHAR(4)
 ----
-*	-7	2026	true
+*	-7	2026	1
 
 foreach value 12345::BIGINT 1.25::DOUBLE 123.45::DECIMAL(9,2) '6f9619ff-8b86-d011-b42d-00c04fc964ff'::UUID
 
 statement error
-SELECT {value}::MSSQL_VARCHAR(2)
+SELECT {value}::TSQL_VARCHAR(2)
 ----
 does not fit varchar(2)
 
 query I
-SELECT TRY_CAST({value} AS MSSQL_VARCHAR(2)) IS NULL
+SELECT TRY_CAST({value} AS TSQL_VARCHAR(2)) IS NULL
 ----
 true
 
 endloop
 
 query T
-SELECT 123.45::DECIMAL(9,2)::MSSQL_VARCHAR(10)
+SELECT 123.45::DECIMAL(9,2)::TSQL_VARCHAR(10)
 ----
 123.45
 
 foreach length 0 -1 8001 'abc' NULL
 
 statement error
-SELECT 'x'::MSSQL_VARCHAR({length})
+SELECT 'x'::TSQL_VARCHAR({length})
 ----
-<REGEX>:.*MSSQL_VARCHAR.*
+<REGEX>:.*TSQL_VARCHAR.*
 
 endloop
 
 # a table keeps the length
 statement ok
-CREATE TABLE v (a MSSQL_VARCHAR(5), w MSSQL_VARCHAR(15), b VARCHAR);
+CREATE TABLE v (a TSQL_VARCHAR(5), w TSQL_VARCHAR(15), b VARCHAR);
 
 statement ok
 INSERT INTO v VALUES ('abcde', 'abcdefgh', 'abcdefgh'), (NULL, NULL, NULL);
@@ -65,7 +65,7 @@ INSERT INTO v VALUES ('abcde', 'abcdefgh', 'abcdefgh'), (NULL, NULL, NULL);
 query TT
 SELECT DISTINCT typeof(x), max(x) OVER () FROM (SELECT a AS x FROM v UNION ALL SELECT w FROM v)
 ----
-MSSQL_VARCHAR(15)	abcdefgh
+TSQL_VARCHAR(15)	abcdefgh
 
 query TT
 SELECT DISTINCT typeof(x), max(x) OVER () FROM (SELECT a AS x FROM v UNION ALL SELECT b FROM v)
@@ -73,14 +73,14 @@ SELECT DISTINCT typeof(x), max(x) OVER () FROM (SELECT a AS x FROM v UNION ALL S
 VARCHAR	abcdefgh
 
 query TTTT
-SELECT coalesce(NULL::MSSQL_VARCHAR(5), w), CASE WHEN b = 'z' THEN a ELSE 'a longer text' END, greatest(a, w), [a, w][2] FROM v WHERE a IS NOT NULL
+SELECT coalesce(NULL::TSQL_VARCHAR(5), w), CASE WHEN b = 'z' THEN a ELSE 'a longer text' END, greatest(a, w), [a, w][2] FROM v WHERE a IS NOT NULL
 ----
 abcdefgh	a longer text	abcdefgh	abcdefgh
 
 query T
 SELECT typeof(CASE WHEN a IS NULL THEN a END) FROM v LIMIT 1
 ----
-MSSQL_VARCHAR(5)
+TSQL_VARCHAR(5)
 
 query T
 SELECT max(x) FROM (SELECT a AS x FROM v UNION ALL SELECT 123456789)
@@ -100,7 +100,7 @@ SELECT count(*) FROM v x JOIN v y ON x.a = y.w
 
 # more than one vector, and NULLs
 query III
-SELECT count(*), count(x), max(length(x)) FROM (SELECT (CASE WHEN range % 3 > 0 THEN repeat('ж', range % 20) END)::MSSQL_VARCHAR(9) AS x FROM range(10000))
+SELECT count(*), count(x), max(length(x)) FROM (SELECT (CASE WHEN range % 3 > 0 THEN repeat('ж', range % 20) END)::TSQL_VARCHAR(9) AS x FROM range(10000))
 ----
 10000	6666	4
 
@@ -116,7 +116,7 @@ SELECT tsql_length(12345), tsql_length(1::BIGINT), tsql_length(1::SMALLINT), tsq
 4	8	2	1	8	3	16	2	NULL
 
 query TT
-SELECT typeof(tsql_length('abc'::MSSQL_VARCHAR(5))), typeof(tsql_length('abc'))
+SELECT typeof(tsql_length('abc'::TSQL_VARCHAR(5))), typeof(tsql_length('abc'))
 ----
 INTEGER	BIGINT
 

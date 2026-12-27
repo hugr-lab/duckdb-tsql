@@ -20,12 +20,12 @@ SELECT 'longer than two'::TSQL_VARCHAR('max'), 'longer than two'::TSQL_NVARCHAR(
 ----
 longer than two	longer than two
 
-# between the types, and from the ones of mssql-extension
-query TTTTTT
-SELECT x::TSQL_VARCHAR(4), x::TSQL_NVARCHAR(4), y::TSQL_VARCHAR(4), y::MSSQL_VARCHAR(4), z::TSQL_NVARCHAR(4), z::TSQL_VARCHAR(4)
-FROM (SELECT 'Привет'::TSQL_VARCHAR(12) AS x, 'Привет'::TSQL_NVARCHAR(6) AS y, 'Привет'::MSSQL_VARCHAR(12) AS z)
+# between the types
+query TTT
+SELECT x::TSQL_VARCHAR(4), x::TSQL_NVARCHAR(4), y::TSQL_VARCHAR(4)
+FROM (SELECT 'Привет'::TSQL_VARCHAR(12) AS x, 'Привет'::TSQL_NVARCHAR(6) AS y)
 ----
-Пр	Прив	Пр	Пр	Прив	Пр
+Пр	Прив	Пр
 
 query T
 SELECT 'Привет'::TSQL_NVARCHAR(6)::TSQL_NVARCHAR(2)
@@ -57,12 +57,12 @@ SELECT TRY_CAST(12345 AS TSQL_NVARCHAR(2)) IS NULL
 ----
 true
 
-# the common type: the longer one, nvarchar before varchar; with a plain VARCHAR or an MSSQL_VARCHAR no length
-query TTTTT
-SELECT typeof([a, b][1]), typeof([a, c][1]), typeof([d, c][1]), typeof([a, 'x'::VARCHAR][1]), typeof([a, 'x'::MSSQL_VARCHAR(3)][1])
+# the common type: the longer one, nvarchar before varchar; with a plain VARCHAR no length
+query TTTT
+SELECT typeof([a, b][1]), typeof([a, c][1]), typeof([d, c][1]), typeof([a, 'x'::VARCHAR][1])
 FROM (SELECT 'x'::TSQL_VARCHAR(5) AS a, 'x'::TSQL_VARCHAR(9) AS b, 'x'::TSQL_NVARCHAR(7) AS c, 'x'::TSQL_VARCHAR(4001) AS d)
 ----
-TSQL_VARCHAR(9)	TSQL_NVARCHAR(7)	TSQL_NVARCHAR(max)	VARCHAR	VARCHAR
+TSQL_VARCHAR(9)	TSQL_NVARCHAR(7)	TSQL_NVARCHAR(max)	VARCHAR
 
 # a comparison cuts neither side
 query II

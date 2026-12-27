@@ -50,7 +50,7 @@ src/
   tsql_time.cpp          # around and under a cast to a time: tsql_time_scale, tsql_datetime, tsql_time (spec 009)
   tsql_operators.cpp     # ^, the division of decimals, LIKE with [abc], SOUNDEX, the rows of TOP n PERCENT (spec 007)
   tsql_binary.cpp        # TSQL_VARBINARY(n), TSQL_BINARY(n) and their casts (spec 007)
-  tsql_types.cpp         # MSSQL_VARCHAR(n), TSQL_[N]VARCHAR(n), TSQL_[N]CHAR(n): casts and common types; tsql_length
+  tsql_types.cpp         # TSQL_[N]VARCHAR(n), TSQL_[N]CHAR(n): casts and common types; mssql's types by name; tsql_length
   tsql_variables.cpp     # the types and checks of the declarations beside a text
   tsql_row_stream.cpp    # the door's values: DuckDB chunks to TDS rows, over mssql-extension's codecs
   tds_door.cpp           # tsql_serve, tsql_stop, tsql_connections, tsql_doors, the settings; the listener, and the end with the database

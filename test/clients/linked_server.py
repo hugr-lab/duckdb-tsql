@@ -41,8 +41,7 @@ TYPES = [
     ("BLOB", "'\\x01\\x02'::BLOB", b"\x01\x02"),
     ("VARCHAR", "'текст'", "текст"),
     ("VARCHAR", "repeat('я', 20000)", "я" * 20000),
-    ("MSSQL_VARCHAR(12)", "'привет'", "привет"),
-    ("MSSQL_VARCHAR(8000)", "repeat('x', 8000)", "x" * 8000),
+    ("TSQL_VARCHAR(12)", "'привет'", "привет"),
     ("TSQL_VARCHAR(5)", "'привет'", "пр"),
     ("TSQL_VARCHAR(8000)", "repeat('ж', 5000)", "ж" * 4000),
     ("TSQL_NVARCHAR(5)", "'привет'", "приве"),
@@ -214,7 +213,7 @@ try:
         except pymssql.Error as ex:
             check(kind, ex.args, expected)
 
-    at_door("CREATE TABLE tsql_test.e AS SELECT 1::INTEGER AS id, 'имя' AS name, 'код'::MSSQL_VARCHAR(10) AS code")
+    at_door("CREATE TABLE tsql_test.e AS SELECT 1::INTEGER AS id, 'имя' AS name, 'код'::TSQL_VARCHAR(10) AS code")
     for expression, expected in EXPRESSIONS:
         try:
             check(expression, run(f"SELECT {expression} AS x FROM {SERVER}.tsql_test.dbo.e"), [(expected,)])

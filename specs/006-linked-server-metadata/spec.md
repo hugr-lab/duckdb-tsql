@@ -83,15 +83,14 @@ returns the OLE DB type, length, precision, scale and flags of what the door's r
 | UUID; BLOB | uniqueidentifier; varbinary(max) | 72; 128 |
 | VARCHAR, lists, structs, enums, intervals | varchar(max) | 129 |
 | TSQL_VARCHAR(n); TSQL_NVARCHAR(n) (spec 003) | varchar(n); nvarchar(n) | 129; 130 |
-| MSSQL_VARCHAR(n), n up to 4000 | varchar(n), or nvarchar(n) from a code page | 130, nvarchar(n) |
-| MSSQL_VARCHAR(n), n over 4000 | varchar(max) | 129 |
+| MSSQL_VARCHAR(n), MSSQL_NVARCHAR(n), n up to 2666 | varchar(3n) | 129 |
+| the same, longer | varchar(max) | 129 |
 | VARIANT; `sql_variant` | varchar(max); sql_variant | 129; 12 |
 
-**An `MSSQL_VARCHAR(n)` is told as `nvarchar(n)`.** A column of an attached SQL Server may be of a code page. The door sends such a
-column as `nvarchar(n)`, but the text of its type is the same `MSSQL_VARCHAR(n)`. Told `varchar(10)`, SQL Server cut the ten
-letters of a Cyrillic column to five, without an error. n UTF-16 units hold n bytes of a code page and n bytes of UTF-8. Over
-4000 there is no such type, so the door sends every `MSSQL_VARCHAR(n)` over 4000 as `varchar(max)`, to all clients.
-`TSQL_VARCHAR(n)` is always UTF-8, so it is told and sent as it is, up to 8000.
+**A column of an attached SQL Server is told with room for its text in UTF-8.** Told `varchar(10)`, SQL Server cut the ten
+letters of a Cyrillic `varchar(10)` to five, without an error. n bytes of any code page and n UTF-16 units are at most 3n bytes of
+UTF-8 (spec 003), and the text of the type is all it takes: it leaves the collation out. `TSQL_VARCHAR(n)` counts bytes of UTF-8
+already, so it is told and sent as it is, up to 8000.
 
 A client that did not agree to UTF-8 gets text as `nvarchar`, and is told 130.
 

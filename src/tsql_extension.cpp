@@ -158,7 +158,6 @@ void Register(ExtensionLoader &loader) {
 	parser::RegisterTsqlStatement(loader);
 
 	RegisterTypes(loader);
-	RegisterTsqlVarchar(loader);
 	RegisterTsqlText(loader);
 	RegisterTsqlBinary(loader);
 	RegisterTsqlTextOf(loader);
