@@ -172,7 +172,8 @@ statements in it take none.
 
 **The metrics.**
 
-- `EndUse` gets what the request was: rows, bytes in and out, the time to the first row, the time in the queue, the time the client did not read,
+- `EndUse` gets what the request was: rows, bytes in and out, the time to the first row without that in the queue (spec 013), the time in the
+  queue, the time the client did not read,
   the outcome (complete, cancelled, yielded, refused, failed), the number of the error and its class. Never its text, which may hold values.
   Bytes are those of the messages, without the headers of packets and the last token, which leaves after `EndUse`.
 - While it runs, by its ticket: the bytes held for it, and how long its answer has been waiting for the client to read, 0 when it does not wait.

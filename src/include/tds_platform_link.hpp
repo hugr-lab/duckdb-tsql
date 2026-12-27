@@ -12,8 +12,8 @@ namespace door {
 //! the contract: a door that ignored it would let its clients do anything
 shared_ptr<TdsPlatform> FindTdsPlatform(DatabaseInstance &instance);
 
-//! Lets nothing thrown through
-void TellDoorStarts(TdsPlatform &platform, const shared_ptr<const TdsDoorView> &door);
+//! An exception when the platform does not let the door start
+void AskDoorStarts(TdsPlatform &platform, const shared_ptr<const TdsDoorView> &door);
 
 //! A client's session of the platform. Lets nothing thrown through: a call that fails is a refusal
 class TdsPlatformLink {
@@ -46,6 +46,8 @@ public:
 	//! `why`: for the client. What the platform throws is a refusal whose reason only the log has
 	TdsAdmission Admit(const shared_ptr<TdsTicket> &ticket, std::chrono::milliseconds &again, string &why);
 	void Leave(const shared_ptr<TdsTicket> &ticket);
+	void BeginRun(ClientContext &context, const shared_ptr<TdsTicket> &ticket);
+	void EndRun(ClientContext &context);
 	void EndInternal(ClientContext &context);
 	//! Which schema dbo is. False when the platform does not say
 	bool DboSchema(ClientContext &context, const string &database, string &schema);
@@ -88,6 +90,34 @@ public:
 private:
 	const shared_ptr<TdsPlatformLink> link;
 	const TdsUsed &used;
+};
+
+//! While it lives, or until End, a statement of the request runs on the connection
+class TdsPlatformRun {
+public:
+	//! Without a ticket there is nothing to tell
+	TdsPlatformRun(const shared_ptr<TdsPlatformLink> &link_p, ClientContext &context_p,
+	               const shared_ptr<TdsTicket> &ticket)
+	    : link(ticket ? link_p : nullptr), context(context_p) {
+		if (link) {
+			link->BeginRun(context, ticket);
+		}
+	}
+	~TdsPlatformRun() {
+		End();
+	}
+	void End() {
+		if (link) {
+			link->EndRun(context);
+			link.reset();
+		}
+	}
+	TdsPlatformRun(const TdsPlatformRun &) = delete;
+	TdsPlatformRun &operator=(const TdsPlatformRun &) = delete;
+
+private:
+	shared_ptr<TdsPlatformLink> link;
+	ClientContext &context;
 };
 
 struct TdsDuckConnection;

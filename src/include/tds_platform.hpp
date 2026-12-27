@@ -23,12 +23,20 @@
 // database.
 // - The door's own statements, which no client wrote, run between BeginInternal and EndInternal.
 // - Nothing is thrown across it: a call answers false and says why. The reason goes to the log, never to the client.
-//   Only the reason of a refused Admit goes to the client.
+//   Only the reason of a refused Admit goes to the client, and that of a refused door to who called tsql_serve.
 // - The queue is the platform's: order, priorities, limits and times. The door asks Admit before a batch or a call and
 //   waits as long as the answer is WAIT. What a client's library asks for outside of T-SQL (BEGIN,
 //   COMMIT, ROLLBACK, a reset, dropping a handle) takes no place: most of it gives something back.
-// - A call returns promptly, since a request or the listening thread waits for it. Only Open may wait, until the
-//   deadline of the login: for the keys of an issuer, or for a turn to check a password.
+// - A platform that queues by the memory a query needs lets it wait once more, when DuckDB has planned it: in the hook
+//   ClientConfig::get_result_collector, on the thread that submits the statement. BeginRun and EndRun say which request
+//   runs on a connection. Without a run the hook must not wait: a COMMIT, SET, USE and the door's own statements have
+//   none. The hook goes by the context it is given: the door copies ClientConfig between the connections of a session.
+// - A wait in a run looks at TdsTicket::Cancelled and ClientContext::IsInterrupted from time to time, for nothing wakes
+//   it. When either is true it ends, and the statement with it. Beside another request (BesideAnother) it does not
+//   wait, as in Admit. It holds a thread of the door and what the statement holds.
+// - Runs are for a queue, not for rights: statements without one run too.
+// - A call returns promptly, since a request, the listening thread or tsql_serve waits for it. Only Open may wait: for
+//   the keys of an issuer, or for a turn to check a password, until the deadline of the login.
 // - Nothing here may keep the database or a ClientContext alive: the door notices by the references that a database was
 //   closed. The platform itself may be destroyed after the database, on a thread of the door.
 // - The door copies ClientConfig and the search path between the connections of one session.
@@ -56,7 +64,7 @@ namespace door {
 
 struct TdsPlatformContract {
 	static constexpr int32_t MAGIC = 0x54445350; // "TDSP"
-	static constexpr int32_t VERSION = 4;
+	static constexpr int32_t VERSION = 5;
 };
 
 enum class TdsCredentialKind : uint8_t { PASSWORD = 0, TOKEN = 1 };
@@ -139,9 +147,10 @@ struct TdsUsed {
 	//! Without the headers of packets and the last token of the answer
 	uint64_t bytes_in = 0;
 	uint64_t bytes_out = 0;
-	//! From the beginning of the request until its first rows were encoded. 0 without rows
+	//! From the beginning of the request until its first rows were encoded, without the time in the queue. 0 without
+	//! rows
 	std::chrono::microseconds first_row {0};
-	//! In the platform's queue
+	//! In the platform's queue: until Admit said READY, and what Waited told
 	std::chrono::microseconds queued {0};
 	//! The door waited for the client to read
 	std::chrono::microseconds unread {0};
@@ -156,9 +165,12 @@ public:
 	virtual TdsRequestKind Kind() const = 0;
 	//! Whether the client has a transaction open
 	virtual bool InTransaction() const = 0;
-	//! Whether another request of the same session has a place. With MARS this one must not wait for that one, which
-	//! waits until the client reads. The door asks Admit again when it becomes true
+	//! Whether another request of the same session has a place now. With MARS this one must not wait for that one,
+	//! which waits until the client reads. The door asks Admit again when it becomes true
 	virtual bool BesideAnother() const = 0;
+	//! Nobody wants the answer any more: the client cancelled or left, the platform took the place back or ended the
+	//! session, the door stops. Stays true
+	virtual bool Cancelled() const = 0;
 
 	//! After WAIT: the door asks Admit again, soon
 	virtual void Wake() = 0;
@@ -166,6 +178,8 @@ public:
 	//! nothing for that long is disconnected
 	//! (Yield is a macro of Windows)
 	virtual void YieldPlace(std::chrono::milliseconds patience) = 0;
+	//! The platform let a statement wait for that long. Only between BeginRun and EndRun, on their thread
+	virtual void Waited(std::chrono::microseconds time) = 0;
 
 	//! What the door holds in memory for the request now
 	virtual idx_t BytesHeld() const = 0;
@@ -176,7 +190,7 @@ public:
 //! What a door does, and did since it started
 struct TdsDoorNumbers {
 	string address;
-	//! False once it stopped: nothing changes any more
+	//! False until the platform let it start, and once it stopped: nothing changes any more
 	bool open = false;
 
 	//! Now: clients that signed in, requests that run and those that wait for the platform, bytes held for all of them
@@ -233,6 +247,14 @@ public:
 	virtual void Leave(const shared_ptr<TdsTicket> &ticket) {
 	}
 
+	//! A statement of an admitted request is about to be submitted on this connection, on this thread. One connection
+	//! has one run at a time, and so has one ticket. No query may run on the context in either call
+	virtual void BeginRun(ClientContext &context, const shared_ptr<TdsTicket> &ticket) {
+	}
+	//! It is over, and its rows are read or complete. Exactly once for each BeginRun, before Leave
+	virtual void EndRun(ClientContext &context) {
+	}
+
 	//! Around the door's own statements on a connection. After false nothing runs, without EndInternal
 	virtual bool BeginInternal(ClientContext &context, string &why) = 0;
 	virtual void EndInternal(ClientContext &context) = 0;
@@ -268,8 +290,10 @@ public:
 		return false;
 	}
 
-	//! A door of the database is about to take clients
-	virtual void DoorStarts(const shared_ptr<const TdsDoorView> &door) {
+	//! A door of the database is about to take clients: it has its port, and accepts nobody yet. False: it does not
+	//! start, and `why` is the error of tsql_serve. No function of the door may be called meanwhile
+	virtual bool DoorStarts(const shared_ptr<const TdsDoorView> &door, string &why) {
+		return true;
 	}
 };
 

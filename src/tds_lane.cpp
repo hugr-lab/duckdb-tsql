@@ -282,7 +282,7 @@ void TdsLane::Cancel() {
 		cancelled = runs;
 	}
 	if (runs) {
-		worker.Interrupt();
+		worker.Cancel();
 		return;
 	}
 	// the answer was already complete: the client still waits for the confirmation
@@ -327,7 +327,7 @@ void TdsLane::Join() {
 			if (context.dead || ended) {
 				// again and again: an interrupt between two queries is forgotten
 				guard.unlock();
-				worker.Interrupt();
+				worker.Cancel();
 				guard.lock();
 			}
 			changed.wait_for(guard, std::chrono::milliseconds(50), [&] { return !running; });
@@ -341,7 +341,7 @@ void TdsLane::Interrupt() {
 		lock_guard<mutex> guard(lock);
 		changed.notify_all();
 	}
-	worker.Interrupt();
+	worker.Cancel();
 }
 
 void TdsLane::End() {

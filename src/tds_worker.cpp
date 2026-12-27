@@ -442,9 +442,19 @@ void TdsWorker::Interrupt() {
 	}
 }
 
+void TdsWorker::Cancel() {
+	{
+		lock_guard<mutex> guard(lock);
+		if (queued) {
+			queued->Cancel();
+		}
+	}
+	Interrupt();
+}
+
 void TdsWorker::Abandon() {
 	abandoned = true;
-	Interrupt();
+	Cancel();
 }
 
 void TdsWorker::Run(TdsRequest &request, bool utf8_p, TdsAnswer &answer) {
@@ -562,7 +572,6 @@ bool TdsWorker::Admit(TdsAnswer &answer) {
 			return false;
 		}
 		ticket->in_transaction = session.shared->InTransaction();
-		ticket->beside = session.PlaceBeside(*ticket);
 		std::chrono::milliseconds again(0);
 		string why;
 		switch (session.platform->Admit(ticket, again, why)) {
@@ -577,6 +586,11 @@ bool TdsWorker::Admit(TdsAnswer &answer) {
 			throw TdsError(TdsError::BUSY, why.empty() ? TdsError::BUSY_TEXT : why);
 		}
 	}
+}
+
+shared_ptr<TdsRequestTicket> TdsWorker::Queued() {
+	lock_guard<mutex> guard(lock);
+	return queued;
 }
 
 void TdsWorker::Leave(const shared_ptr<TdsRequestTicket> &ticket) {
@@ -920,6 +934,8 @@ TdsWorker::Done TdsWorker::Execute(Place &place, StatementType type, bool begins
 		Begin(duck, string(), 1, answer);
 	}
 	Running query(*this, *duck.connection);
+	// SET and USE wait for nobody. A request without a place has no ticket here
+	TdsPlatformRun run(session.platform, duck.Context(), type == StatementType::SET_STATEMENT ? nullptr : Queued());
 	auto result = submit(*duck.connection);
 	// an interrupt before the query began was forgotten when it began
 	if (answer.Cancelled()) {
@@ -932,11 +948,11 @@ TdsWorker::Done TdsWorker::Execute(Place &place, StatementType type, bool begins
 		result->ThrowIfError();
 		return Done {0, CommandOf(type), 0};
 	}
-	return Rows(place, query, std::move(result), type, answer);
+	return Rows(place, query, run, std::move(result), type, answer);
 }
 
-TdsWorker::Done TdsWorker::Rows(Place &place, Running &query, unique_ptr<QueryResult> result, StatementType type,
-                                TdsAnswer &answer) {
+TdsWorker::Done TdsWorker::Rows(Place &place, Running &query, TdsPlatformRun &run, unique_ptr<QueryResult> result,
+                                StatementType type, TdsAnswer &answer) {
 	Done done;
 	done.command = CommandOf(type);
 	auto &context = place.duck->Context();
@@ -954,6 +970,7 @@ TdsWorker::Done TdsWorker::Rows(Place &place, Running &query, unique_ptr<QueryRe
 	const auto place_memory = place.duck->memory;
 	if (place.IsShared()) {
 		// the rows are complete: others may use the connection while the client reads them
+		run.End();
 		query.End();
 		place.Release();
 	}

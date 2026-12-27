@@ -101,7 +101,8 @@ an object for the session, which has the other calls.
 | `Bind(context)` | for each DuckDB connection the door opens for the client, before anything runs on it | acl decides every statement on it |
 | `BeginUse()`, `EndUse(used)` | around each request | the session counts as active; what the request was (spec 010) |
 | `Admit(ticket)`, `Leave(ticket)` | before a batch or a call, and when it is over | the platform's queue (spec 010) |
-| `DoorStarts(door)` | when a door is about to take clients | the platform reads its numbers (spec 010) |
+| `BeginRun(context, ticket)`, `EndRun(context)` | around each statement of a batch or a call | which request runs where: a queue by the memory of a plan (spec 013) |
+| `DoorStarts(door)` | when a door has its port and is about to take clients | the platform reads its numbers (spec 010), and may refuse (spec 013) |
 | `Ended()` | several times a second, for each session | whether acl has ended the session: killed, idle, expired |
 | `BeginInternal(context)`, `EndInternal(context)` | around the door's own statements | they run as the node |
 | `Close(reason)` | when the client's connection ends, whatever ended it | exactly once for each `Open` that let in |
