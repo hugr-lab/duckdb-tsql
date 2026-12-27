@@ -54,6 +54,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: The submodules with the licenses of others
+        run: git submodule update --init --depth 1 duckdb third_party/mssql-extension
+
       - name: Download the binaries
         uses: actions/download-artifact@v4
         with:
