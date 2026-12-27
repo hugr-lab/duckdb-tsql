@@ -37,8 +37,6 @@ constexpr uint8_t LIBRARY_MSAL = 2;
 constexpr uint8_t INFO_AUTHORITY = 1;
 constexpr uint8_t INFO_RESOURCE = 2;
 
-//! The longest message text that fits its token, in UTF-16 units
-constexpr idx_t MAX_MESSAGE_UNITS = 4000;
 constexpr idx_t MAX_LOGIN_UNITS = 128;
 
 const char *const SERVER_NAME = "duckdb";
@@ -178,10 +176,10 @@ void TdsWriter::WriteEnvironmentChange(uint8_t type, const TdsBytes &now, const 
 	WriteToken(TOKEN_ENVCHANGE, body);
 }
 
-void TdsWriter::WriteMessage(uint8_t token, uint32_t number, uint8_t severity, const string &text) {
+void TdsWriter::WriteMessage(uint8_t token, uint32_t number, uint8_t severity, const string &text, uint8_t state) {
 	TdsWriter body;
 	body.WriteUInt32(number);
-	body.WriteByte(1); // state
+	body.WriteByte(state);
 	body.WriteByte(severity);
 	auto encoded = EncodeText(text, MAX_MESSAGE_UNITS);
 	body.WriteUInt16(UnsafeNumericCast<uint16_t>(encoded.size() / 2));
@@ -196,8 +194,8 @@ void TdsWriter::WriteInfo(uint32_t number, const string &text) {
 	WriteMessage(TOKEN_INFO, number, 0, text);
 }
 
-void TdsWriter::WriteError(uint32_t number, uint8_t severity, const string &text) {
-	WriteMessage(TOKEN_ERROR, number, severity, text);
+void TdsWriter::WriteError(uint32_t number, uint8_t severity, const string &text, uint8_t state) {
+	WriteMessage(TOKEN_ERROR, number, severity, text, state);
 }
 
 void TdsWriter::WriteLoginAck(uint32_t tds_version) {

@@ -22,9 +22,9 @@ class TdsPlatformLink {
 public:
 	using log_t = std::function<void(const string &)>;
 
-	//! With OPEN there is a link. What the platform throws is a refusal
+	//! With OPEN there is a link, with OTHER_GROUP a group. What the platform throws is a refusal
 	static TdsSignIn Open(TdsPlatform &platform, const TdsPlatformLogin &login, log_t log,
-	                      shared_ptr<TdsPlatformLink> &link, string &why);
+	                      shared_ptr<TdsPlatformLink> &link, vector<string> &groups, string &why);
 	//! Closes a session that nobody closed
 	~TdsPlatformLink();
 	TdsPlatformLink(const TdsPlatformLink &) = delete;

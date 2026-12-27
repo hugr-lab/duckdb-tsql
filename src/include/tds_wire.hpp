@@ -32,6 +32,14 @@ public:
 	static constexpr uint32_t BUSY = 40501;
 	static constexpr const char *BUSY_TEXT = "The service is currently busy. Retry the request later.";
 
+	//! The state of a BUSY at a sign-in when this node is full, and another one may not be. Otherwise it is 1
+	static constexpr uint8_t NO_ROOM_STATE = 2;
+
+	//! The client belongs to another resource group. No number of SQL Server's, and none that a library tries again
+	//! after. What follows the last blank of its text are the groups
+	static constexpr uint32_t OTHER_GROUP = 50100;
+	static constexpr const char *OTHER_GROUP_TEXT = "The login belongs to another resource group: ";
+
 	//! The severity: 15 for an error of the text, 17 for the lack of a resource
 	uint8_t Severity() const {
 		if (number == NO_MEMORY || number == BUSY) {
@@ -116,6 +124,9 @@ public:
 	}
 
 public:
+	//! The longest text of a message that fits its token, in UTF-16 units. More is cut
+	static constexpr idx_t MAX_MESSAGE_UNITS = 4000;
+
 	TdsBytes bytes;
 
 public:
@@ -131,7 +142,7 @@ public:
 	void WriteEnvironmentChange(uint8_t type, const string &now, const string &before);
 	void WriteEnvironmentChange(uint8_t type, const TdsBytes &now, const TdsBytes &before);
 	void WriteInfo(uint32_t number, const string &text);
-	void WriteError(uint32_t number, uint8_t severity, const string &text);
+	void WriteError(uint32_t number, uint8_t severity, const string &text, uint8_t state = 1);
 	void WriteLoginAck(uint32_t tds_version);
 	//! Confirms what the client asked for: a sign-in by token, varchar in UTF-8
 	void WriteFeatures(bool federated, bool utf8);
@@ -146,7 +157,7 @@ public:
 
 private:
 	void WriteToken(uint8_t token, const TdsWriter &body);
-	void WriteMessage(uint8_t token, uint32_t number, uint8_t severity, const string &text);
+	void WriteMessage(uint8_t token, uint32_t number, uint8_t severity, const string &text, uint8_t state = 1);
 };
 
 enum class TdsEncryption : uint8_t { OFF = 0, ON = 1, NOT_SUPPORTED = 2, REQUIRED = 3 };

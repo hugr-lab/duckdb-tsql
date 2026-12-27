@@ -93,7 +93,9 @@ private:
 	//! The platform's session for the client, or none without a platform. Refuses who may not come in
 	shared_ptr<TdsPlatformLink> Authenticate(const TdsLogin &login, const string &refusal, const string &who,
 	                                         std::chrono::steady_clock::time_point deadline);
-	[[noreturn]] void Refuse(uint32_t number, const string &text, const string &reason);
+	[[noreturn]] void Refuse(uint32_t number, const string &text, const string &reason, uint8_t state = 1);
+	//! The same, with the errors that are written
+	[[noreturn]] void Refuse(TdsWriter &errors, const string &reason);
 	void SendMessage(const TdsBytes &body);
 	void ReadRequests();
 	//! What follows the first byte of a frame of MARS

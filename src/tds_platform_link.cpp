@@ -75,12 +75,12 @@ TdsPlatformLink::~TdsPlatformLink() {
 }
 
 TdsSignIn TdsPlatformLink::Open(TdsPlatform &platform, const TdsPlatformLogin &login, log_t log,
-                                shared_ptr<TdsPlatformLink> &link, string &why) {
+                                shared_ptr<TdsPlatformLink> &link, vector<string> &groups, string &why) {
 	shared_ptr<TdsPlatformSession> session;
 	auto result = TdsSignIn::REFUSED;
 	bool answered = Ask(
 	    [&] {
-		    result = platform.Open(login, session, why);
+		    result = platform.Open(login, session, groups, why);
 		    return true;
 	    },
 	    why);
@@ -90,7 +90,15 @@ TdsSignIn TdsPlatformLink::Open(TdsPlatform &platform, const TdsPlatformLogin &l
 	}
 	if (answered && result != TdsSignIn::OPEN) {
 		link.reset();
-		return result == TdsSignIn::BUSY ? TdsSignIn::BUSY : TdsSignIn::REFUSED;
+		switch (result) {
+		case TdsSignIn::BUSY:
+		case TdsSignIn::NO_ROOM:
+			return result;
+		case TdsSignIn::OTHER_GROUP:
+			return groups.empty() ? TdsSignIn::REFUSED : result;
+		default:
+			return TdsSignIn::REFUSED;
+		}
 	}
 	if (answered && !link) {
 		why = "it opened no session";

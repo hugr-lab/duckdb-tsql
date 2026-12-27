@@ -141,6 +141,9 @@ struct LoginOptions {
 struct Answer {
 	vector<uint32_t> errors;
 	string error_text;
+	//! Of each error
+	vector<string> error_texts;
+	vector<uint8_t> states;
 	vector<string> environment;
 	idx_t rows = 0;
 	//! The status, command and row count of every DONE
@@ -226,7 +229,8 @@ static Answer ParseAnswer(const Received &body) {
 		case 0xAB: {
 			reader.ReadUInt16();
 			auto number = reader.ReadUInt32();
-			reader.Skip(2);
+			auto state = reader.ReadByte();
+			reader.Skip(1);
 			auto text = reader.ReadText(reader.ReadUInt16());
 			reader.ReadText(reader.ReadByte());
 			reader.ReadText(reader.ReadByte());
@@ -234,6 +238,8 @@ static Answer ParseAnswer(const Received &body) {
 			if (token == 0xAA) {
 				answer.errors.push_back(number);
 				answer.error_text = text;
+				answer.error_texts.push_back(text);
+				answer.states.push_back(state);
 			}
 			break;
 		}
@@ -3333,7 +3339,11 @@ struct ToyPlatform : public TdsPlatform {
 		lock_guard<mutex> guard(lock);
 		return ends;
 	}
-	TdsSignIn Open(const TdsPlatformLogin &client, shared_ptr<TdsPlatformSession> &session, string &why) override;
+	//! What a right password or token gets, under the lock
+	TdsSignIn answers = TdsSignIn::OPEN;
+	vector<string> other_groups;
+	TdsSignIn Open(const TdsPlatformLogin &client, shared_ptr<TdsPlatformSession> &session, vector<string> &groups,
+	               string &why) override;
 };
 
 struct ToyConnection : public ClientContextState {
@@ -3662,7 +3672,8 @@ struct ToySession : public TdsPlatformSession {
 	vector<weak_ptr<ToyConnection>> connections;
 };
 
-TdsSignIn ToyPlatform::Open(const TdsPlatformLogin &client, shared_ptr<TdsPlatformSession> &session, string &why) {
+TdsSignIn ToyPlatform::Open(const TdsPlatformLogin &client, shared_ptr<TdsPlatformSession> &session,
+                            vector<string> &groups, string &why) {
 	std::this_thread::sleep_for(std::chrono::milliseconds(slow.load()));
 	if (throws) {
 		throw InvalidInputException("toy: thrown");
@@ -3684,6 +3695,11 @@ TdsSignIn ToyPlatform::Open(const TdsPlatformLogin &client, shared_ptr<TdsPlatfo
 		return TdsSignIn::OPEN;
 	}
 	lock_guard<mutex> guard(lock);
+	if (answers != TdsSignIn::OPEN) {
+		groups = other_groups;
+		why = "toy: seated elsewhere";
+		return answers;
+	}
 	login = {client.kind, client.login, client.credential, client.database, client.application, client.address};
 	deadline = client.deadline;
 	opened++;
@@ -5459,6 +5475,81 @@ static void TestMeters() {
 	      "a door that stopped is not listed");
 }
 
+//! Why a sign-in was refused, as a front reads it (spec 015)
+static void TestRefusals() {
+	using numbers = vector<uint32_t>;
+	using texts = vector<string>;
+	auto toy = make_shared_ptr<ToyPlatform>();
+	toy->token = "a.token";
+	Server server("CALL enable_logging(level := 'warning', storage := 'memory')",
+	              [&](DuckDB &db) { Register(db, toy); });
+	const string failed = "Login failed for user 'reader'.";
+	const string other = "The login belongs to another resource group: ";
+	LoginOptions by_password;
+	LoginOptions by_token;
+	by_token.library = 1;
+	by_token.token = toy->token;
+	const vector<uint8_t> first = {1};
+
+	auto answers = [&](TdsSignIn with, const vector<string> &groups, LoginOptions options, bool strict) {
+		{
+			lock_guard<mutex> guard(toy->lock);
+			toy->answers = with;
+			toy->other_groups = groups;
+		}
+		options.strict = strict;
+		options.version = strict ? TDS_VERSION_80 : TDS_VERSION_74;
+		Client client(server.port);
+		auto answer = client.SignIn(options);
+		Check(!answer.login_ack && answer.done == vector<uint16_t> {TDS_DONE_ERROR}, "refused");
+		Check(!StringUtil::Contains(StringUtil::Join(answer.error_texts, " "), "toy"), "the reason is not told");
+		Check(HangsUp(client), "and the connection ends");
+		return answer;
+	};
+	for (const bool strict : {false, true}) {
+		for (auto &options : {by_password, by_token}) {
+			// a comma, a blank, a percent sign, a slash and letters beyond ASCII
+			auto answer = answers(TdsSignIn::OTHER_GROUP, {"sales", "a,b c%/d", "група-1_.~"}, options, strict);
+			Check(answer.errors == numbers {50100, 18456} && answer.states == vector<uint8_t> {1, 1},
+			      "another group: " + answer.error_text);
+			Check(answer.error_texts ==
+			          texts {other + "sales,a%2Cb%20c%25%2Fd,%D0%B3%D1%80%D1%83%D0%BF%D0%B0-1_.~", failed},
+			      answer.error_texts[0]);
+
+			answer = answers(TdsSignIn::NO_ROOM, {"sales"}, options, strict);
+			Check(answer.errors == numbers {40501} && answer.states == vector<uint8_t> {2} &&
+			          !StringUtil::Contains(answer.error_text, "sales"),
+			      "no room: " + answer.error_text);
+			answer = answers(TdsSignIn::BUSY, {"sales"}, options, strict);
+			Check(answer.errors == numbers {40501} && answer.states == first, "busy: " + answer.error_text);
+			// a group of any other answer is not told
+			for (auto with : {TdsSignIn::REFUSED, static_cast<TdsSignIn>(99)}) {
+				answer = answers(with, {"sales"}, options, strict);
+				Check(answer.error_texts == texts {failed} && answer.states == first, "a bare refusal");
+			}
+		}
+	}
+	Check(LogSays(server, "it belongs to another resource group: toy: seated elsewhere") &&
+	          LogSays(server, "this node has no room: toy: seated elsewhere"),
+	      "the log says why");
+
+	Check(answers(TdsSignIn::OTHER_GROUP, {}, by_password, true).error_texts == texts {failed}, "no group to name");
+	const auto longest = string(TdsWriter::MAX_MESSAGE_UNITS - other.size(), 'x');
+	Check(answers(TdsSignIn::OTHER_GROUP, {longest}, by_password, true).error_texts == texts {other + longest, failed},
+	      "as long as it may be");
+	Check(answers(TdsSignIn::OTHER_GROUP, {longest + "x"}, by_password, true).error_texts == texts {failed},
+	      "a name that does not fit");
+	Check(answers(TdsSignIn::OTHER_GROUP, {"a", longest, "b"}, by_password, true).error_texts ==
+	          texts {other + "a", failed},
+	      "whole names only");
+	Check(LogSays(server, "(told 1 of 3 groups)"), "the log says that some are missing");
+
+	// nobody learns a group without the password
+	auto guess = by_password;
+	guess.password = "wrong";
+	Check(answers(TdsSignIn::OTHER_GROUP, {"sales"}, guess, true).error_texts == texts {failed}, "a wrong password");
+}
+
 int main(int argc, char **argv) {
 	const vector<string> chosen(argv + 1, argv + argc);
 #ifdef TSQL_TEST_HOST
@@ -5479,6 +5570,7 @@ int main(int argc, char **argv) {
 	                                                           {"certificate_secret", TestCertificateSecret},
 	                                                           {"platform_certificate", TestPlatformCertificate},
 	                                                           {"platform", TestPlatform},
+	                                                           {"refusals", TestRefusals},
 	                                                           {"queue", TestQueue},
 	                                                           {"runs", TestRuns},
 	                                                           {"held_runs", TestHeldRuns},
