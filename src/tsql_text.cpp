@@ -11,8 +11,6 @@
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
 
-#include "codec/target_string_type.hpp"
-
 namespace duckdb {
 namespace tsql {
 
@@ -28,8 +26,6 @@ struct TextKind {
 	bool unicode = false;
 	//! 0: max
 	int32_t length = 0;
-	//! Some of it is an MSSQL_VARCHAR(n), told as nvarchar(n)
-	bool foreign = false;
 
 	static TextKind Max(bool unicode) {
 		TextKind result;
@@ -49,7 +45,6 @@ struct TextKind {
 		const bool is_max = length == 0 || other.length == 0;
 		length = is_max ? 0 : joined ? length + other.length : MaxValue(length, other.length);
 		unicode = unicode || other.unicode;
-		foreign = foreign || other.foreign;
 	}
 
 	//! False when a plain VARCHAR says it
@@ -61,7 +56,7 @@ struct TextKind {
 			if (!unicode) {
 				return false;
 			}
-		} else if (foreign || length > (unicode ? MAX_NVARCHAR : MAX_VARCHAR)) {
+		} else if (length > (unicode ? MAX_NVARCHAR : MAX_VARCHAR)) {
 			// a varchar(max) goes where an nvarchar(n) is expected, and only there. SQL Server cuts what is over the
 			// longest n; here it is not cut
 			return false;
@@ -96,22 +91,12 @@ TextKind KindOf(const Expression &expression) {
 	auto &type = expression.GetReturnType();
 	TextKind result;
 	TsqlTextInfo stated;
-	mssql::codec::TargetStringType foreign;
 	if (type.id() == LogicalTypeId::SQLNULL) {
 		return result;
 	}
-	if (TryGetTsqlText(type, stated)) {
+	if (TryGetTsqlText(type, stated) || TryGetMssqlText(type, stated)) {
 		result = TextKind::Max(stated.unicode);
 		result.length = stated.length;
-		return result;
-	}
-	if (mssql::codec::TryGetTargetStringType(type, foreign)) {
-		if (mssql::codec::IsMaxLength(foreign.length) || foreign.length > MAX_NVARCHAR) {
-			return TextKind::Max(foreign.unicode);
-		}
-		result = TextKind::Max(true);
-		result.length = foreign.length;
-		result.foreign = true;
 		return result;
 	}
 	switch (expression.GetExpressionClass()) {

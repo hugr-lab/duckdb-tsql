@@ -101,14 +101,8 @@ static void CheckMetadata(Connection &con, const string &expression, const strin
 	    "CASE w.data_type WHEN 128 THEN 'varbinary' WHEN 129 THEN 'varchar' WHEN 130 THEN 'nvarchar' END || "
 	    "'(' || if(w.bytes = 0, 'max', w.bytes::VARCHAR) || ')' END FROM (SELECT tsql_wire_type(typeof(" +
 	    expression + ")) AS w)");
-	// an MSSQL_VARCHAR(n) may be of another code page: nvarchar(n) holds both
-	auto expected = sql_type;
-	if (StringUtil::StartsWith(sql_type, "varchar(") && sql_type != "varchar(max)" &&
-	    expression.find("::MSSQL_VARCHAR") != string::npos) {
-		expected = "nvarchar(" + to_string(2 * std::stoi(sql_type.substr(8))) + ")";
-	}
 	auto told = result->HasError() ? result->GetError() : result->Fetch()->GetValue(0, 0).ToString();
-	Check(told == expected, expression + ": sent as " + sql_type + ", the metadata says " + told);
+	Check(told == sql_type, expression + ": sent as " + sql_type + ", the metadata says " + told);
 }
 
 static void CheckValue(Connection &con, const string &expression, const string &expected, const string &sql_type) {
@@ -195,10 +189,6 @@ static void TestValues(Connection &con) {
 	CheckValue(con, "''", "", "varchar(max)");
 	CheckValue(con, "'Привет, 你好 🦆'", "Привет, 你好 🦆", "varchar(max)");
 	CheckValue(con, "repeat('ж', 20000)", StringUtil::Repeat("ж", 20000), "varchar(max)");
-	CheckValue(con, "'Привет'::MSSQL_VARCHAR(12)", "Привет", "varchar(12)");
-	CheckValue(con, "repeat('x', 4000)::MSSQL_VARCHAR(4000)", string(4000, 'x'), "varchar(4000)");
-	CheckValue(con, "repeat('x', 8000)::MSSQL_VARCHAR(8000)", string(8000, 'x'), "varchar(max)");
-	CheckValue(con, "'abc'::MSSQL_VARCHAR('MAX')", "abc", "varchar(max)");
 	CheckValue(con, "'Привет'::TSQL_NVARCHAR(6)", "Привет", "nvarchar(12)");
 	CheckValue(con, "repeat('ж', 20000)::TSQL_NVARCHAR('max')", StringUtil::Repeat("ж", 20000), "nvarchar(max)");
 	CheckValue(con, "'a'::TSQL_NVARCHAR(4000, 'not null')", "a", "nvarchar(8000)");
@@ -208,7 +198,7 @@ static void TestValues(Connection &con) {
 	CheckValue(con, "repeat('ж', 5000)::TSQL_VARCHAR(8000)", StringUtil::Repeat("ж", 4000), "varchar(8000)");
 	CheckValue(con, "repeat('ж', 20000)::TSQL_VARCHAR('max')", StringUtil::Repeat("ж", 20000), "varchar(max)");
 	CheckValue(con, "repeat('🦆', 3000)::TSQL_NVARCHAR(4000)", StringUtil::Repeat("🦆", 2000), "nvarchar(8000)");
-	auto nvarchar = RoundTrip(con, "SELECT 'Привет'::MSSQL_VARCHAR(12), repeat('x', 8000)::MSSQL_VARCHAR(8000)", false);
+	auto nvarchar = RoundTrip(con, "SELECT 'Привет'::TSQL_VARCHAR(12), repeat('x', 8000)::TSQL_VARCHAR(8000)", false);
 	Check(SqlType(nvarchar.columns[0]) == "nvarchar(24)", "a client without UTF-8 gets nvarchar, 2 bytes a unit");
 	Check(SqlType(nvarchar.columns[1]) == "nvarchar(max)", "nvarchar has room for 4000 units, then it is max");
 	// no such type in SQL Server: text
@@ -256,23 +246,6 @@ static void TestStream(Connection &con) {
 	CheckRefused(con, "repeat('x', 8001)::sql_variant");
 }
 
-//! A varchar(n) of a code page, as a table of an attached SQL Server has it. The text of its type does not tell the
-//! page
-static void TestCodePage() {
-	auto sent = [](int32_t length) {
-		mssql::codec::TargetStringType text;
-		text.unicode = false;
-		text.length = length;
-		text.collation = "Cyrillic_General_CI_AS";
-		auto type = TdsRowStream({mssql::codec::MakeTargetStringType(text)}, {"v"}, true).WireType(0);
-		return Hex({type.token}) + " " + to_string(type.max_length);
-	};
-	Check(sent(10) == "E7 20", "varchar(10) of a code page: " + sent(10));
-	Check(sent(4000) == "E7 8000", "varchar(4000) of a code page: " + sent(4000));
-	Check(sent(8000) == "A7 65535", "varchar(8000) of a code page: " + sent(8000));
-	Check(sent(0) == "A7 65535", "varchar(max) of a code page: " + sent(0));
-}
-
 static void TestBytes(Connection &con) {
 	// SSVARIANT: the longest value in 4 bytes; ROW: the length, the value's type, no properties, the value
 	CheckBytes(con, "SELECT 5::INTEGER::sql_variant AS a",
@@ -291,7 +264,7 @@ static void TestBytes(Connection &con) {
 	           "D1"
 	           "0401000000");
 	// NVARCHAR 2, Flags without nullable, beside a varchar; NULL can still be sent
-	CheckBytes(con, "SELECT NULL::TSQL_NVARCHAR(1, 'not null') AS a, 'b'::MSSQL_VARCHAR(1) AS b",
+	CheckBytes(con, "SELECT NULL::TSQL_NVARCHAR(1, 'not null') AS a, 'b'::TSQL_VARCHAR(1) AS b",
 	           "810200"
 	           "000000000800E702000904002600016100"
 	           "000000000900A701000904002600016200",
@@ -299,7 +272,7 @@ static void TestBytes(Connection &con) {
 	           "FFFF"
 	           "010062");
 	// BIGVARCHAR 3, collation with the UTF-8 flag; ROW: a 2-byte length
-	CheckBytes(con, "SELECT 'ab'::MSSQL_VARCHAR(3) AS a",
+	CheckBytes(con, "SELECT 'ab'::TSQL_VARCHAR(3) AS a",
 	           "810100000000000900"
 	           "A70300"
 	           "0904002600"
@@ -307,7 +280,7 @@ static void TestBytes(Connection &con) {
 	           "D1"
 	           "0200"
 	           "6162");
-	CheckBytes(con, "SELECT NULL::MSSQL_VARCHAR(3) AS a",
+	CheckBytes(con, "SELECT NULL::TSQL_VARCHAR(3) AS a",
 	           "810100000000000900"
 	           "A70300"
 	           "0904002600"
@@ -324,7 +297,7 @@ static void TestEstimate(Connection &con) {
 	      "DATE '2026-12-27' AS g, TIME '10:11:12.123456' AS h, now()::TIMESTAMP AS i, now() AS j FROM range(2000) "
 	      "t(i)",
 	      "SELECT repeat('é', i::INTEGER) AS a, repeat('x', 3) AS b, NULL::VARCHAR AS c FROM range(2000) t(i)",
-	      "SELECT repeat('x', 100)::BLOB AS a, 'ab'::MSSQL_VARCHAR(3) AS b, 1 AS c FROM range(2000) t(i)",
+	      "SELECT repeat('x', 100)::BLOB AS a, 'ab'::TSQL_VARCHAR(3) AS b, 1 AS c FROM range(2000) t(i)",
 	      "SELECT i::INTEGER::sql_variant AS a, repeat('x', 4000)::sql_variant AS b FROM range(2000) t(i)"}) {
 		for (const bool utf8 : {true, false}) {
 			auto result = con.Query(sql);
@@ -348,6 +321,82 @@ static void TestEstimate(Connection &con) {
 	}
 }
 
+//! The types as mssql-extension registers them, in an extension that loads after tsql
+class MssqlTypesExtension : public Extension {
+public:
+	void Load(ExtensionLoader &loader) override {
+		const LogicalType text(LogicalTypeId::VARCHAR);
+		loader.RegisterType("MSSQL_VARCHAR", text.WithAlias("MSSQL_VARCHAR"), Bind<false>);
+		loader.RegisterType("MSSQL_NVARCHAR", text.WithAlias("MSSQL_NVARCHAR"), Bind<true>);
+	}
+	std::string Name() override {
+		return "mssql_types";
+	}
+
+private:
+	template <bool UNICODE>
+	static LogicalType Bind(BindLogicalTypeInput &input) {
+		mssql::codec::TargetStringType text;
+		text.unicode = UNICODE;
+		auto &length = input.modifiers[0].GetValue();
+		text.length = length.type().IsIntegral() ? length.GetValue<int32_t>() : mssql::codec::MAX_LENGTH;
+		if (input.modifiers.size() > 1) {
+			text.collation = input.modifiers[1].GetValue().ToString();
+		}
+		return mssql::codec::MakeTargetStringType(text);
+	}
+};
+
+static void CheckText(Connection &con, const string &sql, const string &expected) {
+	auto result = con.Query(sql);
+	auto got = result->HasError() ? result->GetError() : result->Fetch()->GetValue(0, 0).ToString();
+	Check(got == expected, sql + ": expected " + expected + ", got " + got);
+}
+
+//! The columns of an attached SQL Server: known by name, sent as a varchar of UTF-8 with room for them
+static void TestMssqlTypes(Connection &con) {
+	const string cyrillic = "'Привет'::MSSQL_VARCHAR(6, 'Cyrillic_General_CI_AS')";
+	CheckValue(con, cyrillic, "Привет", "varchar(18)");
+	CheckValue(con, "'Привет'::MSSQL_VARCHAR(12, 'Latin1_General_100_BIN2_UTF8')", "Привет", "varchar(36)");
+	CheckValue(con, "repeat('€', 2666)::MSSQL_VARCHAR(2666)", StringUtil::Repeat("€", 2666), "varchar(7998)");
+	CheckValue(con, "repeat('€', 2667)::MSSQL_NVARCHAR(2667)", StringUtil::Repeat("€", 2667), "varchar(max)");
+	CheckValue(con, "'你好 🦆'::MSSQL_NVARCHAR(5)", "你好 🦆", "varchar(15)");
+	CheckValue(con, "repeat('x', 8000)::MSSQL_VARCHAR(8000)", string(8000, 'x'), "varchar(max)");
+	CheckValue(con, "'abc'::MSSQL_VARCHAR('MAX')", "abc", "varchar(max)");
+	auto plain = RoundTrip(con, "SELECT " + cyrillic, false);
+	Check(SqlType(plain.columns[0]) == "nvarchar(36)", "a client without UTF-8 gets nvarchar");
+
+	// the types cut nothing: what does not fit is refused, and never sent
+	for (const bool utf8 : {true, false}) {
+		try {
+			RoundTrip(con, "SELECT 'abcdefg'::MSSQL_VARCHAR(2) AS v", utf8);
+			Check(false, "a text longer than its column is refused");
+		} catch (std::exception &ex) {
+			Check(string(ex.what()).find("longer than its type MSSQL_VARCHAR(2)") != string::npos, ex.what());
+		}
+	}
+	CheckText(con, "SELECT 'abcdefg'::TSQL_VARCHAR(7)::MSSQL_VARCHAR(2)", "abcdefg");
+
+	// into our types a cast cuts, and a function of such a column says its length
+	CheckText(con, "SELECT " + cyrillic + "::TSQL_VARCHAR(4)", "Пр");
+	CheckText(con, "SELECT " + cyrillic + "::TSQL_NVARCHAR(4)", "Прив");
+	CheckText(con, "SELECT 'Привет'::MSSQL_NVARCHAR(6)::TSQL_VARCHAR(4)", "Пр");
+	CheckText(con, "SELECT 'Привет'::MSSQL_NVARCHAR(6)::TSQL_VARBINARY(2)", "\\xD0\\x9F");
+	CheckText(con, "SELECT typeof(tsql_text(upper(v))) FROM (SELECT " + cyrillic + " AS v FROM range(1))",
+	          "TSQL_VARCHAR(18)");
+	CheckText(con, "SELECT typeof(tsql_length(" + cyrillic + "))", "INTEGER");
+
+	// the common type: the longer of two alike, otherwise the text it is
+	CheckText(con, "SELECT typeof(['a'::MSSQL_VARCHAR(2), 'b'::MSSQL_VARCHAR(5)][1])", "MSSQL_VARCHAR(5)");
+	CheckText(con, "SELECT typeof(['a'::MSSQL_NVARCHAR('MAX'), 'b'::MSSQL_NVARCHAR(5)][1])", "MSSQL_NVARCHAR(MAX)");
+	CheckText(con, "SELECT typeof([NULL, 'b'::MSSQL_NVARCHAR(5)][1])", "MSSQL_NVARCHAR(5)");
+	for (const string other : {cyrillic, string("'b'::MSSQL_NVARCHAR(5)"), string("'b'::VARCHAR"),
+	                           string("'a longer literal'"), string("'b'::TSQL_VARCHAR(5)")}) {
+		CheckText(con, "SELECT typeof(['a'::MSSQL_VARCHAR(2), " + other + "][1])", "VARCHAR");
+		CheckText(con, "SELECT typeof([" + other + ", 'a'::MSSQL_VARCHAR(2)][1])", "VARCHAR");
+	}
+}
+
 int main() {
 	try {
 		DuckDB db(nullptr);
@@ -359,7 +408,8 @@ int main() {
 		TestStream(con);
 		TestBytes(con);
 		TestEstimate(con);
-		TestCodePage();
+		db.LoadStaticExtension<MssqlTypesExtension>();
+		TestMssqlTypes(con);
 	} catch (std::exception &ex) {
 		std::cerr << "FAILED: " << ex.what() << std::endl;
 		return 1;

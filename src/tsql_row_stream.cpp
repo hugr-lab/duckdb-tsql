@@ -36,7 +36,7 @@ LogicalType SentType(const LogicalType &type) {
 		return LogicalType::BLOB;
 	}
 	TsqlTextInfo stated;
-	if (TryGetTsqlText(type, stated)) {
+	if (TryGetTsqlText(type, stated) || TryGetMssqlText(type, stated)) {
 		if (!stated.unicode && stated.length == 0) {
 			return LogicalType::VARCHAR;
 		}
@@ -44,13 +44,6 @@ LogicalType SentType(const LogicalType &type) {
 		result.unicode = stated.unicode;
 		result.length = stated.length;
 		return mssql::codec::MakeTargetStringType(result);
-	}
-	mssql::codec::TargetStringType text;
-	if (mssql::codec::TryGetTargetStringType(type, text) && !text.unicode &&
-	    (mssql::codec::IsMaxLength(text.length) || text.length > mssql::codec::MAX_NVARCHAR_LENGTH)) {
-		// One of a code page goes as nvarchar(max) and another as varchar(n), which a linked server cannot be told: the
-		// type's text is the same. As max both are right
-		return LogicalType::VARCHAR;
 	}
 	switch (type.id()) {
 	case LogicalTypeId::SQLNULL:
@@ -105,6 +98,19 @@ void CheckFinite(const Vector &values, idx_t count, const string &name) {
 		if (entry.IsValid() && !std::isfinite(entry.GetValue())) {
 			throw InvalidInputException("Column '%s' holds %s, which SQL Server has no value for", name,
 			                            std::isnan(entry.GetValue()) ? "NaN" : "infinity");
+		}
+	}
+}
+
+//! A value longer than its column says is no answer a client can read. A cast to one of mssql-extension's types cuts
+//! nothing
+void CheckRoom(const Vector &values, idx_t count, idx_t room, const string &name) {
+	VectorIterator<string_t> rows(values);
+	for (idx_t i = 0; i < count; i++) {
+		auto entry = rows[i];
+		if (entry.IsValid() && entry.GetValue().GetSize() > room) {
+			throw InvalidInputException("Column '%s' holds a text longer than its type %s", name,
+			                            values.GetType().ToString());
 		}
 	}
 }
@@ -229,6 +235,11 @@ void TdsRowStream::WriteRows(DataChunk &chunk, mssql::HookedBuffer &out, Allocat
 			TsqlBinaryInfo binary;
 			if (chunk.data[i].GetType() == wire_types[i]) {
 				converted.data[i].Reference(chunk.data[i]);
+			} else if (TryGetMssqlText(chunk.data[i].GetType(), text)) {
+				if (text.length > 0) {
+					CheckRoom(chunk.data[i], chunk.size(), NumericCast<idx_t>(text.length), columns->metadata[i].name);
+				}
+				converted.data[i].Reinterpret(chunk.data[i]);
 			} else if (TryGetTsqlText(chunk.data[i].GetType(), text) ||
 			           TryGetTsqlBinary(chunk.data[i].GetType(), binary)) {
 				converted.data[i].Reinterpret(chunk.data[i]);

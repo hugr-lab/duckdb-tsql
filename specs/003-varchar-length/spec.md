@@ -9,8 +9,7 @@ DuckDB drops n of `VARCHAR(n)`: a result column says only VARCHAR, so the door h
 
 ## Design
 
-- **`MSSQL_VARCHAR(n)`** carries n (1 to 8000, bytes of UTF-8) in the type; `'MAX'` states no length. The name and the
-  form are mssql-extension's, so the two read each other's types.
+- **`TSQL_VARCHAR(n)`** carries n (1 to 8000, bytes of UTF-8) in the type; `'max'` states no length.
 - **Casts** do what SQL Server 2025 does (measured 2026-12-24): text, dates and times are cut, by whole characters;
   tinyint, smallint and int become `*`; the other types fail (TRY_CAST gives NULL).
 - **Common type** (UNION, CASE, COALESCE, comparisons): the longer length; with a plain VARCHAR, VARCHAR. Without the
@@ -20,20 +19,33 @@ DuckDB drops n of `VARCHAR(n)`: a result column says only VARCHAR, so the door h
 
 ## `TSQL_VARCHAR(n)` and `TSQL_NVARCHAR(n)` (the owner, 2026-12-25)
 
-An `MSSQL_VARCHAR(n)` may come from an attached SQL Server, with a column of another code page, and the text of its type
-does not say which. So the door leaves room for it: a linked server is told `nvarchar(n)`, and over 4000 it is `varchar(max)`
-(spec 006). `max` is slow to read: SQL Server took 1.51 s for 500000 short rows of `varchar(max)` and 0.36 s for the same rows
-as `varchar(40)` (2026-12-25; FreeTDS 0.37 s and 0.33 s). As `TSQL_VARCHAR(8000)` they took 0.37 s.
+A length matters to a linked server: SQL Server took 1.51 s for 500000 short rows of `varchar(max)` and 0.36 s for the same
+rows as `varchar(40)` (2026-12-25; FreeTDS 0.37 s and 0.33 s). As `TSQL_VARCHAR(8000)` they took 0.37 s.
 
-The two types of our own state a length that is exact, and are sent as exactly that:
+The two types state a length that is exact, and are sent as exactly that:
 
 - **`TSQL_VARCHAR(n)`**, n from 1 to 8000 or `'max'`: n bytes of UTF-8. A client without UTF-8 gets `nvarchar(n)`.
 - **`TSQL_NVARCHAR(n)`**, n from 1 to 4000 or `'max'`: n UTF-16 units of 2 bytes, always `nvarchar`.
-- Casts cut as those of `MSSQL_VARCHAR(n)`, by whole characters. An int that does not fit `nvarchar(n)` is an error, as in SQL
+- Casts cut by whole characters. An int that does not fit `nvarchar(n)` is an error, as in SQL
   Server, and not `*`.
-- The common type is the longer one, `TSQL_NVARCHAR` if either is; over 4000 units, `max`. With a VARCHAR or an
-  `MSSQL_VARCHAR(n)` it is VARCHAR.
+- The common type is the longer one, `TSQL_NVARCHAR` if either is; over 4000 units, `max`. With a VARCHAR it
+  is VARCHAR.
 - A second modifier `'not null'` says how the column is described (spec 006).
+
+## The columns of an attached SQL Server (the owner, 2026-12-27)
+
+mssql-extension gives them the types `MSSQL_VARCHAR(n)` and `MSSQL_NVARCHAR(n)`. tsql does not register these names: until
+2026-12-27 it registered `MSSQL_VARCHAR`, and then mssql-extension did not load after it. It knows the types by their name, so
+the order of loading does not matter, and a DuckDB file with such columns is read without mssql-extension too.
+
+- **Only the length counts.** In DuckDB the text is UTF-8, whatever collation the type states, and the door sends UTF-8. n bytes
+  of a code page or n UTF-16 units are at most 3n bytes of UTF-8, so both types are sent and told as `varchar(3n)`: ten Cyrillic
+  letters of a `varchar(10)` are 20 bytes. Over 8000, from n = 2667, it is `varchar(max)`.
+- A cast from them to a `TSQL_` type cuts as from any text. A cast to them is not ours: it cuts nothing, so SQL Server itself
+  refuses an INSERT of a text that is too long (error 2628). A value longer than 3n bytes, which only a written cast gives, is an
+  error of the door and never sent.
+- The common type of two with the same name and collation is the longer one; with anything else it is VARCHAR. Without the rule
+  DuckDB takes the first of the two.
 
 ## In T-SQL
 
@@ -68,7 +80,7 @@ The two types of our own state a length that is exact, and are sent as exactly t
 
 ## Not covered
 
-- An INSERT into `MSSQL_VARCHAR(n)` or a `TSQL_` type cuts silently; SQL Server fails with error 2628. The cast cannot tell
+- An INSERT into a column of a `TSQL_` type cuts silently; SQL Server fails with error 2628. The cast cannot tell
   the two apart.
 - A `bit` inside `sql_variant` becomes `true` or `false`.
 - Styles of CONVERT for float and money are read and not applied, 130 and 131 (Hijri) are an error.

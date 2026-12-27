@@ -1,6 +1,5 @@
 #include "tsql_types.hpp"
 
-#include "duckdb/catalog/catalog.hpp"
 #include "duckdb/common/extension_type_info.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -11,53 +10,25 @@
 #include "duckdb/function/scalar_function.hpp"
 #include "duckdb/function/type_constructor.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
-#include "duckdb/parser/parsed_data/create_type_info.hpp"
+
+#include "codec/target_string_type.hpp"
 
 namespace duckdb {
 namespace tsql {
 
 namespace {
 
-//===--------------------------------------------------------------------===//
-// MSSQL_VARCHAR(n): a VARCHAR that keeps n, the bytes of UTF-8 a T-SQL varchar(n) holds
-//===--------------------------------------------------------------------===//
-
-// The name and the modifier are mssql-extension's (codec/target_string_type): the two extensions read each other's
-// types
-constexpr const char *VARCHAR_NAME = "MSSQL_VARCHAR";
 constexpr int32_t MAX_VARCHAR_LENGTH = 8000;
+//! A UTF-16 unit, and a byte of any code page, takes at most 3 bytes of UTF-8
+constexpr int32_t UTF8_ROOM = 3;
 
-LogicalType VarcharBase() {
-	return LogicalType(LogicalTypeId::VARCHAR).WithAlias(VARCHAR_NAME);
-}
-
-LogicalType BindVarchar(BindLogicalTypeInput &input) {
-	if (input.modifiers.size() != 1 || input.modifiers[0].GetValue().IsNull()) {
-		throw BinderException("%s takes one length: %s(n) or %s('MAX')", VARCHAR_NAME, VARCHAR_NAME, VARCHAR_NAME);
-	}
-	auto length = input.modifiers[0].GetValue();
-	auto info = make_uniq<ExtensionTypeInfo>();
-	if (length.type().id() == LogicalTypeId::VARCHAR && StringUtil::CIEquals(length.ToString(), "max")) {
-		info->modifiers.emplace_back(Value("MAX"));
-		return VarcharBase().WithExtensionInfo(std::move(info));
-	}
-	if (!length.type().IsIntegral()) {
-		throw BinderException("%s(n): n must be an integer or 'MAX'", VARCHAR_NAME);
-	}
-	auto n = length.DefaultCastAs(LogicalType::BIGINT).GetValue<int64_t>();
-	if (n < 1 || n > MAX_VARCHAR_LENGTH) {
-		throw BinderException("%s(n): n must be between 1 and %d, or 'MAX'", VARCHAR_NAME, MAX_VARCHAR_LENGTH);
-	}
-	info->modifiers.emplace_back(Value::INTEGER(UnsafeNumericCast<int32_t>(n)));
-	return VarcharBase().WithExtensionInfo(std::move(info));
-}
-
-bool IsMssqlVarchar(const LogicalType &type) {
-	return type.id() == LogicalTypeId::VARCHAR && type.HasAlias() && type.GetAlias() == VARCHAR_NAME;
+// The types of an attached SQL Server's columns are mssql-extension's: known here by name, never registered
+LogicalType MssqlText(bool unicode) {
+	return LogicalType(LogicalTypeId::VARCHAR).WithAlias(unicode ? "MSSQL_NVARCHAR" : "MSSQL_VARCHAR");
 }
 
 //===--------------------------------------------------------------------===//
-// Casts to MSSQL_VARCHAR(n), TSQL_VARCHAR(n) and TSQL_NVARCHAR(n)
+// Casts to TSQL_VARCHAR(n) and TSQL_NVARCHAR(n)
 //===--------------------------------------------------------------------===//
 
 //! What CAST(x AS varchar(n)) does with a value longer than n
@@ -227,33 +198,39 @@ BoundCastInfo BindVarcharCast(BindCastInput &input, const LogicalType &source, c
 // The common type: UNION, CASE, COALESCE, comparisons
 //===--------------------------------------------------------------------===//
 
-bool MatchesVarchar(const LogicalType &left, const LogicalType &right) {
-	return IsMssqlVarchar(left) || IsMssqlVarchar(right);
+bool MatchesMssqlText(const LogicalType &left, const LogicalType &right) {
+	mssql::codec::TargetStringType text;
+	return mssql::codec::TryGetTargetStringType(left, text) || mssql::codec::TryGetTargetStringType(right, text);
 }
 
-//! The longer of two lengths. Without this rule DuckDB takes one of the two types, and the cast to it loses text
-bool CombineVarchar(LogicalTypeResolver &resolver, const LogicalType &left, const LogicalType &right,
-                    LogicalType &result) {
+//! The longer of two alike. Without this rule DuckDB takes the first of the two types, which says less than the text is
+bool CombineMssqlText(LogicalTypeResolver &resolver, const LogicalType &left, const LogicalType &right,
+                      LogicalType &result) {
+	mssql::codec::TargetStringType left_text;
+	mssql::codec::TargetStringType right_text;
+	const bool left_is = mssql::codec::TryGetTargetStringType(left, left_text);
+	const bool right_is = mssql::codec::TryGetTargetStringType(right, right_text);
 	if (left.id() == LogicalTypeId::SQLNULL || right.id() == LogicalTypeId::SQLNULL) {
-		result = IsMssqlVarchar(left) ? left : right;
+		result = left_is ? left : right;
 		return true;
 	}
-	auto left_length = TsqlVarcharLength(left);
-	auto right_length = TsqlVarcharLength(right);
-	if (left_length.IsValid() && right_length.IsValid()) {
-		result = left_length.GetIndex() >= right_length.GetIndex() ? left : right;
+	if (left_is && right_is && left_text.unicode == right_text.unicode && left_text.collation == right_text.collation) {
+		const bool left_is_longer =
+		    mssql::codec::IsMaxLength(left_text.length) ||
+		    (!mssql::codec::IsMaxLength(right_text.length) && left_text.length >= right_text.length);
+		result = left_is_longer ? left : right;
 		return true;
 	}
 	// anything else behaves as the text it is
-	return resolver.Operation(IsMssqlVarchar(left) ? LogicalType(LogicalType::VARCHAR) : left,
-	                          IsMssqlVarchar(right) ? LogicalType(LogicalType::VARCHAR) : right, result);
+	return resolver.Operation(left_is ? LogicalType(LogicalType::VARCHAR) : left,
+	                          right_is ? LogicalType(LogicalType::VARCHAR) : right, result);
 }
 
 //===--------------------------------------------------------------------===//
 // TSQL_VARCHAR(n [, 'not null']) and TSQL_NVARCHAR(n [, 'not null']): text of a stated length, sent as it says
 //===--------------------------------------------------------------------===//
 
-// not MSSQL_...: those are mssql-extension's, may hold another code page, and two extensions cannot register one name
+// always UTF-8, as every text of DuckDB
 constexpr const char *TSQL_VARCHAR_NAME = "TSQL_VARCHAR";
 constexpr const char *TSQL_NVARCHAR_NAME = "TSQL_NVARCHAR";
 constexpr const char *TSQL_CHAR_NAME = "TSQL_CHAR";
@@ -441,25 +418,22 @@ optional_idx TsqlVarcharLength(const LogicalType &type) {
 	if (TryGetTsqlText(type, info)) {
 		return info.unicode || info.length == 0 ? optional_idx() : optional_idx(NumericCast<idx_t>(info.length));
 	}
-	if (!IsMssqlVarchar(type) || !type.HasExtensionInfo()) {
+	if (!TryGetMssqlText(type, info) || info.length == 0) {
 		return optional_idx();
 	}
-	auto &modifiers = type.GetExtensionInfo()->modifiers;
-	if (modifiers.size() != 1 || modifiers[0].value.IsNull()) {
-		return optional_idx();
+	return optional_idx(NumericCast<idx_t>(info.length));
+}
+
+bool TryGetMssqlText(const LogicalType &type, TsqlTextInfo &result) {
+	mssql::codec::TargetStringType text;
+	if (!mssql::codec::TryGetTargetStringType(type, text)) {
+		return false;
 	}
-	// mssql-extension keeps a collation in the modifier: '15,Latin1_General_100_BIN2_UTF8'
-	auto text = modifiers[0].value.ToString();
-	auto comma = text.find(',');
-	if (comma != string::npos && !StringUtil::EndsWith(StringUtil::Upper(text), "_UTF8")) {
-		// n counts bytes of another code page
-		return optional_idx();
+	result = TsqlTextInfo();
+	if (!mssql::codec::IsMaxLength(text.length) && text.length <= MAX_VARCHAR_LENGTH / UTF8_ROOM) {
+		result.length = text.length * UTF8_ROOM;
 	}
-	int32_t length;
-	if (!TryCast::Operation<string_t, int32_t>(string_t(text.substr(0, comma)), length) || length < 1) {
-		return optional_idx();
-	}
-	return optional_idx(NumericCast<idx_t>(length));
+	return true;
 }
 
 LogicalType TsqlText(const TsqlTextInfo &text) {
@@ -506,8 +480,8 @@ bool TryGetTsqlText(const LogicalType &type, TsqlTextInfo &result) {
 }
 
 vector<LogicalType> TsqlTextTypes() {
-	return {LogicalType::VARCHAR,  TextBase(false),      TextBase(true),
-	        TextBase(false, true), TextBase(true, true), VarcharBase()};
+	return {LogicalType::VARCHAR, TextBase(false),  TextBase(true), TextBase(false, true),
+	        TextBase(true, true), MssqlText(false), MssqlText(true)};
 }
 
 void RegisterTsqlText(ExtensionLoader &loader) {
@@ -536,17 +510,21 @@ void RegisterTsqlText(ExtensionLoader &loader) {
 		loader.RegisterCastFunction(TsqlSqlVariant(), type, BindVarcharCast);
 	}
 	loader.RegisterCastFunction(TsqlWholeText(), LogicalType::VARCHAR, BoundCastInfo(DefaultCasts::ReinterpretCast), 0);
+	// a file keeps the types of tables copied from an attached SQL Server, and is read without mssql-extension too
+	for (auto &source : {MssqlText(false), MssqlText(true)}) {
+		loader.RegisterCastFunction(source, LogicalType::VARCHAR, BoundCastInfo(DefaultCasts::ReinterpretCast), 0);
+	}
 	// between two types with names DuckDB would keep the text as it is
-	auto mssql = VarcharBase();
-	auto mssql_nvarchar = LogicalType(LogicalTypeId::VARCHAR).WithAlias("MSSQL_NVARCHAR");
-	for (auto &source : {varchar, nvarchar, fixed, fixed_unicode, mssql, mssql_nvarchar}) {
-		for (auto &target : {varchar, nvarchar, fixed, fixed_unicode, mssql}) {
+	for (auto &source : {varchar, nvarchar, fixed, fixed_unicode, MssqlText(false), MssqlText(true)}) {
+		for (auto &target : {varchar, nvarchar, fixed, fixed_unicode}) {
 			if (source != target) {
 				loader.RegisterCastFunction(source, target, BindVarcharCast, 0);
 			}
 		}
 	}
+	loader.RegisterCombineTypesRule({MatchesMssqlText, CombineMssqlText});
 	loader.RegisterCombineTypesRule({MatchesText, CombineText});
+	RegisterLength(loader);
 }
 
 LogicalType TsqlWholeText() {
@@ -566,23 +544,6 @@ void RegisterTsqlSqlVariant(ExtensionLoader &loader) {
 
 bool IsTsqlSqlVariant(const LogicalType &type) {
 	return type.id() == LogicalTypeId::VARIANT && type.HasAlias() && type.GetAlias() == SQL_VARIANT_NAME;
-}
-
-void RegisterTsqlVarchar(ExtensionLoader &loader) {
-	auto &db = loader.GetDatabaseInstance();
-	auto type = VarcharBase();
-
-	// mssql-extension registers the same type: whichever loads first owns it
-	CreateTypeInfo info(VARCHAR_NAME, type, BindVarchar);
-	info.on_conflict = OnCreateConflict::IGNORE_ON_CONFLICT;
-	info.temporary = true;
-	info.internal = true;
-	Catalog::GetSystemCatalog(db).CreateType(CatalogTransaction::GetSystemTransaction(db), info);
-
-	RegisterCutting(loader, type);
-	loader.RegisterCombineTypesRule({MatchesVarchar, CombineVarchar});
-
-	RegisterLength(loader);
 }
 
 } // namespace tsql

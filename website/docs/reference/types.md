@@ -19,6 +19,7 @@ What a client of the door gets for each type of DuckDB, and what SQL Server is t
 | UUID | `uniqueidentifier` |
 | BLOB | `varbinary(max)` |
 | VARCHAR | `varchar(max)` in UTF-8 |
+| `varchar(n)` or `nvarchar(n)` of a SQL Server attached with the extension mssql | `varchar(3n)` in UTF-8, over 8000 `varchar(max)` |
 | lists, structs, maps, enums, intervals, VARIANT | `varchar(max)`, as text |
 
 - A client that did not agree to UTF-8 gets text as `nvarchar`.

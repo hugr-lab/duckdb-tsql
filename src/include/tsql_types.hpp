@@ -8,11 +8,10 @@ class ExtensionLoader;
 
 namespace tsql {
 
-//! n of MSSQL_VARCHAR(n) and TSQL_VARCHAR(n), or no value: a plain VARCHAR, the MAX form, another type
+//! The most bytes a text of this type has, or no value: a plain VARCHAR, the MAX form, an nvarchar, another type
 optional_idx TsqlVarcharLength(const LogicalType &type);
 
-//! TSQL_VARCHAR(n) and TSQL_NVARCHAR(n): text cut to n as SQL Server cuts it, and sent as exactly that. An
-//! MSSQL_VARCHAR(n) may be of another code page, so it is sent and told with room to spare
+//! TSQL_VARCHAR(n) and TSQL_NVARCHAR(n): text cut to n as SQL Server cuts it, and sent as exactly that
 struct TsqlTextInfo {
 	//! nvarchar, whatever the client agreed to: the length is in UTF-16 units. Otherwise in bytes of UTF-8
 	bool unicode = false;
@@ -31,8 +30,13 @@ idx_t TsqlTextPrefix(const string &value, const TsqlTextInfo &text);
 LogicalType TsqlWholeText();
 //! False for any other type
 bool TryGetTsqlText(const LogicalType &type, TsqlTextInfo &result);
+//! A column of an attached SQL Server, MSSQL_VARCHAR(n) or MSSQL_NVARCHAR(n), as the TSQL_VARCHAR that has room for it.
+//! Its text is UTF-8 in DuckDB, whatever its collation, so n may be three times as many bytes; over 8000 it is max. The
+//! type does not cut a value: only what comes from a table is sure to fit
+bool TryGetMssqlText(const LogicalType &type, TsqlTextInfo &result);
 //! The types a text may have, by their names
 vector<LogicalType> TsqlTextTypes();
+//! The types, their casts and common types; tsql_length
 void RegisterTsqlText(ExtensionLoader &loader);
 
 //! TSQL_VARBINARY(n) and TSQL_BINARY(n): what a cast to varbinary(n) and binary(n) gives
@@ -52,9 +56,6 @@ constexpr const char *SQL_VARIANT_NAME = "sql_variant";
 LogicalType TsqlSqlVariant();
 bool IsTsqlSqlVariant(const LogicalType &type);
 void RegisterTsqlSqlVariant(ExtensionLoader &loader);
-
-//! The type MSSQL_VARCHAR(n), its casts and the common type of two of them; tsql_length
-void RegisterTsqlVarchar(ExtensionLoader &loader);
 
 } // namespace tsql
 } // namespace duckdb
