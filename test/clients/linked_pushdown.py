@@ -32,7 +32,7 @@ def make_linked(cursor, door, login):
     drop_linked(cursor)
     cursor.execute(
         "EXEC sp_addlinkedserver @server = %s, @srvproduct = '', @provider = 'MSOLEDBSQL', @datasrc = %s, "
-        "@provstr = 'Encrypt=Mandatory;TrustServerCertificate=yes'",
+        "@provstr = 'Encrypt=yes;TrustServerCertificate=yes'",
         (LINKED, door),
     )
     cursor.execute(
