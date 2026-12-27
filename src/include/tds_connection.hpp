@@ -1,8 +1,12 @@
 #pragma once
 
 #include "tds_lane.hpp"
+#include "tds_thread.hpp"
 
 #include <condition_variable>
+#include <deque>
+#include <exception>
+#include <functional>
 
 namespace duckdb {
 namespace tsql {
@@ -13,14 +17,40 @@ class TdsPasswordChecks {
 public:
 	static constexpr idx_t MAX_AT_ONCE = 4;
 
+	~TdsPasswordChecks();
+
 	//! Waits for a turn, which come in the order of the calls. TdsDisconnect when the socket is killed or its deadline
 	//! passes meanwhile
 	void Begin(const TdsSocket &socket);
 	void End();
+	//! For who has a turn: does the work on one of MAX_AT_ONCE threads that stay, and waits for it. glibc keeps the
+	//! memory of a check, 16 MB, for the thread that took it: on its own thread each client would leave as much
+	void Run(const std::function<void()> &work);
+	//! When nobody has a turn or waits for one
+	void Stop();
+
+private:
+	struct Job {
+		explicit Job(const std::function<void()> &work_p) : work(work_p) {
+		}
+		const std::function<void()> &work;
+		std::exception_ptr failure;
+		bool done = false;
+	};
+	//! Under the lock: one more thread, if there are fewer than who have a turn. False when there is none at all
+	bool HasThread();
+	void Work();
 
 private:
 	mutex lock;
 	std::condition_variable ended;
+	//! For the threads: a job came, or the end
+	std::condition_variable came;
+	//! For who gave a job
+	std::condition_variable done;
+	std::deque<reference<Job>> jobs;
+	vector<TdsThread> threads;
+	bool stopping = false;
 	idx_t running = 0;
 	idx_t next_ticket = 0;
 	//! The tickets of those who wait

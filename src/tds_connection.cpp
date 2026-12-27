@@ -4,6 +4,8 @@
 
 #include <openssl/crypto.h>
 
+#include <system_error>
+
 namespace duckdb {
 namespace tsql {
 namespace door {
@@ -158,6 +160,80 @@ void TdsPasswordChecks::End() {
 	ended.notify_all();
 }
 
+TdsPasswordChecks::~TdsPasswordChecks() {
+	Stop();
+}
+
+void TdsPasswordChecks::Run(const std::function<void()> &work) {
+	Job job(work);
+	{
+		std::unique_lock<mutex> guard(lock);
+		if (HasThread()) {
+			jobs.emplace_back(job);
+			came.notify_one();
+			// to its end, whatever happens to the client: the work uses what is the caller's
+			done.wait(guard, [&] { return job.done; });
+			if (job.failure) {
+				std::rethrow_exception(job.failure);
+			}
+			return;
+		}
+	}
+	work();
+}
+
+bool TdsPasswordChecks::HasThread() {
+	if (!stopping && threads.size() < MinValue<idx_t>(running, MAX_AT_ONCE)) {
+		// before there is a thread: one that has no place in the list could not be joined
+		threads.reserve(MAX_AT_ONCE);
+		try {
+			threads.push_back(TdsThread([this] {
+				MarkDoorThread();
+				Work();
+			}));
+		} catch (std::system_error &) {
+			// those there are do it one after another
+		}
+	}
+	return !threads.empty();
+}
+
+void TdsPasswordChecks::Work() {
+	std::unique_lock<mutex> guard(lock);
+	while (true) {
+		came.wait(guard, [&] { return stopping || !jobs.empty(); });
+		if (jobs.empty()) {
+			return;
+		}
+		auto &job = jobs.front().get();
+		jobs.pop_front();
+		guard.unlock();
+		std::exception_ptr failure;
+		try {
+			job.work();
+		} catch (...) {
+			failure = std::current_exception();
+		}
+		guard.lock();
+		job.failure = failure;
+		job.done = true;
+		done.notify_all();
+	}
+}
+
+void TdsPasswordChecks::Stop() {
+	vector<TdsThread> leaving;
+	{
+		lock_guard<mutex> guard(lock);
+		stopping = true;
+		leaving.swap(threads);
+	}
+	came.notify_all();
+	for (auto &thread : leaving) {
+		thread.Join();
+	}
+}
+
 void TdsConnection::FetchToken(TdsLogin &login, const string &refusal, const string &who) {
 	TdsTokenSource source;
 	string why;
@@ -198,7 +274,8 @@ bool TdsConnection::CheckPassword(const TdsLogin &login) {
 	Turn turn {services.password_checks};
 	TdsCharge hashing(services.meters->memory);
 	hashing.Set(TsqlLoginMemory());
-	return session.CheckPassword(login.user, login.password);
+	return session.CheckPassword(login.user, login.password,
+	                             [&](const std::function<void()> &work) { services.password_checks.Run(work); });
 }
 
 shared_ptr<TdsPlatformLink> TdsConnection::Authenticate(const TdsLogin &login, const string &refusal, const string &who,

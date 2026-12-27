@@ -181,6 +181,7 @@ private:
 		if (follower) {
 			follower->Stop();
 		}
+		services.password_checks.Stop();
 		services.certificate->Close();
 		services.meters->open = false;
 		if (platform_knows) {

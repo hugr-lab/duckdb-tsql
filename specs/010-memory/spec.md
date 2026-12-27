@@ -239,6 +239,10 @@ login packet only, which is limited to 128 KB. The message of 701 names no sizes
   with one arena, and 140 to 280 MB in mappings that are not glibc's arenas, by all signs the heap of DuckDB itself. The encoded rows went to
   glibc's too until mssql-extension's encoder took a buffer of DuckDB's allocator (2026-12-27). That changed what is counted and refused, not what
   the process keeps: both builds side by side differ by no more than two rounds of one build do. `MALLOC_ARENA_MAX=1` for the process makes it less.
+- **A sign-in left 16 MB on Linux until 2026-12-27.** scrypt ran on the thread of each connection, and glibc kept its memory in the arena of that
+  thread: 96 sign-ins took the process from 90 MB to 1220, and it stayed there. The hash now runs on up to four threads that stay, and the same
+  leaves 230 to 295. Thirty seconds of mixed load at `memory_limit = '1GB'` peaked at 832 MB in place of 2158 and left 405 in place of 1873. What
+  those four threads keep, up to 64 MB, is not counted. With a platform its own check of a password runs where it did.
 - **Parsing is not counted.** DuckDB's parser allocates through DuckDB's default allocator, which `memory_limit` does not see: 1.3 to 2.6 KB for a
   token, for DuckDB's own SQL too. That is how DuckDB is, and the door adds nothing to it.
 - What a request becomes in DuckDB - its parsed statements, plans and their constants - is DuckDB's, and not counted by it.
