@@ -93,6 +93,8 @@ public:
 	void Run(TdsRequest &request, bool utf8_p, TdsAnswer &answer);
 	//! From any thread: stops the running query of this worker and no other
 	void Interrupt();
+	//! The same, and nobody waits for the answer of its request
+	void Cancel();
 	//! From any thread: the client closed the MARS session and waits for no answer
 	void Abandon();
 
@@ -115,6 +117,8 @@ private:
 	Done Dispatch(TdsRequest &request, TdsAnswer &answer);
 	//! Waits for a place in the platform's queue. False after a cancel; an exception when the platform refuses
 	bool Admit(TdsAnswer &answer);
+	//! The request that has a place or waits for one
+	shared_ptr<TdsRequestTicket> Queued();
 	//! Gives the place back
 	void Leave(const shared_ptr<TdsRequestTicket> &ticket);
 	//! The error of an answer that was cut short, once
@@ -130,7 +134,8 @@ private:
 	               TdsAnswer &answer);
 	using submit_t = std::function<unique_ptr<QueryResult>(Connection &)>;
 	Done Execute(Place &place, StatementType type, bool begins_implicitly, const submit_t &submit, TdsAnswer &answer);
-	Done Rows(Place &place, Running &query, unique_ptr<QueryResult> result, StatementType type, TdsAnswer &answer);
+	Done Rows(Place &place, Running &query, TdsPlatformRun &run, unique_ptr<QueryResult> result, StatementType type,
+	          TdsAnswer &answer);
 
 	Done Calls(const vector<TdsCall> &calls, TdsAnswer &answer);
 	//! A reset among the calls from `next` on, which did not run

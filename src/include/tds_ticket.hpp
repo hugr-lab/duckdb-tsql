@@ -55,6 +55,10 @@ public:
 	bool BesideAnother() const override {
 		return beside;
 	}
+	bool Cancelled() const override {
+		return over || yielded;
+	}
+	void Waited(std::chrono::microseconds time) override;
 	void Wake() override;
 	void YieldPlace(std::chrono::milliseconds patience) override;
 	idx_t BytesHeld() const override;
@@ -70,6 +74,10 @@ public:
 	//! Rows wait for the client in this one too
 	void HoldsRowsIn(shared_ptr<TdsMemory> memory);
 
+	//! From any thread: nobody waits for the answer
+	void Cancel() {
+		over = true;
+	}
 	//! From Join to Part the platform's calls reach the worker
 	void Join(TdsWorker &worker);
 	void Part();
@@ -93,9 +101,10 @@ public:
 	bool told = false;
 	//! Of the thread that sends the answer
 	TdsReading reading;
-	//! For BesideAnother: whether it has a place. Guarded by the session's lock
+	//! Whether it has a place. Guarded by the session's lock
 	bool placed = false;
 	atomic<bool> in_transaction {false};
+	//! Whether another one of the session has. Set under the same lock
 	atomic<bool> beside {false};
 
 private:
@@ -105,6 +114,7 @@ private:
 	//! 0 outside of the queue
 	int64_t queued_since = 0;
 
+	atomic<bool> over {false};
 	atomic<bool> yielded {false};
 	//! Steady-clock microseconds, set before `yielded`
 	atomic<int64_t> yielded_at {0};

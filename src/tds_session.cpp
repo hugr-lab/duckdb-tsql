@@ -478,35 +478,39 @@ bool TdsSession::Enter(TdsWorker &worker, bool exclusive_p, const stop_t &stop) 
 void TdsSession::Queue(const shared_ptr<TdsRequestTicket> &ticket) {
 	lock_guard<mutex> guard(lock);
 	tickets.push_back(ticket);
+	TellBeside();
 }
 
 void TdsSession::Unqueue(const shared_ptr<TdsRequestTicket> &ticket) {
 	lock_guard<mutex> guard(lock);
 	ticket->placed = false;
+	ticket->beside = false;
 	for (idx_t i = 0; i < tickets.size(); i++) {
 		if (tickets[i] == ticket) {
 			tickets.erase_at(i);
-			return;
+			break;
 		}
 	}
-}
-
-bool TdsSession::PlaceBeside(const TdsRequestTicket &ticket) {
-	lock_guard<mutex> guard(lock);
-	for (auto &other : tickets) {
-		if (other.get() != &ticket && other->placed) {
-			return true;
-		}
-	}
-	return false;
+	TellBeside();
 }
 
 void TdsSession::TakePlace(TdsRequestTicket &ticket) {
 	lock_guard<mutex> guard(lock);
 	ticket.placed = true;
-	for (auto &other : tickets) {
-		if (!other->placed) {
-			other->Wake();
+	TellBeside();
+}
+
+void TdsSession::TellBeside() {
+	idx_t placed = 0;
+	for (auto &ticket : tickets) {
+		placed += ticket->placed;
+	}
+	for (auto &ticket : tickets) {
+		const bool beside = placed > (ticket->placed ? 1 : 0);
+		if (beside && !ticket->beside.exchange(true) && !ticket->placed) {
+			ticket->Wake();
+		} else if (!beside) {
+			ticket->beside = false;
 		}
 	}
 }

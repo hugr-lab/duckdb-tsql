@@ -43,8 +43,12 @@ void Tell(const std::function<void()> &call) {
 
 } // namespace
 
-void TellDoorStarts(TdsPlatform &platform, const shared_ptr<const TdsDoorView> &door) {
-	Tell([&] { platform.DoorStarts(door); });
+void AskDoorStarts(TdsPlatform &platform, const shared_ptr<const TdsDoorView> &door) {
+	string why;
+	if (!Ask([&] { return platform.DoorStarts(door, why); }, why)) {
+		throw InvalidInputException("tsql_serve: the platform does not let the door start%s",
+		                            why.empty() ? string() : ": " + why);
+	}
 }
 
 TdsPlatformLink::TdsPlatformLink(shared_ptr<TdsPlatformSession> session_p, log_t log_p)
@@ -156,6 +160,14 @@ TdsAdmission TdsPlatformLink::Admit(const shared_ptr<TdsTicket> &ticket, std::ch
 
 void TdsPlatformLink::Leave(const shared_ptr<TdsTicket> &ticket) {
 	Tell([&] { session->Leave(ticket); });
+}
+
+void TdsPlatformLink::BeginRun(ClientContext &context, const shared_ptr<TdsTicket> &ticket) {
+	Tell([&] { session->BeginRun(context, ticket); });
+}
+
+void TdsPlatformLink::EndRun(ClientContext &context) {
+	Tell([&] { session->EndRun(context); });
 }
 
 void TdsPlatformLink::BeginInternal(ClientContext &context) {

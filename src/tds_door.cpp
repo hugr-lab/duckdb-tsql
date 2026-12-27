@@ -69,11 +69,12 @@ public:
 		return port;
 	}
 
+	//! An exception when the platform does not want it
 	void Start() {
-		services.meters->open = true;
 		if (services.platform) {
-			TellDoorStarts(*services.platform, services.meters);
+			AskDoorStarts(*services.platform, services.meters);
 		}
+		services.meters->open = true;
 		auto self = shared_from_this();
 		std::thread([self] {
 			MarkDoorThread();

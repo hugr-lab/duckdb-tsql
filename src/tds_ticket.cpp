@@ -74,7 +74,8 @@ void TdsRequestTicket::End() {
 
 void TdsRequestTicket::CountRows(idx_t rows) {
 	if (used.rows == 0) {
-		used.first_row = std::chrono::microseconds(MaxValue<int64_t>(TdsReading::Now() - started, 1));
+		const auto worked = TdsReading::Now() - started - used.queued.count();
+		used.first_row = std::chrono::microseconds(MaxValue<int64_t>(worked, 1));
 	}
 	used.rows += rows;
 	door->rows += rows;
@@ -125,6 +126,7 @@ void TdsRequestTicket::Join(TdsWorker &worker_p) {
 void TdsRequestTicket::Part() {
 	lock_guard<mutex> guard(worker_lock);
 	worker = nullptr;
+	over = true;
 }
 
 void TdsRequestTicket::Wake() {
@@ -148,11 +150,15 @@ void TdsRequestTicket::EnterQueue() {
 
 void TdsRequestTicket::LeaveQueue() {
 	if (queued_since != 0) {
-		used.queued = std::chrono::microseconds(TdsReading::Now() - queued_since);
+		used.queued += std::chrono::microseconds(TdsReading::Now() - queued_since);
 		queued_since = 0;
 		door->running++;
 		door->waiting--;
 	}
+}
+
+void TdsRequestTicket::Waited(std::chrono::microseconds time) {
+	used.queued += MaxValue(time, std::chrono::microseconds(0));
 }
 
 void TdsRequestTicket::Wait(std::chrono::milliseconds time) {

@@ -253,10 +253,10 @@ private:
 	//! A request asks for a place of the platform. From Queue to Unqueue the others know of it
 	void Queue(const shared_ptr<TdsRequestTicket> &ticket);
 	void Unqueue(const shared_ptr<TdsRequestTicket> &ticket);
-	//! Whether another request has a place already
-	bool PlaceBeside(const TdsRequestTicket &ticket);
 	//! It has a place: those that wait may not wait for it any more
 	void TakePlace(TdsRequestTicket &ticket);
+	//! Tells each ticket whether another one has a place. Under the lock
+	void TellBeside();
 	//! No request may begin until EndExclusive. False when others run already, but for closed MARS sessions it waits
 	bool TryExclusive(TdsWorker &worker);
 	//! The shared connection runs one query at a time

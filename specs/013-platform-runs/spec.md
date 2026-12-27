@@ -1,6 +1,6 @@
 # Spec 013: a platform sees which request runs where
 
-- **Status**: accepted
+- **Status**: implemented
 - **Date**: 2026-12-27
 - **Author**: hugr lab
 
@@ -47,7 +47,7 @@ class TdsPlatformSession {
 - **The end**: when the answer is read to its end, cut short or failed. In the transaction of a MARS client, where the result is completed before it is
   sent, when it is complete: then the connection goes to the next one. Always before `Leave`.
 - One connection has one run at a time. Runs on different connections overlap, those of one ticket do not.
-- Neither call may run a query on the context. What they throw is ignored, as in `EndInternal`.
+- Neither call may run a query on the context. What they throw is ignored, as in `EndInternal`: after a `BeginRun` that threw comes its `EndRun`.
 
 The platform keeps the ticket for the context until `EndRun`. It must not take the context from the connection where it set its hook: the door copies
 `ClientConfig`, and the hook in it, between the connections of a session. The hook's own argument is the right one.
@@ -85,7 +85,7 @@ class TdsPlatform {
 ```
 
 - It is called when the door has its port, since only then the address is known when port 0 was asked for, and before any client is accepted.
-  `TdsDoorNumbers::open` is false until the platform agreed.
+  `TdsDoorNumbers::open` is false until the platform agreed. The call may not use the functions of the door: `tsql_serve` holds their lock.
 - After false, or an exception, `tsql_serve` ends with the error, the port is free again, and neither `tsql_doors()` nor `tsql_stop` knows the door. Today an
   exception is ignored and the door starts.
 - `why` goes to the one who called `tsql_serve`, not to the log only as with other refusals: an administrator, who has to know. So it must
@@ -107,6 +107,7 @@ any other version is: `tsql_serve` ends with an error that names both. There is 
 ## Known limits
 
 - For a query that DuckDB expands into several statements it calls the hook only for the one that returns the rows.
+- For a prepared statement (`sp_execute`) the hook gets the type `EXECUTE_STATEMENT`, not that of the statement which was prepared.
 - A run covers one statement: its place in the memory queue is not kept for the next one of the same text.
 
 ## Testing
