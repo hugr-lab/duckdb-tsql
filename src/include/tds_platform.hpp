@@ -12,6 +12,8 @@
 // The rules of the contract:
 //
 // - Passwords and tokens cross it in Open only. A platform keeps them out of `why` and of what it throws.
+// - The client is told the groups of OTHER_GROUP. So a platform answers it only after it checked the password or the
+//   token: who guesses a login must not learn them. A NO_ROOM from before the check must not depend on the login.
 // - There is one Open for a TDS connection, whatever the number of its MARS sessions.
 // - No SQL text crosses it. A platform reads statements where DuckDB parses them: a client's text is
 //   the statement TSQL <literal>, and what runs carries the text that DuckDB parsed. A statement the door made of a
@@ -71,7 +73,7 @@ namespace door {
 
 struct TdsPlatformContract {
 	static constexpr int32_t MAGIC = 0x54445350; // "TDSP"
-	static constexpr int32_t VERSION = 7;
+	static constexpr int32_t VERSION = 8;
 };
 
 enum class TdsCredentialKind : uint8_t { PASSWORD = 0, TOKEN = 1 };
@@ -103,7 +105,12 @@ enum class TdsSignIn : uint8_t {
 	OPEN = 0,
 	REFUSED = 1,
 	//! Not now: the client may try again
-	BUSY = 2
+	BUSY = 2,
+	//! The sign-in is right, and the client belongs to one of `groups`, which this node does not serve. Without a group
+	//! it is REFUSED
+	OTHER_GROUP = 3,
+	//! This node has no room for another session. Another node of its group may have
+	NO_ROOM = 4
 };
 
 enum class TdsSessionEnd : uint8_t {
@@ -309,8 +316,10 @@ class TdsPlatform {
 public:
 	virtual ~TdsPlatform() = default;
 
-	//! Who the client is. OPEN comes with a session; otherwise `why` goes to the log. Several clients at once
-	virtual TdsSignIn Open(const TdsPlatformLogin &login, shared_ptr<TdsPlatformSession> &session, string &why) = 0;
+	//! Who the client is. OPEN comes with a session, OTHER_GROUP with the names of groups; otherwise `why` goes to the
+	//! log. Several clients at once
+	virtual TdsSignIn Open(const TdsPlatformLogin &login, shared_ptr<TdsPlatformSession> &session,
+	                       vector<string> &groups, string &why) = 0;
 
 	//! Whether clients may present tokens. Asked for each connection
 	virtual bool TakesTokens() {

@@ -1,6 +1,6 @@
 # Spec 015: why a sign-in was refused, for a front
 
-- **Status**: accepted
+- **Status**: implemented
 - **Date**: 2026-12-27
 - **Author**: hugr lab
 
@@ -61,8 +61,8 @@ class TdsPlatform {
   18456. The text is `The login belongs to another resource group: sales,eu%20north`.
 - **The names** are percent-encoded, everything but RFC 3986's unreserved characters, and joined by commas: the form of `x-acl-resource-groups`, which
   the front reads at the other doors. So the list is what follows the last blank of the text, whatever a group is called.
-- **18456 stays the last error**, so a client that came to the node by itself sees a failed login as before, with the reason in front of it.
-- **The state** of 40501 tells a full node from the other cases. The number stays: a client without a front tries again, as it does today.
+- **18456 stays the last error**: a client that came to the node by itself has a failed login as before, with the reason in front of it.
+- **The state** of 40501 tells a full node from the other cases. The number stays the one that libraries with a retry policy know as passing.
 - A list too long for the text of an error ends after the last name that fits, and the log says so.
 
 A sign-in that ends so counts in `failed_logins`, as `BUSY` does today. A front passes these errors on when it gives up.
@@ -93,7 +93,8 @@ In the door test (`test/cpp/test_door.cpp`), with the toy platform:
 - an exception and an unknown value are a bare 18456, and `why` is in the log and not in the answer;
 - the same with a token instead of a password.
 
-By hand: what `sqlcmd`, ODBC and a linked server show for 50100 followed by 18456. duckdb-acl tests its own answers, hugr-platform its front.
+By hand (2026-12-27): `sqlcmd` over ODBC 18 shows 50100 only, go-mssqldb both errors, FreeTDS 50100 and a linked server 18456. All four end at once
+and do not try again, neither after 50100 nor after 40501. duckdb-acl tests its own answers, hugr-platform its front.
 
 ## Alternatives considered
 

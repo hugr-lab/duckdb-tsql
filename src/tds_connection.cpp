@@ -29,6 +29,23 @@ const TdsBytes &ServerCollation() {
 	return COLLATION;
 }
 
+//! 14, as SQL Server has for a login that failed
+constexpr uint8_t REFUSED_SEVERITY = 14;
+
+//! For a program too: after the last blank the names, joined by commas and percent-encoded, so neither is inside of
+//! one. `told` of them fit, from the first on
+string OtherGroupText(const vector<string> &groups, idx_t &told) {
+	string result = TdsError::OTHER_GROUP_TEXT;
+	for (told = 0; told < groups.size(); told++) {
+		auto name = (told > 0 ? "," : "") + StringUtil::URLEncode(groups[told]);
+		if (result.size() + name.size() > TdsWriter::MAX_MESSAGE_UNITS) {
+			break;
+		}
+		result += name;
+	}
+	return result;
+}
+
 } // namespace
 
 TdsDoorServices::TdsDoorServices(shared_ptr<TdsReferences> references_p, shared_ptr<TdsCertificate> certificate_p)
@@ -100,12 +117,16 @@ TdsBytes TdsConnection::ReadLoginMessage(TdsPacketType expected, idx_t limit) {
 	}
 }
 
-void TdsConnection::Refuse(uint32_t number, const string &text, const string &reason) {
+void TdsConnection::Refuse(uint32_t number, const string &text, const string &reason, uint8_t state) {
+	TdsWriter errors;
+	errors.WriteError(number, number == TdsError::BUSY ? 17 : REFUSED_SEVERITY, text, state);
+	Refuse(errors, reason);
+}
+
+void TdsConnection::Refuse(TdsWriter &errors, const string &reason) {
 	services.meters->failed_logins++;
-	TdsWriter answer;
-	answer.WriteError(number, number == TdsError::BUSY ? 17 : 14, text);
-	answer.WriteDone(TDS_DONE_ERROR);
-	SendMessage(answer.bytes);
+	errors.WriteDone(TDS_DONE_ERROR);
+	SendMessage(errors.bytes);
 	throw TdsDisconnect(reason);
 }
 
@@ -217,8 +238,9 @@ shared_ptr<TdsPlatformLink> TdsConnection::Authenticate(const TdsLogin &login, c
 	const auto &credential = login.federated ? login.token : login.password;
 	const TdsPlatformLogin client {kind, login.user, credential, login.database, login.application, address, deadline};
 	shared_ptr<TdsPlatformLink> link;
+	vector<string> groups;
 	string why;
-	const auto answer = TdsPlatformLink::Open(*services.platform, client, lane_context.log, link, why);
+	const auto answer = TdsPlatformLink::Open(*services.platform, client, lane_context.log, link, groups, why);
 	// throws when the platform took longer than the login may
 	channel.Socket().NextWait();
 	switch (answer) {
@@ -226,6 +248,21 @@ shared_ptr<TdsPlatformLink> TdsConnection::Authenticate(const TdsLogin &login, c
 		return link;
 	case TdsSignIn::BUSY:
 		Refuse(TdsError::BUSY, TdsError::BUSY_TEXT, who + "the platform is busy: " + why);
+	case TdsSignIn::NO_ROOM:
+		Refuse(TdsError::BUSY, TdsError::BUSY_TEXT, who + "this node has no room: " + why, TdsError::NO_ROOM_STATE);
+	case TdsSignIn::OTHER_GROUP: {
+		idx_t told = 0;
+		auto text = OtherGroupText(groups, told);
+		TdsWriter errors;
+		if (told > 0) {
+			errors.WriteError(TdsError::OTHER_GROUP, REFUSED_SEVERITY, text);
+		}
+		// last, as a client that came by itself expects it
+		errors.WriteError(18456, REFUSED_SEVERITY, refusal);
+		auto cut =
+		    told < groups.size() ? " (told " + to_string(told) + " of " + to_string(groups.size()) + " groups)" : "";
+		Refuse(errors, who + "it belongs to another resource group" + cut + ": " + why);
+	}
 	default:
 		Refuse(18456, refusal, who + "the platform refused it: " + why);
 	}
