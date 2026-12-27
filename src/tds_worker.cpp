@@ -34,6 +34,8 @@ constexpr uint8_t ENVIRONMENT_RESET = 18;
 constexpr uint8_t ISOLATION_SERIALIZABLE = 4;
 //! The error of an answer that ends because the platform wants the place
 constexpr uint32_t CUT_SHORT = 50000;
+//! The platform refused a statement, and running the request again would not be safe
+constexpr uint32_t REFUSED_LATE = 50000;
 
 struct SqlServerError {
 	uint32_t number;
@@ -525,11 +527,11 @@ TdsWorker::Done TdsWorker::RunInSession(TdsRequest &request, TdsAnswer &answer) 
 		TellCut(answer);
 		done = {TDS_DONE_ERROR, COMMAND_NONE, 0};
 	}
-	used.outcome = answer.CancelledByClient() ? TdsOutcome::CANCELLED
-	               : ticket.cut               ? TdsOutcome::YIELDED
-	               : refused                  ? TdsOutcome::REFUSED
-	               : used.error != 0          ? TdsOutcome::FAILED
-	                                          : TdsOutcome::COMPLETE;
+	used.outcome = answer.CancelledByClient()  ? TdsOutcome::CANCELLED
+	               : ticket.cut                ? TdsOutcome::YIELDED
+	               : refused || ticket.refused ? TdsOutcome::REFUSED
+	               : used.error != 0           ? TdsOutcome::FAILED
+	                                           : TdsOutcome::COMPLETE;
 	used.unread = std::chrono::microseconds(ticket.reading.waited);
 	// they leave with the last token
 	used.bytes_out += answer.tokens.bytes.size();
@@ -845,7 +847,7 @@ TdsWorker::Done TdsWorker::Statements(const string &text, const vector<parser::T
 	if (token == TdsDone::IN_PROCEDURE) {
 		scope_of_text = make_uniq<CallScope>(*this, answer, sets);
 	}
-	for (idx_t i = 0; i < statements.size() && !answer.Cancelled(); i++) {
+	for (idx_t i = 0; i < statements.size() && !answer.Cancelled() && !answer.ticket->refused; i++) {
 		if (i > 0) {
 			answer.tokens.WriteDone(done.status | TDS_DONE_MORE, done.command, done.rows, done.token);
 			answer.Flush();
@@ -862,6 +864,8 @@ TdsWorker::Done TdsWorker::Statements(const string &text, const vector<parser::T
 			WithText(text, [&] { done = Statement(std::move(statements[i]), written[i], values, answer); });
 			done.token = token;
 		}
+		// SET and USE may be done twice
+		answer.ticket->worked = answer.ticket->worked || written[i].type != StatementType::SET_STATEMENT;
 		if (LostTransaction()) {
 			break;
 		}
@@ -941,6 +945,7 @@ TdsWorker::Done TdsWorker::Execute(Place &place, StatementType type, bool begins
 	if (answer.Cancelled()) {
 		return Done();
 	}
+	CheckRefused(duck, *result, *answer.ticket);
 	result->ThrowIfError();
 	if (type == StatementType::SET_STATEMENT) {
 		// what a platform runs in its place may answer with rows
@@ -949,6 +954,21 @@ TdsWorker::Done TdsWorker::Execute(Place &place, StatementType type, bool begins
 		return Done {0, CommandOf(type), 0};
 	}
 	return Rows(place, query, run, std::move(result), type, answer);
+}
+
+void TdsWorker::CheckRefused(const TdsDuckConnection &duck, const QueryResult &result, TdsRequestTicket &ticket) const {
+	if (!ticket.refused) {
+		return;
+	}
+	if (!result.HasError()) {
+		// it ran all the same
+		ticket.refused = false;
+		return;
+	}
+	// a library runs the whole request again after BUSY
+	const bool again = !ticket.worked && !duck.Doomed();
+	throw TdsError(again ? TdsError::BUSY : REFUSED_LATE,
+	               ticket.refusal.empty() ? TdsError::BUSY_TEXT : ticket.refusal);
 }
 
 TdsWorker::Done TdsWorker::Rows(Place &place, Running &query, TdsPlatformRun &run, unique_ptr<QueryResult> result,

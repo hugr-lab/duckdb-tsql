@@ -6,7 +6,7 @@
 
 ## Summary
 
-Version 5 of the contract with a platform (`tds_platform.hpp`). The door tells the platform which request runs on which DuckDB connection, so that
+Versions 5 and 6 of the contract with a platform (`tds_platform.hpp`). The door tells the platform which request runs on which DuckDB connection, so that
 the platform can hold a statement back once DuckDB has planned it and its memory is known. A request says whether it was cancelled, and takes the
 time of such a wait into its numbers. A platform may refuse that a door starts.
 
@@ -74,6 +74,23 @@ class TdsTicket {
 `TdsUsed::first_row` becomes the time to the first row **without** the time in the queue. Until now it contained it, and with a wait before a later statement of
 a batch nobody could subtract it any more.
 
+### A refusal in a run
+
+Added with version 6. A platform whose queue is full refuses a planned statement by an exception from the hook, and the client got error 50000.
+
+```cpp
+class TdsTicket {
+	//! Only on the thread of the run: the queue has no place for the planned statement, which must fail now
+	virtual void Refuse(const string &why) = 0;
+```
+
+- The platform calls it in the hook and throws. The client gets `why`, not the text of the exception, and nothing else of the request runs, as after
+  a refusal of `Admit`. The outcome is `REFUSED`. When the statement does not fail, the call counts for nothing.
+- The error is 40501, class 17, after which libraries run the request again by themselves. It is 50000 when that would not be safe: a
+  statement other than `SET` or `USE` of the same request is done already, or the open transaction is lost.
+- Whether the transaction lives on is decided by the type of the exception (`Exception::InvalidatesTransaction` in DuckDB): `RESOURCE_IN_USE` leaves it alive,
+  `INVALID_INPUT` and `INTERRUPT` do not.
+
 ### The start of a door
 
 ```cpp
@@ -93,7 +110,7 @@ class TdsPlatform {
 
 ### The version
 
-`TdsPlatformContract::VERSION` becomes 5. `DoorStarts` has another signature and the ticket new functions, so a platform of version 4 is refused as
+`TdsPlatformContract::VERSION` becomes 5, and 6 with `Refuse`. `DoorStarts` has another signature and the ticket new functions, so a platform of version 4 is refused as
 any other version is: `tsql_serve` ends with an error that names both. There is no release with version 4, and duckdb-acl compiles tsql in.
 
 ## Enforcement & security
@@ -122,6 +139,8 @@ In the door test (`test/cpp/test_door.cpp`), with a toy platform that sets a hoo
 - a rollback in one MARS session ends the wait of another in the same transaction;
 - `BesideAnother()` of a request that has its place turns true when a second one gets one, and false when that one is gone;
 - a wait of a known length is in `queued` and not in `first_row`, in the first and in a later statement;
+- a refusal in a run: 40501 for a batch, a call and a prepared statement, 50000 after another statement and in a transaction that is lost, nothing
+  runs after it, and the transaction can go on and commit;
 - `DoorStarts` that refuses and that throws: the error of `tsql_serve`, no door in `tsql_doors()`, the same port can be served right after;
 - the same under ASan and TSan.
 
@@ -138,9 +157,12 @@ The speed of short queries over a door without a platform is measured before and
 - **A call that decides each statement of a text** before it runs: not needed. duckdb-acl refuses texts of several statements for now, and later makes one
   statement of them.
 
+- **An entry in the exception's `ExtraInfo`** for a refusal: a name that both sides have to agree on, beside the contract.
+
 ## Steps
 
-One pull request: the contract, the door, the tests, the header's rules and the page [Embedding](../../website/docs/embedding.md).
+1. The contract, the door, the tests, the header's rules and the page [Embedding](../../website/docs/embedding.md).
+2. The refusal in a run.
 
 ## Follow-ups
 

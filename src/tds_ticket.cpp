@@ -161,6 +161,11 @@ void TdsRequestTicket::Waited(std::chrono::microseconds time) {
 	used.queued += MaxValue(time, std::chrono::microseconds(0));
 }
 
+void TdsRequestTicket::Refuse(const string &why) {
+	refused = true;
+	refusal = why;
+}
+
 void TdsRequestTicket::Wait(std::chrono::milliseconds time) {
 	std::unique_lock<mutex> guard(wake_lock);
 	if (time.count() > 0) {

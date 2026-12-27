@@ -126,6 +126,8 @@ private:
 	//! Runs a part of the request. An exception becomes an error of the answer, and its number is the result
 	uint32_t Try(TdsAnswer &answer, const std::function<void()> &run);
 	void CheckDoomed(const TdsDuckConnection &duck) const;
+	//! An error when the platform refused the statement that failed
+	void CheckRefused(const TdsDuckConnection &duck, const QueryResult &result, TdsRequestTicket &ticket) const;
 	void Reset(bool keep_transaction, TdsAnswer &answer);
 	//! Every statement of the text with an answer of its own; the last one's DONE is the result
 	Done Statements(const string &text, const vector<parser::TsqlVariable> &variables, const TdsValues &values,
