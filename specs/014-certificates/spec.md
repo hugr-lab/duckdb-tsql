@@ -64,11 +64,11 @@ CREATE OR REPLACE SECRET door (...);   -- the renewed one
 ```cpp
 //! A door for the platform: what it does, and its certificate. It may be kept after the door stopped
 class TdsDoorControl : public TdsDoorView {
-	//! As tsql_serve got them, empty when the certificate comes from a secret
+	//! As tsql_serve got them, file:// and https:// too; empty when the certificate comes from a secret
 	virtual const string &CertificatePath() const = 0;
 	virtual const string &KeyPath() const = 0;
 	//! PEM texts; the certificate with its chain. New connections get the pair. False with a reason, and the old one stays: the
-	//! pair does not fit, or the door stopped. From any thread, also before the door opened. Throws nothing
+	//! pair does not fit, or the door stopped. From any thread, also inside of DoorStarts. Throws nothing
 	virtual bool UseCertificate(const string &certificate, const string &key, string &why) = 0;
 };
 
@@ -77,7 +77,8 @@ class TdsPlatform {
 	//! The door is closed and its clients are gone. Once for each door that DoorStarts let start
 	virtual void DoorStopped(const shared_ptr<TdsDoorControl> &door) {
 	}
-	//! Whether the platform follows the files of a door's certificate. Then the door does not
+	//! Whether the platform follows the files of a door's certificate. Then the door does not. Asked once for each door,
+	//! before its DoorStarts
 	virtual bool FollowsCertificates() {
 		return false;
 	}
@@ -88,9 +89,12 @@ class TdsPlatform {
   doors have. duckdb-acl hands `UseCertificate` to its `DoorCertificateWatcher` as the call that applies a pair. Under any other platform
   the door follows its files itself, so nobody loses it by not knowing of this call. A secret is followed by the door in any case.
 - **The paths** let the platform set its follower up in `DoorStarts`, whoever called `tsql_serve`.
+- **A platform that follows begins in `DoorStarts`**: it reads the files and calls `UseCertificate` with what it read. The files may have changed since
+  the door read them, and a follower that starts from the new content would take it for the one in use.
 - **`UseCertificate` takes one lock, that of the pointer**, which is never held while the door calls the platform. So a platform may wait for its follower's
   thread inside `DoorStopped`. After the door stopped the call answers false.
-- **`DoorStopped`** comes from a thread of the door, without the lock of `tsql_serve`. It also comes when the database is closed.
+- **`DoorStopped`** comes from a thread of the door and waits for no lock of `tsql_serve`. It also comes when the database is closed. When the
+  door did not open after all, since the system gave it no thread, it comes from the thread of `tsql_serve`, before the error.
 - The control object holds neither the database nor the door, like the view until now.
 
 ### What is seen
@@ -126,8 +130,9 @@ In the door test, with a CA and pairs made by the test; the client reads the ser
   between its two writes is not reported; no key in the log;
 - after `enable_external_access = false`; with the interval 0 nothing changes;
 - a secret: replaced, dropped, of another type, a pair that does not fit; the key is redacted;
-- a platform that follows: the door reads no file, `UseCertificate` before the door opened, with a bad pair, from another thread while clients sign
-  in, while the door stops and after it; `DoorStopped` once, also when it waits for the follower's thread; a platform that does not follow;
+- a platform that follows: the door reads no file, `UseCertificate` inside of `DoorStarts` after the files changed, with a bad pair, from another thread while clients sign
+  in, while the door stops and after it; `DoorStopped` once, also when it waits for the follower's thread and when
+  the door did not open; a platform that does not follow;
 - the same under ASan and TSan.
 
 By hand: go-mssqldb and ODBC with a checked certificate over a renewal, and duckdb-acl's own e2e with cert-manager's layout.
