@@ -2009,7 +2009,7 @@ static void TestMemory() {
 		Client client(server.port);
 		client.SignIn();
 		client.SendBatch("QUACK SELECT repeat('x', 50000000) AS x");
-		Check(Holds(server, 50 * mb, 180 * mb), "a large value is counted");
+		Check(Holds(server, 100 * mb, 180 * mb), "a large value is counted, as DuckDB's and as encoded");
 	}
 	Check(Holds(server, -slack, slack), "nothing is left of a large value");
 	{

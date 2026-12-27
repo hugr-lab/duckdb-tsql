@@ -2,13 +2,16 @@
 
 #include "duckdb.hpp"
 
+#include "mssql_memory_hook.hpp"
+
 #include <stdexcept>
 
 namespace duckdb {
 namespace tsql {
 namespace door {
 
-using TdsBytes = vector<uint8_t>;
+//! What mssql-extension's encoders write into. The memory is the hook's it is made with, or the heap's without one
+using TdsBytes = mssql::HookedBuffer;
 
 //! The connection is over. The text is for the log, never for the client
 class TdsDisconnect : public std::runtime_error {
@@ -106,6 +109,12 @@ private:
 
 //! Writes the tokens of an answer
 class TdsWriter {
+public:
+	TdsWriter() = default;
+	//! `memory` has to outlive this
+	explicit TdsWriter(mssql::MemoryHook &memory) : bytes(&memory) {
+	}
+
 public:
 	TdsBytes bytes;
 

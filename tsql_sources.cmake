@@ -64,6 +64,8 @@ set(TSQL_CODEC_SOURCES
     copy/bcp_writer.cpp
     copy/target_resolver.cpp
     dml/insert/mssql_value_serializer.cpp
+    mssql_counted_bytes.cpp
+    mssql_pooled_memory.cpp
     tds/encoding/bcp_row_encoder.cpp
     tds/encoding/datetime_encoding.cpp
     tds/encoding/decimal_encoding.cpp

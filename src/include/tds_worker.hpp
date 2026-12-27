@@ -16,13 +16,15 @@ namespace door {
 //! Where a request writes its answer. The worker does not know how the bytes travel
 class TdsAnswer {
 public:
+	explicit TdsAnswer(shared_ptr<TdsMemory> memory_p) : memory(std::move(memory_p)), tokens(*memory) {
+	}
 	virtual ~TdsAnswer() = default;
 
 public:
-	//! Tokens not sent yet
+	//! Counts the tokens
+	const shared_ptr<TdsMemory> memory;
+	//! Not sent yet
 	TdsWriter tokens;
-	//! Counts them
-	TdsCharge charge;
 	//! The request this answers
 	shared_ptr<TdsRequestTicket> ticket;
 

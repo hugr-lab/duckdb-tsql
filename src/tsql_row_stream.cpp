@@ -28,7 +28,6 @@ constexpr std::array<uint8_t, 5> UTF8_COLLATION_BYTES = {{0x09, 0x04, 0x00, 0x26
 //! char(n), nchar(n) and binary(n) beside the types of a changing length, which the codecs write
 constexpr uint8_t TOKEN_CHAR = 0xAF;
 constexpr uint8_t TOKEN_NCHAR = 0xEF;
-constexpr uint8_t TOKEN_NVARCHAR = 0xE7;
 constexpr uint8_t TOKEN_BINARY = 0xAD;
 
 LogicalType SentType(const LogicalType &type) {
@@ -87,7 +86,7 @@ LogicalType SentType(const LogicalType &type) {
 	}
 }
 
-void WriteName(const string &name, vector<uint8_t> &out) {
+void WriteName(const string &name, mssql::HookedBuffer &out) {
 	auto text = tds::encoding::Utf16LEEncode(name);
 	idx_t units = MinValue<idx_t>(text.size() / 2, MAX_NAME_UNITS);
 	if (units < text.size() / 2 && (text[units * 2 - 1] & 0xFC) == 0xD8) {
@@ -116,6 +115,11 @@ struct TdsRowStream::Columns {
 	vector<mssql::BCPColumnMetadata> metadata;
 	//! What the client is told. A row is written the same way
 	vector<uint8_t> tokens;
+	//! The columns whose values have no fixed width, and where they are in a chunk
+	vector<mssql::BCPColumnMetadata> varying;
+	vector<int32_t> varying_from;
+	//! What the others take in a row
+	idx_t fixed_bytes = 0;
 };
 
 TdsRowStream::TdsRowStream(const vector<LogicalType> &types, const vector<string> &names, bool utf8)
@@ -145,6 +149,17 @@ TdsRowStream::TdsRowStream(const vector<LogicalType> &types, const vector<string
 		columns->tokens.push_back(token);
 		columns->metadata.push_back(std::move(described[0]));
 	}
+	vector<mssql::BCPColumnMetadata> fixed;
+	for (idx_t i = 0; i < types.size(); i++) {
+		auto &column = columns->metadata[i];
+		if (column.IsSqlVariant() || column.IsPLPType() || column.IsVariableLengthUSHORT()) {
+			columns->varying.push_back(column);
+			columns->varying_from.push_back(UnsafeNumericCast<int32_t>(i));
+		} else {
+			fixed.push_back(column);
+		}
+	}
+	columns->fixed_bytes = tds::encoding::BCPRowEncoder::CapacityFor(0, 0, 1, fixed);
 }
 
 TdsRowStream::~TdsRowStream() {
@@ -167,7 +182,7 @@ TdsCollation TdsRowStream::Collation() {
 	return {UTF8_COLLATION, id};
 }
 
-void TdsRowStream::WriteHeader(vector<uint8_t> &out) const {
+void TdsRowStream::WriteHeader(mssql::HookedBuffer &out) const {
 	auto &metadata = columns->metadata;
 	out.push_back(TOKEN_COLMETADATA);
 	out.push_back(UnsafeNumericCast<uint8_t>(metadata.size() & 0xFF));
@@ -185,47 +200,24 @@ void TdsRowStream::WriteHeader(vector<uint8_t> &out) const {
 	}
 }
 
-TdsRowPiece TdsRowStream::RowsThatFit(const DataChunk &chunk, idx_t from, idx_t size) const {
-	struct Text {
-		VectorIterator<string_t> values;
-		//! UTF-16 takes two bytes for a letter
-		idx_t factor;
-	};
-	vector<unique_ptr<Text>> texts;
-	// as the encoder estimates a row: it takes that much memory whatever the values are
-	idx_t width = 1;
-	for (idx_t i = 0; i < chunk.data.size(); i++) {
-		auto &column = columns->metadata[i];
-		if (column.IsSqlVariant()) {
-			width += 4 + 2 + 7 + 16;
-		} else if (column.IsPLPType()) {
-			width += 8 + 4 + 64 + 4;
-		} else if (column.IsVariableLengthUSHORT()) {
-			width += 2 + MinValue<idx_t>(column.max_length, 64);
-		} else {
-			width += 1 + column.max_length;
-		}
-		if (chunk.data[i].GetType().InternalType() == PhysicalType::VARCHAR) {
-			const auto token = columns->tokens[i];
-			const idx_t factor = token == TOKEN_NVARCHAR || token == TOKEN_NCHAR ? 2 : 1;
-			texts.push_back(unique_ptr<Text>(new Text {VectorIterator<string_t>(chunk.data[i]), factor}));
-		}
+void TdsRowStream::Measure(DataChunk &chunk) {
+	tds::encoding::BCPRowEncoder::EstimateRowBytes(chunk, columns->varying, &columns->varying_from, row_bytes);
+	for (auto &bytes : row_bytes) {
+		bytes += columns->fixed_bytes;
 	}
+}
+
+TdsRowPiece TdsRowStream::RowsThatFit(idx_t from, idx_t size) const {
 	TdsRowPiece piece;
-	for (idx_t row = from; row < chunk.size() && piece.bytes < size; row++) {
-		auto bytes = width;
-		for (auto &text : texts) {
-			auto entry = text->values[row];
-			bytes += entry.IsValid() ? entry.GetValue().GetSize() * text->factor : 0;
-		}
-		piece.oversized = piece.oversized || bytes > size;
-		piece.bytes += bytes;
+	for (idx_t row = from; row < row_bytes.size() && piece.bytes < size; row++) {
+		piece.oversized = piece.oversized || row_bytes[row] > size;
+		piece.bytes += row_bytes[row];
 		piece.count++;
 	}
 	return piece;
 }
 
-void TdsRowStream::WriteRows(DataChunk &chunk, vector<uint8_t> &out, Allocator &allocator) {
+void TdsRowStream::WriteRows(DataChunk &chunk, mssql::HookedBuffer &out, Allocator &allocator) {
 	if (chunk.size() == 0) {
 		return;
 	}
@@ -255,7 +247,8 @@ void TdsRowStream::WriteRows(DataChunk &chunk, vector<uint8_t> &out, Allocator &
 	}
 	const auto size_before = out.size();
 	try {
-		tds::encoding::BCPRowEncoder::EncodeChunk(out, needs_cast ? converted : chunk, columns->metadata);
+		tds::encoding::BCPRowEncoder::EncodeChunk(out, needs_cast ? converted : chunk, columns->metadata, nullptr,
+		                                          out.capacity());
 	} catch (...) {
 		out.resize(size_before);
 		throw;

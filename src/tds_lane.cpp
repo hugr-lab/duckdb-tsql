@@ -48,21 +48,19 @@ bool AppendTdsPacket(const TdsBytes &body, idx_t &position, bool last, idx_t pac
 
 class TdsLane::Answer : public TdsAnswer {
 public:
-	Answer(TdsLane &lane_p, shared_ptr<TdsRequestTicket> ticket_p) : lane(lane_p), block(lane_p.Memory()) {
+	Answer(TdsLane &lane_p, shared_ptr<TdsRequestTicket> ticket_p)
+	    : TdsAnswer(lane_p.Memory()), lane(lane_p), block(lane_p.Memory()) {
 		ticket = std::move(ticket_p);
-		charge = TdsCharge(lane_p.Memory());
 	}
 
 	void Flush() override {
 		if (tokens.bytes.size() >= lane.context.sizes.send_buffer) {
-			charge.Set(tokens.bytes.capacity());
 			lane.Send(tokens.bytes, false, packet_id, block, *ticket);
 			if (tokens.bytes.capacity() / 2 > PieceSize()) {
 				// one value was that large, and the next ones need not be
 				TdsBytes(tokens.bytes).swap(tokens.bytes);
 			}
 		}
-		charge.Set(tokens.bytes.capacity());
 	}
 
 	idx_t PieceSize() const override {

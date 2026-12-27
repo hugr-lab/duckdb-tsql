@@ -1,7 +1,6 @@
 #include "catalog/mssql_catalog.hpp"
 #include "catalog/mssql_table_options.hpp"
 #include "connection/mssql_settings.hpp"
-#include "mssql_reserved_bytes.hpp"
 #include "query/mssql_simple_query.hpp"
 #include "query/mssql_sql_params.hpp"
 #include "tds/tds_connection.hpp"
@@ -53,11 +52,6 @@ bool TdsSocket::Send(const uint8_t *, size_t) {
 }
 } // namespace tds
 namespace mssql {
-void ReservedBytes::Hold(uint64_t) {
-	Unused();
-}
-ReservedBytes::~ReservedBytes() {
-}
 tds::Request BuildExecuteSqlRequest(const std::string &, const std::string &,
                                     const std::vector<std::pair<std::string, std::string>> &) {
 	Unused();
