@@ -47,6 +47,18 @@ TdsDoorNumbers TdsDoorMeters::Read() const {
 	return result;
 }
 
+bool TdsDoorMeters::UseCertificate(const string &pem, const string &key, string &why) {
+	const auto fault = certificate->Use(pem, key);
+	if (fault == TdsPairFault::NONE) {
+		return true;
+	}
+	if (fault != TdsPairFault::STOPPED) {
+		certificate->Note(fault);
+	}
+	why = TdsFaultText(fault);
+	return false;
+}
+
 //===--------------------------------------------------------------------===//
 // Request
 //===--------------------------------------------------------------------===//

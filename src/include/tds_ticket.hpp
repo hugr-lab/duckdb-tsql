@@ -14,12 +14,15 @@ namespace door {
 class TdsWorker;
 
 //! What a door counts. Its requests hold it, so it may outlive the door and the database
-class TdsDoorMeters : public TdsDoorView {
+class TdsDoorMeters : public TdsDoorControl {
 public:
 	TdsDoorMeters(shared_ptr<TdsMemory> database, shared_ptr<TdsCertificate> certificate);
 
 	//! Set before anyone else sees this
 	string address;
+	//! As tsql_serve got them, empty with a secret
+	string certificate_path;
+	string key_path;
 	//! Everything the door holds
 	const shared_ptr<TdsMemory> memory;
 	const shared_ptr<TdsCertificate> certificate;
@@ -39,6 +42,13 @@ public:
 
 public:
 	TdsDoorNumbers Read() const override;
+	const string &CertificatePath() const override {
+		return certificate_path;
+	}
+	const string &KeyPath() const override {
+		return key_path;
+	}
+	bool UseCertificate(const string &certificate, const string &key, string &why) override;
 };
 
 //! One request: what it did, and its place in the platform's queue

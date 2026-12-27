@@ -57,9 +57,11 @@ public:
 		services.platform = std::move(platform);
 	}
 
-	//! Set before Start
-	void SetAddress(const string &address) {
+	//! Set before Start. The paths are empty with a secret
+	void Describe(const string &address, const string &certificate_path, const string &key_path) {
 		services.meters->address = address;
+		services.meters->certificate_path = certificate_path;
+		services.meters->key_path = key_path;
 	}
 	//! Set before Start: where the certificate came from, to look there again
 	void Follow(TdsCertificateFollower::source_t source, const TdsPemPair &served, std::chrono::seconds interval) {
@@ -83,7 +85,13 @@ public:
 	//! An exception when the platform does not want it
 	void Start() {
 		if (services.platform) {
-			AskDoorStarts(*services.platform, services.meters);
+			try {
+				AskDoorStarts(*services.platform, services.meters);
+			} catch (std::exception &) {
+				End();
+				throw;
+			}
+			platform_knows = true;
 		}
 		services.meters->open = true;
 		auto self = shared_from_this();
@@ -175,6 +183,9 @@ private:
 		}
 		services.certificate->Close();
 		services.meters->open = false;
+		if (platform_knows) {
+			TellDoorStopped(*services.platform, services.meters);
+		}
 	}
 
 	void CheckPlatform() {
@@ -229,6 +240,8 @@ private:
 	unique_ptr<TdsListener> listener;
 	//! Null when nobody has to look for a renewed certificate, or a platform does
 	unique_ptr<TdsCertificateFollower> follower;
+	//! It let the door start, and has to hear of its end
+	bool platform_knows = false;
 	const uint16_t port;
 	const idx_t max_connections;
 	//! For the listening thread to change the list and for others to read it
@@ -520,6 +533,8 @@ void ServeFunction(ClientContext &context, TableFunctionInput &input, DataChunk 
 	if (!platform) {
 		LoadTsqlLogins(context);
 	}
+	// a secret is the door's own to follow
+	const bool followed = platform && AskFollowsCertificates(*platform) && data.secret.empty();
 	auto doors = InstanceDoors::Get(context);
 	lock_guard<mutex> guard(doors->lock);
 	auto address = data.address;
@@ -539,9 +554,9 @@ void ServeFunction(ClientContext &context, TableFunctionInput &input, DataChunk 
 	    address.port, DoorSetting(context, MAX_CONNECTIONS_SETTING), DoorSetting(context, LOGIN_TIMEOUT_SETTING),
 	    DoorSetting(context, TOKEN_TIMEOUT_SETTING), sizes);
 	address.port = door->Port();
-	door->SetAddress(address.ToString());
+	door->Describe(address.ToString(), data.certificate, data.key);
 	const std::chrono::seconds interval(DoorSetting(context, CERTIFICATE_REFRESH_SETTING));
-	if (interval.count() > 0) {
+	if (!followed && interval.count() > 0) {
 		if (auto source = CertificateSource(context, data, doors->references)) {
 			door->Follow(std::move(source), pair, interval);
 		}

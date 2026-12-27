@@ -1,6 +1,6 @@
 # Spec 014: a door takes a renewed certificate
 
-- **Status**: accepted
+- **Status**: implemented
 - **Date**: 2026-12-27
 - **Author**: hugr lab
 
@@ -95,6 +95,7 @@ class TdsPlatform {
   thread inside `DoorStopped`. After the door stopped the call answers false.
 - **`DoorStopped`** comes from a thread of the door and waits for no lock of `tsql_serve`. It also comes when the database is closed. When the
   door did not open after all, since the system gave it no thread, it comes from the thread of `tsql_serve`, before the error.
+- In `DoorStopped` the platform may not use the database, which may be closing.
 - The control object holds neither the database nor the door, like the view until now.
 
 ### What is seen
@@ -135,7 +136,8 @@ In the door test, with a CA and pairs made by the test; the client reads the ser
   the door did not open; a platform that does not follow;
 - the same under ASan and TSan.
 
-By hand: go-mssqldb and ODBC with a checked certificate over a renewal, and duckdb-acl's own e2e with cert-manager's layout.
+By hand, 2026-12-27: go-mssqldb with a checked certificate over a renewal, with TDS 7.4 and TDS 8; one of an unknown authority was refused by the
+client, open connections went on. Still to do: ODBC in the same way, and duckdb-acl's own e2e with cert-manager's layout.
 
 ## Alternatives considered
 

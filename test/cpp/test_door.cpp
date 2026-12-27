@@ -3188,7 +3188,13 @@ struct ToyPlatform : public TdsPlatform {
 	vector<shared_ptr<TdsTicket>> left;
 	//! Without what is no request
 	vector<TdsUsed> used;
-	vector<shared_ptr<const TdsDoorView>> doors;
+	vector<shared_ptr<TdsDoorControl>> doors;
+	//! Doors that stopped, as many times as it heard of it
+	vector<shared_ptr<TdsDoorControl>> stopped;
+	bool follows = false;
+	//! What to do with a door that starts and with one that stopped
+	std::function<void(TdsDoorControl &)> at_start;
+	std::function<void(TdsDoorControl &)> at_stop;
 	//! What it says to a door that starts
 	atomic<bool> no_door {false};
 	atomic<bool> door_throws {false};
@@ -3265,7 +3271,24 @@ struct ToyPlatform : public TdsPlatform {
 		}
 		return !source.resource.empty();
 	}
-	bool DoorStarts(const shared_ptr<const TdsDoorView> &door, string &why) override {
+	bool FollowsCertificates() override {
+		return follows;
+	}
+	void DoorStopped(const shared_ptr<TdsDoorControl> &door) override {
+		if (door->Read().open) {
+			Wrong("a door that stopped is open");
+		}
+		if (at_stop) {
+			at_stop(*door);
+		}
+		lock_guard<mutex> guard(lock);
+		stopped.push_back(door);
+	}
+	idx_t Stopped() {
+		lock_guard<mutex> guard(lock);
+		return stopped.size();
+	}
+	bool DoorStarts(const shared_ptr<TdsDoorControl> &door, string &why) override {
 		auto numbers = door->Read();
 		if (numbers.open || StringUtil::EndsWith(numbers.address, ":0")) {
 			Wrong("a door that starts: " + numbers.address);
@@ -3276,6 +3299,9 @@ struct ToyPlatform : public TdsPlatform {
 		if (no_door) {
 			why = "toy: not here";
 			return false;
+		}
+		if (at_start) {
+			at_start(*door);
 		}
 		lock_guard<mutex> guard(lock);
 		doors.push_back(door);
@@ -4857,12 +4883,108 @@ static void TestCertificateSecret() {
 	Check(Becomes([&] { return instance.expired(); }) && HangsUp(idle), "it does not keep a closed database open");
 }
 
+static void TestPlatformCertificate() {
+	const string cert = "tsql_door_test_renewed.pem";
+	const string key = "tsql_door_test_renewed_key.pem";
+	const TestPair first(1);
+	const TestPair second(2);
+	const TestPair third(3);
+	WriteText(cert, first.certificate);
+	WriteText(key, first.key);
+	auto toy = make_shared_ptr<ToyPlatform>();
+	toy->follows = true;
+	string why;
+	auto use = [&](TdsDoorControl &door, const TestPair &pair) {
+		return door.UseCertificate(pair.certificate, pair.key, why);
+	};
+	Server server("CALL enable_logging(level := 'warning'); SET GLOBAL tsql_certificate_refresh = 1",
+	              [&](DuckDB &db) { Register(db, toy); });
+	const string arguments = "cert := '" + cert + "', key := '" + key + "'";
+	// the files change while the door starts
+	toy->at_start = [&](TdsDoorControl &door) {
+		WriteText(cert, second.certificate);
+		WriteText(key, second.key);
+		if (door.CertificatePath() != cert || door.KeyPath() != key || !use(door, second)) {
+			toy->Wrong("inside of DoorStarts: " + why);
+		}
+	};
+	server.ServeWith(arguments);
+	toy->at_start = nullptr;
+	Check(ShownNumber(server.port) == 2 && ShownNumber(server.port, true) == 2, "the pair given while it started");
+	WriteText(cert, third.certificate);
+	WriteText(key, third.key);
+	std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+	Check(ShownNumber(server.port) == 2, "the door reads no file by itself");
+	auto door = toy->doors.back();
+	why.clear();
+	Check(!door->UseCertificate(third.certificate, second.key, why) &&
+	          why == "the key does not belong to the certificate",
+	      "a pair that does not fit: " + why);
+	Check(ShownNumber(server.port) == 2 && door->Read().certificate_error == "key_mismatch", "the old one stays");
+	Check(use(*door, third) && door->Read().certificate_error.empty() && ShownNumber(server.port) == 3, "the next one");
+	Check(Warnings(server, "") == 0, "the platform reports, not the door");
+
+	// its thread changes the certificate while clients sign in, and until the door stopped
+	atomic<bool> over {false};
+	atomic<idx_t> changes {0};
+	atomic<idx_t> refusals {0};
+	std::thread follower([&] {
+		string reason;
+		for (idx_t i = 0; !over; i++) {
+			auto &pair = i % 2 ? second : third;
+			(door->UseCertificate(pair.certificate, pair.key, reason) ? changes : refusals)++;
+		}
+	});
+	toy->at_stop = [&](TdsDoorControl &) {
+		Becomes([&] { return refusals > 0; });
+		over = true;
+		follower.join();
+	};
+	for (idx_t i = 0; i < 20; i++) {
+		auto number = ShownNumber(server.port, i % 2 == 1);
+		Check(number == 2 || number == 3, "one of the two");
+	}
+	server.Stop();
+	toy->at_stop = nullptr;
+	Check(over && changes > 1 && refusals > 0 && toy->Stopped() == 1 && toy->stopped[0] == door,
+	      "it heard once that the door stopped");
+	Check(!use(*door, third) && why == "the door stopped", "a door that stopped: " + why);
+
+	// a secret is the door's to follow
+	auto create = [&](const TestPair &pair) {
+		Run(*server.con, "CREATE OR REPLACE SECRET door (TYPE tsql_certificate, CERT '" + pair.certificate +
+		                     "', KEY '" + pair.key + "')");
+	};
+	create(first);
+	server.ServeWith("secret := 'door'");
+	Check(toy->doors.back()->CertificatePath().empty() && toy->doors.back()->KeyPath().empty(), "no paths");
+	create(second);
+	Check(Becomes([&] { return ShownNumber(server.port) == 2; }), "the secret was replaced");
+
+	// so are files, when the platform does not
+	toy->follows = false;
+	server.ServeWith(arguments);
+	Check(ShownNumber(server.port) == 3, "the files of now");
+	WriteText(cert, first.certificate);
+	WriteText(key, first.key);
+	Check(Becomes([&] { return ShownNumber(server.port) == 1; }), "a platform that follows nothing");
+
+	// the default door and the last two
+	server.con.reset();
+	server.db.reset();
+	Check(Becomes([&] { return toy->Stopped() == 4; }), "it hears of doors that the end of the database stops");
+	Check(toy->AllWrong().empty(), toy->AllWrong());
+	std::remove(cert.c_str());
+	std::remove(key.c_str());
+}
+
 static void TestDoorStarts() {
 	auto toy = make_shared_ptr<ToyPlatform>();
 	Server server("", [&](DuckDB &db) { Register(db, toy); });
 	Check(toy->doors.size() == 1 && toy->doors[0]->Read().open && toy->doors[0]->Read().address == server.address,
 	      "a door that the platform let start");
 	server.Stop();
+	Check(toy->Stopped() == 1, "it stopped");
 	const auto serve =
 	    "CALL tsql_serve('" + server.address + "', cert := '" + certificate_path + "', key := '" + key_path + "')";
 	auto refused = [&](const string &why) {
@@ -4878,6 +5000,27 @@ static void TestDoorStarts() {
 	toy->door_throws = true;
 	refused("toy: thrown at a door");
 	toy->door_throws = false;
+	Check(toy->Stopped() == 1, "a door that it did not let start does not stop");
+#ifdef __linux__
+	// the system gives no thread. Root has no such limit
+	if (getuid() != 0) {
+		rlimit limit;
+		getrlimit(RLIMIT_NPROC, &limit);
+		toy->at_start = [&](TdsDoorControl &) {
+			rlimit none = limit;
+			none.rlim_cur = 1;
+			setrlimit(RLIMIT_NPROC, &none);
+		};
+		toy->at_stop = [&](TdsDoorControl &) {
+			setrlimit(RLIMIT_NPROC, &limit);
+		};
+		refused("no thread for the door");
+		toy->at_start = nullptr;
+		toy->at_stop = nullptr;
+		Check(toy->Stopped() == 2 && toy->doors.size() == 2, "it hears that the door did not open");
+		toy->doors.pop_back();
+	}
+#endif
 	Run(*server.con, serve);
 	Client client(server.port);
 	client.SignIn();
@@ -5334,6 +5477,7 @@ int main(int argc, char **argv) {
 	                                                           {"follower", TestFollower},
 	                                                           {"certificates", TestCertificates},
 	                                                           {"certificate_secret", TestCertificateSecret},
+	                                                           {"platform_certificate", TestPlatformCertificate},
 	                                                           {"platform", TestPlatform},
 	                                                           {"queue", TestQueue},
 	                                                           {"runs", TestRuns},
