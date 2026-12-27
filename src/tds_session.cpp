@@ -374,14 +374,14 @@ void TdsSession::RenewTemporary() {
 void TdsSession::DropTemporary() {
 	// a table goes only after those that refer to it, so there may be several rounds of them
 	static constexpr const char *KINDS[] = {
-	    "SELECT 'VIEW ', view_name FROM duckdb_views() WHERE temporary AND NOT internal",
-	    "SELECT CASE function_type WHEN 'macro' THEN 'MACRO ' ELSE 'MACRO TABLE ' END, function_name "
+	    "SELECT 'VIEW ', schema_name, view_name FROM duckdb_views() WHERE temporary AND NOT internal",
+	    "SELECT CASE function_type WHEN 'macro' THEN 'MACRO ' ELSE 'MACRO TABLE ' END, schema_name, function_name "
 	    "FROM duckdb_functions() WHERE database_name = 'temp' AND NOT internal GROUP BY ALL",
-	    "SELECT 'TABLE ', table_name FROM duckdb_tables() WHERE temporary AND table_name NOT IN "
+	    "SELECT 'TABLE ', schema_name, table_name FROM duckdb_tables() WHERE temporary AND table_name NOT IN "
 	    "(SELECT referenced_table FROM duckdb_constraints() WHERE database_name = 'temp' "
 	    "AND referenced_table IS NOT NULL AND referenced_table <> table_name)",
-	    "SELECT 'SEQUENCE ', sequence_name FROM duckdb_sequences() WHERE temporary",
-	    "SELECT 'TYPE ', type_name FROM duckdb_types() WHERE database_name = 'temp' AND NOT internal"};
+	    "SELECT 'SEQUENCE ', schema_name, sequence_name FROM duckdb_sequences() WHERE temporary",
+	    "SELECT 'TYPE ', schema_name, type_name FROM duckdb_types() WHERE database_name = 'temp' AND NOT internal"};
 	auto &connection = *shared->connection;
 	TdsInternal internal(*shared);
 	for (auto &kind : KINDS) {
@@ -393,8 +393,10 @@ void TdsSession::DropTemporary() {
 				break;
 			}
 			for (idx_t i = 0; i < chunk->size(); i++) {
-				auto name = SQLIdentifier::ToString(chunk->GetValue(1, i).ToString());
-				connection.Query("DROP " + chunk->GetValue(0, i).ToString() + "temp.main." + name)->ThrowIfError();
+				// a platform may keep them in a schema of its own
+				auto name = SQLIdentifier::ToString(chunk->GetValue(1, i).ToString()) + "." +
+				            SQLIdentifier::ToString(chunk->GetValue(2, i).ToString());
+				connection.Query("DROP " + chunk->GetValue(0, i).ToString() + "temp." + name)->ThrowIfError();
 			}
 		}
 	}
