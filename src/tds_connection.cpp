@@ -67,7 +67,7 @@ void TdsConnection::SendMessage(const TdsBytes &body) {
 	uint8_t packet_id = 1;
 	while (!AppendTdsPacket(body, position, true, lane_context.packet_size, lane_context.spid, packet_id, packets)) {
 	}
-	channel.Write(packets.Data(), packets.Size());
+	channel.Write(packets.Data(), packets.Size(), lane_context.packet_size);
 }
 
 //===--------------------------------------------------------------------===//

@@ -149,7 +149,7 @@ void TdsLane::Send(TdsBytes &tokens, bool last, uint8_t &packet_id, TdsBuffer &b
 			room--;
 		} while (!complete && room > 0 && (last || tokens.size() - position >= payload) &&
 		         block.Size() + packet_space <= context.sizes.send_buffer);
-		context.channel.Write(block.Data(), block.Size(), ticket.reading);
+		context.channel.Write(block.Data(), block.Size(), packet_space, ticket.reading);
 	}
 	ticket.CountSent(position);
 	tokens.erase(tokens.begin(), tokens.begin() + UnsafeNumericCast<int64_t>(position));
@@ -173,7 +173,7 @@ void TdsLane::SendFrame(uint8_t flags) {
 		lock_guard<mutex> guard(lock);
 		frame = Frame(flags, SMP_HEADER, sent);
 	}
-	context.channel.Write(frame.bytes.data(), frame.bytes.size());
+	context.channel.Write(frame.bytes.data(), frame.bytes.size(), frame.bytes.size());
 }
 
 void TdsLane::Acknowledge() {

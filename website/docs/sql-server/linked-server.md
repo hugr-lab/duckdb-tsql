@@ -1,7 +1,7 @@
 # DuckDB as a linked server
 
-SQL Server names DuckDB's tables in its queries, joins them with its own, and sends DuckDB whole statements. Checked with SQL Server 2025
-and its provider MSOLEDBSQL 19.
+SQL Server names DuckDB's tables in its queries, joins them with its own, and sends DuckDB whole statements. Checked with SQL Server 2022
+and 2025 and their provider MSOLEDBSQL (18 and 19).
 
 ## Set up
 
@@ -16,7 +16,7 @@ In SQL Server:
 
 ```sql
 EXEC sp_addlinkedserver @server = 'duckdb', @srvproduct = '', @provider = 'MSOLEDBSQL',
-     @datasrc = 'duckdb.example.com,1433', @provstr = 'Encrypt=Mandatory';
+     @datasrc = 'duckdb.example.com,1433', @provstr = 'Encrypt=yes';
 EXEC sp_addlinkedsrvlogin 'duckdb', 'false', NULL, 'mssql_reader', '...';
 
 EXEC sp_serveroption 'duckdb', 'rpc out', 'true';                              -- EXEC ... AT
@@ -28,6 +28,9 @@ EXEC sp_serveroption 'duckdb', 'collation compatible', 'true';                 -
   `TrustServerCertificate=yes` to `@provstr`.
 - **`collation compatible`** says that the other side compares text as this one does; without it SQL Server compares text itself and
   fetches the rows to do so. DuckDB compares text by its bytes: set the option only if a binary comparison is what you want.
+- **SQL Server 2022** does not know `Encrypt=Mandatory`; `yes` means the same there and in 2025. It has one difference with text that is
+  not Latin: in `SELECT name ... UNION ALL SELECT 'x' ...`, sent to DuckDB as a whole, a `name` with a declared length comes back as `???`.
+  Write `N'x'`.
 
 ## Four ways to ask
 

@@ -344,7 +344,7 @@ void TdsChannel::Read(data_ptr_t buffer, idx_t size) {
 	}
 }
 
-void TdsChannel::Write(const_data_ptr_t bytes, idx_t size, optional_ptr<TdsReading> reading) {
+void TdsChannel::Write(const_data_ptr_t bytes, idx_t size, idx_t packet, optional_ptr<TdsReading> reading) {
 	if (size == 0) {
 		return;
 	}
@@ -359,11 +359,13 @@ void TdsChannel::Write(const_data_ptr_t bytes, idx_t size, optional_ptr<TdsReadi
 		return;
 	}
 	std::unique_lock<mutex> guard(tls_lock);
-	const idx_t records = size / SSL3_RT_MAX_PLAIN_LENGTH + 1;
+	const idx_t records = (size / packet + 1) * (packet / SSL3_RT_MAX_PLAIN_LENGTH + 1);
 	outgoing.Grow(outgoing.Size() + size + records * (SSL3_RT_HEADER_LENGTH + SSL3_RT_MAX_ENCRYPTED_OVERHEAD));
 	ERR_clear_error();
-	if (SSL_write(tls.get(), bytes, NumericCast<int>(size)) <= 0) {
-		throw TdsDisconnect("the TLS stream is damaged");
+	for (idx_t at = 0; at < size; at += packet) {
+		if (SSL_write(tls.get(), bytes + at, NumericCast<int>(MinValue<idx_t>(packet, size - at))) <= 0) {
+			throw TdsDisconnect("the TLS stream is damaged");
+		}
 	}
 	TdsBuffer encrypted(std::move(outgoing));
 	guard.unlock();

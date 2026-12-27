@@ -173,7 +173,7 @@ def drop():
 drop()
 run(
     "EXEC sp_addlinkedserver @server = %s, @srvproduct = '', @provider = 'MSOLEDBSQL', @datasrc = %s, "
-    "@provstr = 'Encrypt=Mandatory;TrustServerCertificate=yes'",
+    "@provstr = 'Encrypt=yes;TrustServerCertificate=yes'",
     SERVER,
     door,
 )
@@ -190,6 +190,12 @@ try:
     check("a table", run(f"SELECT id, kind FROM {SERVER}.tsql_test.dbo.t WHERE id = 3"), [(3, "k1")])
     check("a view", run(f"SELECT COUNT(*) FROM {SERVER}.tsql_test.dbo.v"), [(10,)])
     check("text", run(f"SELECT COUNT(*) FROM {SERVER}.tsql_test.dbo.t WHERE kind = 'k1'"), [(500,)])
+    # beyond one packet: SQL Server 2022 hung up on two packets in one TLS record
+    at_door(
+        "CREATE TABLE tsql_test.many AS SELECT range::BIGINT AS id, range::DECIMAL(18,2) AS amount FROM range(50000)"
+    )
+    many = run(f"SELECT id, amount FROM {SERVER}.tsql_test.dbo.many")
+    check("many rows", (len(many), sum(row[0] for row in many)), (50000, 1249975000))
     check("two databases", sorted(run(PUSHED)), [("k0", 50), ("k1", 50)])
     run("SET SHOWPLAN_ALL ON")
     plan = [row[0] for row in run(PUSHED) if "Remote Query" in row[0]]
@@ -219,9 +225,12 @@ try:
             check(expression, run(f"SELECT {expression} AS x FROM {SERVER}.tsql_test.dbo.e"), [(expected,)])
         except pymssql.Error as ex:
             check(expression, ex.args, expected)
+    version = run("SELECT CAST(SERVERPROPERTY('ProductMajorVersion') AS int)")[0][0]
     for first, second, expected in UNIONS:
         source = f"FROM {SERVER}.tsql_test.dbo.e"
         try:
+            if version == 16 and (first, second) == ("code", "'x'"):
+                expected = ["???", "x"]  # what SQL Server 2022 makes of the N'x' it sends itself; 2025 does not
             got = run(f"SELECT {first} AS x {source} UNION ALL SELECT {second} {source}")
             check(f"{first} UNION ALL {second}", sorted(row[0] for row in got), expected)
         except pymssql.Error as ex:
