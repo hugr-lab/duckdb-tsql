@@ -36,7 +36,7 @@ With one the door checks no login itself. The platform
 - may name a database's `dbo`, and where a client gets a token;
 - may refuse that a door starts: `tsql_serve` then ends with the platform's reason;
 - may put requests into a queue, and reads what each door and each request did;
-- is told which request runs on which connection, so that it can hold a statement back once DuckDB has planned it, by the memory the plan needs;
+- is told which request runs on which connection, so that it can hold a statement back once DuckDB has planned it, by the memory the plan needs, or refuse it;
 - ends a session, and the door disconnects the client.
 
 The contract passes no SQL text: a platform decides the statements that DuckDB has parsed. The details are in

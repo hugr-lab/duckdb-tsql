@@ -3166,6 +3166,10 @@ struct ToyPlatform : public TdsPlatform {
 	atomic<idx_t> held {0};
 	//! BeginRun waits for a cancel, so that DuckDB forgets the interrupt
 	atomic<bool> cancel_first {false};
+	//! The hook refuses what reads, with an exception of this type
+	atomic<bool> refuse {false};
+	atomic<ExceptionType> refusal {ExceptionType::RESOURCE_IN_USE};
+	string refusal_text = "toy: no memory";
 
 	idx_t Runs(bool open = false) {
 		lock_guard<mutex> guard(lock);
@@ -3328,6 +3332,10 @@ static unique_ptr<PhysicalOperator> PlannedToy(ClientContext &context, PreparedS
 		}
 		platform.held--;
 		run->ticket->Waited(waited());
+	}
+	if (run && platform.refuse && data.statement_type != StatementType::INSERT_STATEMENT) {
+		run->ticket->Refuse(platform.refusal_text);
+		throw Exception(platform.refusal, "toy: thrown by the hook");
 	}
 	return PhysicalResultCollector::GetResultCollector(context, data);
 }
@@ -4508,6 +4516,63 @@ static void TestHeldRuns() {
 	Check(toy->left.size() == toy->tickets.size() && toy->AllWrong().empty(), toy->AllWrong());
 }
 
+//! A platform that has no place for a statement once it is planned
+static void TestRefusedRuns() {
+	using numbers = vector<uint32_t>;
+	using texts = vector<string>;
+	auto toy = make_shared_ptr<ToyPlatform>();
+	toy->hooks = true;
+	Server server("", [&](DuckDB &db) { Register(db, toy); });
+	Client client(server.port);
+	client.SignIn();
+	auto refused = [&](const Answer &answer, uint32_t number, const string &what) {
+		Check(answer.errors == numbers {number} && answer.error_text == toy->refusal_text,
+		      what + ": " + answer.error_text);
+		auto used = toy->LastUsed();
+		Check(used.outcome == TdsOutcome::REFUSED && used.error == number &&
+		          used.error_class == (number == 40501 ? 17 : 16),
+		      what + " is told so");
+	};
+	auto count = [&] {
+		toy->refuse = false;
+		auto answer = client.Batch("SELECT count(*) AS x FROM sales.o");
+		toy->refuse = true;
+		return answer.values;
+	};
+	toy->refuse = true;
+	const auto handle_of = client.Call(Rpc("sp_prepare").AddNull("", 1).Add("").Add("SELECT x FROM sales.o"));
+	refused(client.Batch("SELECT x FROM sales.o"), 40501, "a batch");
+	refused(client.Batch("SET NOCOUNT ON SELECT x FROM sales.o"), 40501, "after a SET");
+	refused(client.Call(Rpc("sp_executesql").Add("SELECT x FROM sales.o")), 40501, "sp_executesql");
+	refused(client.Call(Rpc("sp_execute").Add(static_cast<int32_t>(handle_of.handle.value_or(0)))), 40501,
+	        "sp_execute");
+	refused(client.Batch("EXEC sp_executesql N'SELECT x FROM sales.o' INSERT INTO sales.o VALUES (8)"), 40501,
+	        "a call in a batch");
+	Check(count() == texts {"1"}, "nothing runs after it");
+
+	// what is done must not be done again
+	refused(client.Batch("INSERT INTO sales.o VALUES (8) SELECT x FROM sales.o"), 50000, "after another statement");
+	Check(count() == texts {"2"}, "which is done");
+
+	// the transaction lives on
+	Check(client.Transaction(5).errors.empty(), "BEGIN");
+	client.Batch("INSERT INTO sales.o VALUES (9)");
+	refused(client.Batch("SELECT x FROM sales.o"), 40501, "in a transaction");
+	Check(count() == texts {"3"}, "the next statement of it");
+	Check(client.Transaction(7).errors.empty() && count() == texts {"3"}, "COMMIT");
+	// unless the platform's exception spoils it
+	toy->refusal = ExceptionType::INVALID_INPUT;
+	Check(client.Transaction(5).errors.empty(), "BEGIN");
+	refused(client.Batch("SELECT x FROM sales.o"), 50000, "a transaction that is lost");
+	Check(client.Transaction(8).errors.empty(), "ROLLBACK");
+	refused(client.Batch("SELECT x FROM sales.o"), 40501, "without a transaction any type will do");
+
+	toy->refuse = false;
+	Check(client.Batch("SELECT x FROM sales.o WHERE x = 7").values == texts {"7"}, "the client stays");
+	Check(toy->LastUsed().outcome == TdsOutcome::COMPLETE, "nothing is left of a refusal");
+	Check(toy->Runs(true) == 0 && toy->AllWrong().empty(), toy->AllWrong());
+}
+
 //! A platform decides whether a door starts
 static void TestDoorStarts() {
 	auto toy = make_shared_ptr<ToyPlatform>();
@@ -4987,6 +5052,7 @@ int main(int argc, char **argv) {
 	                                                           {"queue", TestQueue},
 	                                                           {"runs", TestRuns},
 	                                                           {"held_runs", TestHeldRuns},
+	                                                           {"refused_runs", TestRefusedRuns},
 	                                                           {"door_starts", TestDoorStarts},
 	                                                           {"platform_sign_in", TestPlatformSignIn},
 	                                                           {"tokens", TestTokens},

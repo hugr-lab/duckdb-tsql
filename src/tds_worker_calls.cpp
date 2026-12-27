@@ -210,12 +210,13 @@ TdsValues UsedValues(const identifier_map_t<idx_t> &parameters, const TdsValues 
 TdsWorker::Done TdsWorker::Calls(const vector<TdsCall> &calls, TdsAnswer &answer) {
 	Done done;
 	idx_t next = 0;
-	while (next < calls.size() && !answer.Cancelled() && !LostTransaction()) {
+	while (next < calls.size() && !answer.Cancelled() && !answer.ticket->refused && !LostTransaction()) {
 		if (next > 0) {
 			answer.tokens.WriteDone(done.status | TDS_DONE_MORE | TDS_DONE_CALLS, done.command, done.rows, done.token);
 			answer.Flush();
 		}
 		done = Call(calls[next++], answer);
+		answer.ticket->worked = true;
 	}
 	OwedReset(calls, next, answer);
 	return done;

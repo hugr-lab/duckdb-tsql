@@ -23,7 +23,8 @@
 // database.
 // - The door's own statements, which no client wrote, run between BeginInternal and EndInternal.
 // - Nothing is thrown across it: a call answers false and says why. The reason goes to the log, never to the client.
-//   Only the reason of a refused Admit goes to the client, and that of a refused door to who called tsql_serve.
+//   Only the reason of a refused Admit and of Refuse goes to the client, and that of a refused door to who called
+//   tsql_serve.
 // - The queue is the platform's: order, priorities, limits and times. The door asks Admit before a batch or a call and
 //   waits as long as the answer is WAIT. What a client's library asks for outside of T-SQL (BEGIN,
 //   COMMIT, ROLLBACK, a reset, dropping a handle) takes no place: most of it gives something back.
@@ -34,6 +35,8 @@
 // - A wait in a run looks at TdsTicket::Cancelled and ClientContext::IsInterrupted from time to time, for nothing wakes
 //   it. When either is true it ends, and the statement with it. Beside another request (BesideAnother) it does not
 //   wait, as in Admit. It holds a thread of the door and what the statement holds.
+// - A platform that has no memory for a planned statement calls TdsTicket::Refuse in the hook and throws from it an
+//   exception of a type that leaves the transaction alive (Exception::InvalidatesTransaction): RESOURCE_IN_USE.
 // - Runs are for a queue, not for rights: statements without one run too.
 // - A call returns promptly, since a request, the listening thread or tsql_serve waits for it. Only Open may wait: for
 //   the keys of an issuer, or for a turn to check a password, until the deadline of the login.
@@ -64,7 +67,7 @@ namespace door {
 
 struct TdsPlatformContract {
 	static constexpr int32_t MAGIC = 0x54445350; // "TDSP"
-	static constexpr int32_t VERSION = 5;
+	static constexpr int32_t VERSION = 6;
 };
 
 enum class TdsCredentialKind : uint8_t { PASSWORD = 0, TOKEN = 1 };
@@ -129,7 +132,7 @@ enum class TdsOutcome : uint8_t {
 	CANCELLED = 1,
 	//! The platform asked for its place
 	YIELDED = 2,
-	//! By Admit
+	//! By Admit or by TdsTicket::Refuse
 	REFUSED = 3,
 	//! With an error, though answers before it may be complete
 	FAILED = 4
@@ -180,6 +183,11 @@ public:
 	virtual void YieldPlace(std::chrono::milliseconds patience) = 0;
 	//! The platform let a statement wait for that long. Only between BeginRun and EndRun, on their thread
 	virtual void Waited(std::chrono::microseconds time) = 0;
+	//! The queue has no place for the planned statement, which must fail now: what the hook throws counts only as that.
+	//! It ends the request, as REFUSED of Admit does, and the client gets `why`. The error is the one after which
+	//! libraries try again (40501), unless that would do something twice: after a statement of the request other than
+	//! SET, or when the transaction is lost. Only between BeginRun and EndRun, on their thread
+	virtual void Refuse(const string &why) = 0;
 
 	//! What the door holds in memory for the request now
 	virtual idx_t BytesHeld() const = 0;

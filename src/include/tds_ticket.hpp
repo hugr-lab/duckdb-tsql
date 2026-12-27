@@ -59,6 +59,7 @@ public:
 		return over || yielded;
 	}
 	void Waited(std::chrono::microseconds time) override;
+	void Refuse(const string &why) override;
 	void Wake() override;
 	void YieldPlace(std::chrono::milliseconds patience) override;
 	idx_t BytesHeld() const override;
@@ -96,6 +97,11 @@ public:
 
 	//! Of the thread that runs the request
 	TdsUsed used;
+	//! The platform refused a planned statement, for this reason. It ends the request
+	bool refused = false;
+	string refusal;
+	//! A statement of it is done, other than SET: the request must not be run again
+	bool worked = false;
 	//! The request was cut short by YieldPlace, and the client knows
 	bool cut = false;
 	bool told = false;
