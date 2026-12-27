@@ -1,6 +1,6 @@
 # Spec 015: why a sign-in was refused, for a front
 
-- **Status**: draft
+- **Status**: accepted
 - **Date**: 2026-12-27
 - **Author**: hugr lab
 
