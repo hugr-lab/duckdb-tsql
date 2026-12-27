@@ -272,9 +272,7 @@ bool TdsConnection::CheckPassword(const TdsLogin &login) {
 	};
 	services.password_checks.Begin(channel.Socket());
 	Turn turn {services.password_checks};
-	TdsCharge hashing(services.meters->memory);
-	hashing.Set(TsqlLoginMemory());
-	return session.CheckPassword(login.user, login.password,
+	return session.CheckPassword(login.user, login.password, services.meters->memory->counted,
 	                             [&](const std::function<void()> &work) { services.password_checks.Run(work); });
 }
 

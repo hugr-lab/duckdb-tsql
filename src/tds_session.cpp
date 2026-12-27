@@ -288,11 +288,12 @@ unique_ptr<TdsDuckConnection> TdsSession::ConnectBeside() {
 	return result;
 }
 
-bool TdsSession::CheckPassword(const string &login_p, const string &password, const tsql_hash_runner_t &run) {
+bool TdsSession::CheckPassword(const string &login_p, const string &password, Allocator &allocator,
+                               const tsql_hash_runner_t &run) {
 	login = login_p;
 	// not the client's: it is not in yet
 	auto duck = Connect(0);
-	return CheckTsqlLogin(duck->Context(), login, password, run);
+	return CheckTsqlLogin(duck->Context(), login, password, allocator, run);
 }
 
 void TdsSession::Open(shared_ptr<TdsPlatformLink> platform_p, const string &login_p, bool utf8_p) {

@@ -194,8 +194,9 @@ public:
 	TdsSession &operator=(const TdsSession &) = delete;
 
 public:
-	//! Whether the secrets let the login in. `run` does the expensive part, as for CheckTsqlLogin
-	bool CheckPassword(const string &login, const string &password, const tsql_hash_runner_t &run);
+	//! Whether the secrets let the login in. `allocator` and `run` are for the expensive part, as for CheckTsqlLogin
+	bool CheckPassword(const string &login, const string &password, Allocator &allocator,
+	                   const tsql_hash_runner_t &run);
 	//! The connections of a client that may come in, as `login`
 	void Open(shared_ptr<TdsPlatformLink> platform, const string &login, bool utf8);
 	//! False when there is no such database. Empty or master: the instance's default

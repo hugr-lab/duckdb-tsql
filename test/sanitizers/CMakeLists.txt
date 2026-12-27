@@ -2,7 +2,7 @@
 # DuckDB's release: DuckDB itself is neither built nor instrumented. The
 # extension's own CMakeLists.txt says what to compile, and here stands what
 # DuckDB's build gives it (scripts/ci/sanitize.sh)
-cmake_minimum_required(VERSION 3.15)
+cmake_minimum_required(VERSION 3.18)
 project(TsqlSanitizers CXX)
 
 set(SANITIZER
@@ -49,3 +49,11 @@ set(DUCKDB_EXPORT_SET TsqlSanitizers)
 set(INSTALL_LIB_DIR lib)
 set(BUILD_UNITTESTS ON)
 add_subdirectory(${TSQL_ROOT} tsql)
+
+if(SANITIZER STREQUAL "thread")
+  # scrypt runs on one thread and reads 16 MB over and over: watched, a check of
+  # a password takes longer than a client may take to sign in
+  set_source_files_properties(
+    ${TSQL_ROOT}/src/tds_scrypt.cpp DIRECTORY ${TSQL_ROOT}
+    PROPERTIES COMPILE_OPTIONS -fno-sanitize=thread)
+endif()

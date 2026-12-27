@@ -1,4 +1,5 @@
 #include "tds_login.hpp"
+#include "tds_scrypt.hpp"
 
 #include "duckdb/catalog/catalog_transaction.hpp"
 #include "duckdb/common/types/blob.hpp"
@@ -6,11 +7,11 @@
 #include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/main/secret/secret.hpp"
 #include "duckdb/main/secret/secret_manager.hpp"
+#include "duckdb/storage/buffer_manager.hpp"
 
 #include "tds/encoding/utf16.hpp"
 
 #include <openssl/crypto.h>
-#include <openssl/evp.h>
 #include <openssl/rand.h>
 
 namespace duckdb {
@@ -22,22 +23,14 @@ namespace {
 const char *const SECRET_TYPE = "tsql_login";
 //! The only parameters accepted: others would make a known login cost another time than an unknown one
 const char *const VERIFIER_PREFIX = "$scrypt$ln=14,r=8,p=5$";
-constexpr uint64_t SCRYPT_N = 1 << 14;
-constexpr uint64_t SCRYPT_R = 8;
-constexpr uint64_t SCRYPT_P = 5;
-constexpr uint64_t SCRYPT_MEMORY = 64 << 20;
+constexpr TdsScryptCost VERIFIER_COST {1 << 14, 8, 5};
 constexpr idx_t SALT_SIZE = 16;
 constexpr idx_t HASH_SIZE = 32;
 //! What LOGIN7 can carry, in UTF-16 units
 constexpr idx_t MAX_LOGIN_LENGTH = 128;
 
-string Scrypt(const string &password, const string &salt) {
-	string hash(HASH_SIZE, '\0');
-	if (EVP_PBE_scrypt(password.data(), password.size(), const_data_ptr_cast(salt.data()), salt.size(), SCRYPT_N,
-	                   SCRYPT_R, SCRYPT_P, SCRYPT_MEMORY, data_ptr_cast(&hash[0]), hash.size()) != 1) {
-		throw IOException("tsql_login: scrypt failed");
-	}
-	return hash;
+string Hash(const string &password, const string &salt, Allocator &allocator) {
+	return TdsScrypt(password, salt, VERIFIER_COST, HASH_SIZE, allocator);
 }
 
 bool ParseVerifier(const string &verifier, string &salt, string &hash) {
@@ -78,7 +71,7 @@ void CheckLength(const string &text, const char *name) {
 	}
 }
 
-unique_ptr<BaseSecret> CreateTsqlLogin(ClientContext &, CreateSecretInput &input) {
+unique_ptr<BaseSecret> CreateTsqlLogin(ClientContext &context, CreateSecretInput &input) {
 	auto user = TextOption(input, "user");
 	CheckLength(user, "USER");
 	auto password = TextOption(input, "password");
@@ -88,7 +81,7 @@ unique_ptr<BaseSecret> CreateTsqlLogin(ClientContext &, CreateSecretInput &input
 	}
 	if (verifier.empty()) {
 		CheckLength(password, "PASSWORD");
-		verifier = MakeTsqlVerifier(password);
+		verifier = MakeTsqlVerifier(password, BufferAllocator::Get(context));
 	} else {
 		string salt;
 		string hash;
@@ -110,16 +103,12 @@ unique_ptr<BaseSecret> CreateTsqlLogin(ClientContext &, CreateSecretInput &input
 
 } // namespace
 
-idx_t TsqlLoginMemory() {
-	return 128 * SCRYPT_R * (SCRYPT_N + SCRYPT_P); // RFC 7914
-}
-
-string MakeTsqlVerifier(const string &password) {
+string MakeTsqlVerifier(const string &password, Allocator &allocator) {
 	string salt(SALT_SIZE, '\0');
 	if (RAND_bytes(data_ptr_cast(&salt[0]), NumericCast<int>(salt.size())) != 1) {
 		throw IOException("tsql_login: no random bytes");
 	}
-	auto hash = Scrypt(password, salt);
+	auto hash = Hash(password, salt, allocator);
 	return VERIFIER_PREFIX + Blob::ToBase64(string_t(salt)) + "$" + Blob::ToBase64(string_t(hash));
 }
 
@@ -128,7 +117,8 @@ void LoadTsqlLogins(ClientContext &context) {
 	SecretManager::Get(context).LookupSecret(transaction, LoginScope(string()), SECRET_TYPE);
 }
 
-bool CheckTsqlLogin(ClientContext &context, const string &user, const string &password, const tsql_hash_runner_t &run) {
+bool CheckTsqlLogin(ClientContext &context, const string &user, const string &password, Allocator &allocator,
+                    const tsql_hash_runner_t &run) {
 	// checked against when there is no such login
 	string salt(SALT_SIZE, '\0');
 	string expected(HASH_SIZE, '\0');
@@ -153,7 +143,7 @@ bool CheckTsqlLogin(ClientContext &context, const string &user, const string &pa
 		}
 	});
 	string hash;
-	run([&] { hash = Scrypt(password, salt); });
+	run([&] { hash = Hash(password, salt, allocator); });
 	bool equal = CRYPTO_memcmp(hash.data(), expected.data(), HASH_SIZE) == 0;
 	return known && equal && !password.empty();
 }

@@ -64,6 +64,7 @@ src/
   include/tsql_embedding.hpp # for an extension that has tsql built in: IsLoaded, Load (spec 012)
   tds_platform_link.cpp  # a client's session of the platform (acl), over the contract in include/tds_platform.hpp
   tds_login.cpp          # the tsql_login secret: a scrypt verifier
+  tds_scrypt.cpp         # scrypt in DuckDB's memory: OpenSSL's own takes it from malloc
   tds_memory.cpp         # what the door allocates, counted in DuckDB's buffer pool: buffers, rows that wait for the client (spec 010)
   tds_certificate.cpp    # the door's certificate, which changes while it serves; its files or the tsql_certificate secret (spec 014)
   tds_ticket.cpp         # one request for the platform's queue, and what a door counts (spec 010)
