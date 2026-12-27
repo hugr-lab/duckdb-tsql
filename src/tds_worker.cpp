@@ -183,7 +183,8 @@ TdsBytes DescriptorBytes(uint64_t descriptor) {
 	return writer.bytes;
 }
 
-//! The name of the temporary table a statement creates, or an empty string
+//! The temporary table a statement creates, as DROP names it, or an empty string. A platform may have given it another
+//! schema than main
 string TemporaryTable(const SQLStatement &statement) {
 	if (statement.type != StatementType::CREATE_STATEMENT) {
 		return string();
@@ -193,7 +194,17 @@ string TemporaryTable(const SQLStatement &statement) {
 	    info.on_conflict != OnCreateConflict::ERROR_ON_CONFLICT) {
 		return string();
 	}
-	return info.Cast<CreateTableInfo>().GetTableName().GetIdentifierName();
+	auto &name = info.GetQualifiedName();
+	auto schema = name.SchemaPath();
+	if (schema.empty() || (name.Catalog().empty() && schema.size() == 1 && schema[0] == Identifier(TEMP_CATALOG))) {
+		// temp.t has the catalog in the place of the schema
+		schema = {Identifier(DEFAULT_SCHEMA)};
+	}
+	string result = TEMP_CATALOG;
+	for (auto &part : schema) {
+		result += "." + SQLIdentifier::ToString(part.GetIdentifierName());
+	}
+	return result + "." + SQLIdentifier::ToString(name.Name().GetIdentifierName());
 }
 
 } // namespace
@@ -767,7 +778,7 @@ public:
 			auto &duck = worker.mars && !shares ? worker.Own() : *worker.session.shared;
 			for (idx_t i = tables.size(); i > 0 && !duck.Doomed(); i--) {
 				TdsInternal internal(duck);
-				duck.connection->Query("DROP TABLE IF EXISTS temp.main." + SQLIdentifier::ToString(tables[i - 1]));
+				duck.connection->Query("DROP TABLE IF EXISTS " + tables[i - 1]);
 			}
 			if (environment) {
 				environment->Apply(duck.Context());
@@ -781,7 +792,7 @@ public:
 		}
 	}
 
-	//! In the order of their creation
+	//! In the order of their creation, as DROP names them
 	vector<string> tables;
 
 private:

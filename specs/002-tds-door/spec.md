@@ -186,6 +186,7 @@ thread that exists while they run. The work itself is on DuckDB's threads. At mo
 - A handle belongs to the TDS connection and all its MARS sessions see it. DuckDB's plan belongs to a DuckDB connection, so
   each keeps its own copy. A text with several statements is not prepared, only kept.
 - What a call's text sets (`SET`, `USE`) and the temporary tables it creates end with the call, as in SQL Server.
+- Temporary objects are dropped where they are: a platform may keep them in another schema of `temp` than `main`.
 - `EXEC sp_executesql` and its family inside a text are the same calls; one inside another goes 32 deep at most.
 - `SET FMTONLY ON` sends the columns of what follows and runs nothing: JDBC describes a statement this way. An error ends it.
 - A linked server sends `sp_reset_connection` in one message with the call before it, so a reset runs at its place there.

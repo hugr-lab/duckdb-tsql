@@ -17,12 +17,17 @@
 #ifdef TSQL_TEST_ICU
 #include "icu_extension.hpp"
 #endif
+#include "duckdb/catalog/catalog_entry/duck_schema_entry.hpp"
+#include "duckdb/catalog/duck_catalog.hpp"
+#include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/main/client_data.hpp"
 #include "duckdb/main/client_context_state.hpp"
 #include "duckdb/main/connection_manager.hpp"
 #include "duckdb/main/secret/secret_manager.hpp"
 #include "duckdb/main/secret/secret_storage.hpp"
 #include "duckdb/parser/grammar_extension.hpp"
+#include "duckdb/parser/parsed_data/create_schema_info.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/peg/compiled_grammar.hpp"
 #include "duckdb/parser/peg/transformer/parse_result.hpp"
@@ -1330,6 +1335,61 @@ static void TestDeep() {
 		client.Batch("SELECT " + Nested("(SELECT ", "1", ")", depth) + " AS x");
 	}
 	Check(client.Batch("SELECT 1::INTEGER AS x").rows == 1, "the process survived");
+}
+
+//! A schema in the temporary catalog, as a platform may make one: SQL cannot
+static void MakeTemporarySchema(DataChunk &args, ExpressionState &state, Vector &result) {
+	auto &context = state.GetContext();
+	auto &catalog = ClientData::Get(context).temporary_objects->GetCatalog().Cast<DuckCatalog>();
+	const Identifier name("own");
+	CreateSchemaInfo info;
+	info.SetQualifiedName(QualifiedName({name}, Identifier()));
+	auto entry = make_uniq<DuckSchemaEntry>(catalog, info);
+	entry->temporary = true;
+	auto transaction = CatalogTransaction::GetSystemTransaction(DatabaseInstance::GetDatabase(context));
+	catalog.GetSchemaCatalogSet().CreateEntry(transaction, name, std::move(entry), LogicalDependencyList());
+	result.Reference(Value::INTEGER(1), count_t(args.size()));
+}
+
+//! Temporary objects outside of temp.main go where the others go
+static void TestTemporarySchema() {
+	using texts = vector<string>;
+	using numbers = vector<uint32_t>;
+	Server server;
+	{
+		ExtensionLoader loader(*server.db->instance, "toy");
+		ScalarFunction make("make_own", {}, LogicalType::INTEGER, MakeTemporarySchema);
+		make.SetVolatile();
+		make.SetFallible();
+		loader.RegisterFunction(std::move(make));
+	}
+	const string left =
+	    "QUACK SELECT ((SELECT count(*) FROM duckdb_tables() WHERE temporary) + "
+	    "(SELECT count(*) FROM duckdb_views() WHERE temporary AND NOT internal) + "
+	    "(SELECT count(*) FROM duckdb_sequences() WHERE temporary) + "
+	    "(SELECT count(*) FROM duckdb_types() WHERE database_name = 'temp' AND NOT internal))::INTEGER AS x";
+	Client client(server.port);
+	client.SignIn();
+	auto made = client.Batch("QUACK SELECT make_own() AS x");
+	Check(made.values == texts {"1"}, "a schema in temp: " + made.error_text);
+	for (auto name : {"temp.own.\"a b\"", "temp.main.c", "temp.c", "c"}) {
+		for (idx_t i = 0; i < 2; i++) {
+			auto call = client.Call(Rpc("sp_executesql").Add(string("QUACK CREATE TEMP TABLE ") + name + " (x int)"));
+			Check(call.errors.empty(), string("a call makes ") + name + ": " + call.error_text);
+			Check(client.Batch(left).values == texts {"0"}, string("it ends with the call: ") + name);
+		}
+	}
+	client.Batch("BEGIN TRANSACTION INSERT INTO sales.o VALUES (8)");
+	for (auto text : {"TABLE temp.own.a (x int PRIMARY KEY)", "TABLE temp.own.b (x int REFERENCES temp.own.a (x))",
+	                  "TABLE a (x int)", "VIEW temp.own.v AS SELECT 1 AS x", "SEQUENCE temp.own.s",
+	                  "TYPE temp.own.e AS ENUM ('a')"}) {
+		auto answer = client.Batch(string("QUACK CREATE TEMP ") + text);
+		Check(answer.errors.empty(), string(text) + ": " + answer.error_text);
+	}
+	auto kept = client.Batch(left, TDS_STATUS_LAST | TDS_STATUS_RESET_KEEP_TRANSACTION);
+	Check(kept.errors == numbers {} && kept.values == texts {"0"} && client.descriptor != 0,
+	      "a reset that keeps the transaction drops them: " + kept.error_text);
+	Check(client.Batch("COMMIT").errors.empty(), "the transaction is whole");
 }
 
 static void TestReset() {
@@ -4498,6 +4558,7 @@ int main(int argc, char **argv) {
 	                                                           {"mars", TestMars},
 	                                                           {"deep", TestDeep},
 	                                                           {"reset", TestReset},
+	                                                           {"temporary_schema", TestTemporarySchema},
 	                                                           {"descriptors", TestDescriptors},
 	                                                           {"limits", TestLimits},
 	                                                           {"sizes", TestSizes},
