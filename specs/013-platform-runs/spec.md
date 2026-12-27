@@ -1,6 +1,6 @@
 # Spec 013: a platform sees which request runs where
 
-- **Status**: draft
+- **Status**: accepted
 - **Date**: 2026-12-27
 - **Author**: hugr lab
 
