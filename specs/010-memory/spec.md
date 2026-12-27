@@ -236,7 +236,8 @@ login packet only, which is limited to 128 KB. The message of 701 names no sizes
 
 - **On Linux the process still keeps what was freed.** By its memory map after the clients left: some 200 MB in 68 arenas of glibc, which are gone
   with one arena, and 140 to 280 MB in mappings that are not glibc's arenas, by all signs the heap of DuckDB itself. The encoded rows went to
-  glibc's too until mssql-extension's encoder took a buffer of DuckDB's allocator (2026-12-27). `MALLOC_ARENA_MAX=1` for the process makes it less.
+  glibc's too until mssql-extension's encoder took a buffer of DuckDB's allocator (2026-12-27). That changed what is counted and refused, not what
+  the process keeps: both builds side by side differ by no more than two rounds of one build do. `MALLOC_ARENA_MAX=1` for the process makes it less.
 - **Parsing is not counted.** DuckDB's parser allocates through DuckDB's default allocator, which `memory_limit` does not see: 1.3 to 2.6 KB for a
   token, for DuckDB's own SQL too. That is how DuckDB is, and the door adds nothing to it.
 - What a request becomes in DuckDB - its parsed statements, plans and their constants - is DuckDB's, and not counted by it.

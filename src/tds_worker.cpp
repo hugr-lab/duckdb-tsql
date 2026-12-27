@@ -203,8 +203,9 @@ void TdsAnswer::Reserve(BufferManager &buffers, idx_t size, bool refusable) {
 	const auto needed = bytes.size() + size;
 	if (refusable) {
 		ReserveCounted(bytes, memory, buffers, needed);
-	} else {
-		bytes.reserve(needed);
+	} else if (needed > bytes.capacity()) {
+		// small pieces that wait to be sent together must not be copied for each of them
+		bytes.reserve(MaxValue<idx_t>(needed, MinValue<idx_t>(bytes.capacity() * 2, PieceSize())));
 	}
 }
 

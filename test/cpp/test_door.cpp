@@ -88,6 +88,9 @@ static double Seconds(const std::function<void()> &work) {
 // Client
 //===--------------------------------------------------------------------===//
 
+//! In seconds: a test that waits for ever tells nothing
+constexpr idx_t LONGEST_SILENCE = 30;
+
 static unique_ptr<TdsSocket> Dial(uint16_t port) {
 	auto handle = socket(AF_INET, SOCK_STREAM, 0);
 	sockaddr_in address {};
@@ -103,8 +106,7 @@ static unique_ptr<TdsSocket> Dial(uint16_t port) {
 		throw TdsDisconnect("no connection");
 	}
 	auto result = make_uniq<TdsSocket>(static_cast<TdsSocket::handle_t>(handle));
-	// a test that waits for ever tells nothing
-	result->SetDeadline(30);
+	result->SetDeadline(LONGEST_SILENCE);
 	return result;
 }
 
@@ -201,9 +203,13 @@ static string ReadWireValue(TdsReader &reader, const WireColumn &column) {
 	return value;
 }
 
-static Answer ParseAnswer(const TdsBytes &body) {
+//! What a client reads. TdsBytes, which the encoders write into, copies byte by byte in libstdc++: too slow for whole
+//! answers under a sanitizer
+using Received = vector<uint8_t>;
+
+static Answer ParseAnswer(const Received &body) {
 	Answer answer;
-	TdsReader reader(body);
+	TdsReader reader(body.data(), body.size());
 	vector<WireColumn> columns;
 	while (reader.Remaining() > 0) {
 		auto token = reader.ReadByte();
@@ -440,8 +446,8 @@ public:
 		Flush();
 	}
 
-	TdsBytes ReadMessage(idx_t *largest = nullptr) {
-		TdsBytes body;
+	Received ReadMessage(idx_t *largest = nullptr) {
+		Received body;
 		while (true) {
 			uint8_t header[TDS_PACKET_HEADER];
 			Read(header, sizeof(header));
@@ -605,7 +611,8 @@ public:
 	vector<string> TokenSource(const LoginOptions &options) {
 		Prepare(options);
 		SendPacket(16, LoginMessage(options));
-		auto body = ReadMessage();
+		auto message = ReadMessage();
+		const TdsBytes body(message.begin(), message.end());
 		TdsReader reader(body);
 		const auto kind = reader.ReadByte();
 		const idx_t length = reader.ReadUInt32();
@@ -628,7 +635,8 @@ public:
 		}
 		SendPacket(18,
 		           PreloginMessage(options.encryption, options.mars, options.library != 0 && options.asks_for_tokens));
-		auto answer = TdsPrelogin::Parse(ReadMessage());
+		auto body = ReadMessage();
+		auto answer = TdsPrelogin::Parse(TdsBytes(body.begin(), body.end()));
 		federated = answer.federated;
 		Check(answer.encryption == TdsEncryption::ON || answer.encryption == TdsEncryption::REQUIRED,
 		      "the door always encrypts");
@@ -702,6 +710,8 @@ public:
 	}
 
 	void Read(data_ptr_t buffer, idx_t size) {
+		// not since the connection: a sanitizer makes a whole group last about as long
+		socket->SetDeadline(LONGEST_SILENCE);
 		if (!tls) {
 			ReadRaw(buffer, size);
 			return;
@@ -763,8 +773,8 @@ public:
 		uint32_t window = 4;
 		uint32_t door_window = 4;
 		bool ended = false;
-		TdsBytes body;
-		std::deque<TdsBytes> messages;
+		Received body;
+		std::deque<Received> messages;
 	};
 
 	Client client;
@@ -815,7 +825,7 @@ public:
 		Check(reader.ReadByte() == 0x53, "a frame");
 		auto flags = reader.ReadByte();
 		auto id = reader.ReadUInt16();
-		TdsBytes packet(reader.ReadUInt32() - header.size());
+		Received packet(reader.ReadUInt32() - header.size());
 		auto sequence = reader.ReadUInt32();
 		auto window = reader.ReadUInt32();
 		client.Read(packet.data(), packet.size());
@@ -2111,7 +2121,7 @@ static void TestSizes() {
 	    MANY_ROWS, "QUACK SELECT i AS x, repeat('é', (i % 700)::INTEGER) AS t FROM range(3000) r(i)",
 	    "QUACK SELECT repeat('x', 3000000) AS x", "SELECT 1::INTEGER AS x", "SELECT 1::INTEGER AS x WHERE 1 = 0"};
 	// whole answers, without the headers of their packets
-	vector<TdsBytes> expected;
+	vector<Received> expected;
 	const vector<std::pair<string, string>> sizes = {
 	    {"1MB", "64KB"}, {"1B", "1B"}, {"1KB", "1KB"}, {"10KB", "5000B"}, {"100MB", "1MB"}};
 	for (auto &size : sizes) {

@@ -216,10 +216,11 @@ rest are 50000 with DuckDB's message.
 - `third_party/mssql-extension`, pinned to a commit on its main that uses the same DuckDB version as ours (first pin
   `e6439962`, since 2026-12-27 `0681c859`). Its files are compiled as they are, never edited here.
 - **51 files**, not the 16 of spec 001: `codec/` without `staging`, `tds/encoding/`, three of `tds/`, and `target_resolver`,
-  `bcp_writer`, `mssql_column_info`, `mssql_value_serializer`, `mssql_counted_bytes`, `mssql_pooled_memory`, `backup_xpress`. That is the price of one method for every type.
-- Three of them mention 15 functions of the rest of mssql-extension (its catalog, its connection). The door never calls them. The
+  `bcp_writer`, `mssql_column_info`, `mssql_value_serializer`, `mssql_counted_bytes`, `mssql_pooled_memory`, `backup_xpress`. That is
+  the price of one method for every type.
+- Three of them mention 13 functions of the rest of mssql-extension (its catalog, its connection). The door never calls them. The
   loadable's linker drops the code that does, but the `duckdb` and `unittest` binaries are linked without that, so **one file
-  of ours defines the 15 as an internal error**. Checked: without it the link fails on exactly these 15, with it the link is clean. If
+  of ours defines the 13 as an internal error**. Checked: without it the link fails on exactly these 13, with it the link is clean. If
   mssql-extension splits these files later, the stubs go.
 - New vcpkg dependencies: `openssl` and `simdutf`, at mssql-extension's versions (DuckDB's build refuses two versions of one port).
 - The distribution build checks submodules out recursively, so it also fetches mssql-extension's own duckdb: slower, and nothing to
