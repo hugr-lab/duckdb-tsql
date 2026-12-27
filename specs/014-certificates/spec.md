@@ -1,6 +1,6 @@
 # Spec 014: a door takes a renewed certificate
 
-- **Status**: draft
+- **Status**: accepted
 - **Date**: 2026-12-27
 - **Author**: hugr lab
 
