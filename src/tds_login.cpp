@@ -128,7 +128,7 @@ void LoadTsqlLogins(ClientContext &context) {
 	SecretManager::Get(context).LookupSecret(transaction, LoginScope(string()), SECRET_TYPE);
 }
 
-bool CheckTsqlLogin(ClientContext &context, const string &user, const string &password) {
+bool CheckTsqlLogin(ClientContext &context, const string &user, const string &password, const tsql_hash_runner_t &run) {
 	// checked against when there is no such login
 	string salt(SALT_SIZE, '\0');
 	string expected(HASH_SIZE, '\0');
@@ -152,7 +152,8 @@ bool CheckTsqlLogin(ClientContext &context, const string &user, const string &pa
 			known = true;
 		}
 	});
-	auto hash = Scrypt(password, salt);
+	string hash;
+	run([&] { hash = Scrypt(password, salt); });
 	bool equal = CRYPTO_memcmp(hash.data(), expected.data(), HASH_SIZE) == 0;
 	return known && equal && !password.empty();
 }

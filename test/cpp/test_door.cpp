@@ -1077,7 +1077,7 @@ static bool HangsUp(Client &client) {
 static void TestVerifier() {
 	Server server;
 	auto check = [&](const string &user, const string &password) {
-		return CheckTsqlLogin(*server.con->context, user, password);
+		return CheckTsqlLogin(*server.con->context, user, password, [](const std::function<void()> &work) { work(); });
 	};
 	Check(check("reader", "pass-word"), "the password is right");
 	Check(!check("reader", "pass-worD"), "the password is wrong");
@@ -1206,8 +1206,58 @@ static void TestPasswordTurns() {
 	checks.Begin(*socket);
 }
 
+//! The checks of any number of clients are done by a few threads, which end with the door
+static void TestPasswordThreads() {
+	Server server;
+	auto socket = Dial(server.port);
+	TdsPasswordChecks checks;
+	mutex lock;
+	set<std::thread::id> workers;
+	set<std::thread::id> clients;
+	atomic<idx_t> failures {0};
+	auto client = [&](bool fails) {
+		checks.Begin(*socket);
+		try {
+			checks.Run([&] {
+				std::this_thread::sleep_for(std::chrono::milliseconds(5));
+				lock_guard<mutex> guard(lock);
+				workers.insert(std::this_thread::get_id());
+				if (fails) {
+					throw IOException("no hash");
+				}
+			});
+		} catch (IOException &) {
+			failures++;
+		}
+		checks.End();
+	};
+	vector<std::thread> threads;
+	for (idx_t i = 0; i < 40; i++) {
+		threads.emplace_back([&, i] {
+			{
+				lock_guard<mutex> guard(lock);
+				clients.insert(std::this_thread::get_id());
+			}
+			client(i % 8 == 0);
+		});
+	}
+	for (auto &thread : threads) {
+		thread.join();
+	}
+	Check(!workers.empty() && workers.size() <= TdsPasswordChecks::MAX_AT_ONCE, "a few threads for all clients");
+	Check(std::none_of(workers.begin(), workers.end(), [&](std::thread::id id) { return clients.count(id) > 0; }),
+	      "none of them is a client's");
+	Check(failures == 5, "a failure is the client's own");
+	checks.Stop();
+	workers.clear();
+	client(false);
+	Check(workers.count(std::this_thread::get_id()) == 1, "after the end a check runs where it is asked for");
+	checks.Stop();
+}
+
 static void TestPasswords() {
 	TestPasswordTurns();
+	TestPasswordThreads();
 	const idx_t at_once = 4;
 	// the quickest of a few: a busy machine must not make the limit look broken
 	double check = 1000;

@@ -2,6 +2,8 @@
 
 #include "duckdb.hpp"
 
+#include <functional>
+
 namespace duckdb {
 
 class ExtensionLoader;
@@ -22,8 +24,12 @@ idx_t TsqlLoginMemory();
 //! For a statement that runs, whose transaction it uses
 void LoadTsqlLogins(ClientContext &context);
 
-//! Whether a tsql_login secret lets this login in. An unknown login costs the same work as a known one
-bool CheckTsqlLogin(ClientContext &context, const string &user, const string &password);
+//! Does the work it is given and returns after it, perhaps on another thread
+using tsql_hash_runner_t = std::function<void(const std::function<void()> &work)>;
+
+//! Whether a tsql_login secret lets this login in. An unknown login costs the same work as a known one. `run` does the
+//! hash, which takes nearly all of the time and TsqlLoginMemory, and nothing of DuckDB
+bool CheckTsqlLogin(ClientContext &context, const string &user, const string &password, const tsql_hash_runner_t &run);
 
 } // namespace door
 } // namespace tsql
