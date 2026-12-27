@@ -26,7 +26,7 @@ a secret. With a platform that follows certificates for all its doors, such as d
 - The door holds its pair - both TLS contexts, for TDS 7.x and for TDS 8 - behind one shared pointer. A new pair is made and checked first, then
   the pointer changes. A connection takes the pair when its handshake begins and keeps it, whatever comes later.
 - **A pair is judged whole** before anything changes: the certificate with its chain is read, so is the key, and it belongs to the certificate. A pair that
-  fails is not taken, and the door keeps the one it has.
+  fails is not taken, and the door keeps the one it has. A chain that breaks off in the middle of a certificate fails too.
 - Whether a certificate has expired is not judged, as at the start of a door: it is shown (below).
 - Nothing is resumed: the door gives out no session tickets, so an old certificate does not live on in one.
 
@@ -100,13 +100,13 @@ class TdsPlatform {
 ### What is seen
 
 - `tsql_doors()` gets `certificate_expires` and `certificate_taken` (TIMESTAMPTZ), and `certificate_error`: empty, or why the last renewal was not
-  taken - `unreadable`, `certificate_unparsable`, `key_unparsable`, `key_mismatch`, the words of duckdb-acl. `TdsDoorNumbers` has the same.
-- DuckDB's log gets a warning for each renewal that was refused, once, with that word and the door's address, and nothing of what was read.
+  taken - `unreadable`, `certificate_unparsable`, `key_unparsable`, `key_mismatch`, `refused_by_door`, the words of duckdb-acl. `TdsDoorNumbers` has the same.
+- DuckDB's log gets a warning for each renewal of its own that was refused, once, with that word and the door's address, and nothing of what was read.
 
 ## Enforcement & security
 
 - A bad renewal never closes a door and never leaves it without a certificate. It is never silent either.
-- The private key is in no error, no log and no answer of a function. The texts read from a file or a secret are wiped once the pair is made.
+- The private key is in no error, no log and no answer of a function. A key read from a file is wiped once the pair is made.
 - Without a platform every login has the rights of the process, so a client can replace the secret as it can replace a login's. Under a platform the
   platform decides that statement, as any other. Files are out of a client's reach once `enable_external_access` is off.
 - A platform that wants no key in a secret refuses such a door in `DoorStarts`: the paths are empty.
@@ -140,7 +140,8 @@ By hand: go-mssqldb and ODBC with a checked certificate over a renewal, and duck
 ## Alternatives considered
 
 - **Follow files even with duckdb-acl**, and tell it the state: two followers with two reports in one process.
-- **`cert` and `key` as PEM texts in `tsql_serve`**: the key would be in the text of a statement, and so in the query log. A secret is DuckDB's place for it.
+- **`cert` and `key` as PEM texts in `tsql_serve`**: nothing to follow, and the key in the text of one more
+  statement. A secret is DuckDB's place for it.
 - **A secret that holds paths**: a second way to say what `cert` and `key` say.
 - **A function that reads the certificate again** (`tsql_reload`): someone has to call it. The interval needs nobody.
 - **Watching files with the system's calls**: three interfaces, unreliable over the links that a kubelet changes. Two small files a minute cost nothing.

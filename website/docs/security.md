@@ -30,9 +30,16 @@ Rights for each client come from an extension that decides about the door's clie
   machine. No login and no address is ever blocked, so nobody can lock a user out. Use long random passwords, and block at the firewall by
   what the log says: a refused login is logged with its address.
 
+## The door's key
+
+- Files: let only the user of the process read them.
+- A `tsql_certificate` secret holds the private key itself. `duckdb_secrets()` shows it as `redacted`, and
+  `CREATE PERSISTENT SECRET` writes it to DuckDB's directory of secrets **without encryption**. The text of `CREATE SECRET` has the key
+  too, and DuckDB's log of queries, when it is on, keeps texts.
+
 ## What is kept and what is logged
 
 - A `tsql_login` secret holds a verifier, not the password.
-- Passwords and tokens never reach a log or an error message.
+- The door never writes a password, a token or its private key to a log or an error message.
 - `tsql_connections()` and `tsql_doors()` show no text of a statement.
 - `tsql_serve`, `tsql_stop`, `tsql_connections` and `tsql_doors` cannot be called by a client of the door.

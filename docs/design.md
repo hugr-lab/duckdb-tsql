@@ -86,7 +86,7 @@ server (the door) that lets Microsoft clients talk to DuckDB as to a SQL Server.
 
 ### 4.1 Surface
 
-`tsql_serve(uri, cert, key)` / `tsql_stop(uri)`. TLS is mandatory: SQL Server 2025 linked servers default to
+`tsql_serve(uri, cert, key)` / `tsql_stop(uri)`; a renewed certificate is taken while the door serves (spec 014). TLS is mandatory: SQL Server 2025 linked servers default to
 `Encrypt=Mandatory` with a trusted certificate, Elastic Query validates the chain, and a SQL login's password in LOGIN7
 is only obfuscated. TDS 7.4 with TLS 1.2 inside PRELOGIN first; TDS 8 (`Encrypt=Strict`, TLS first) later.
 

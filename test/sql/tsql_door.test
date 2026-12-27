@@ -130,7 +130,7 @@ SELECT count(*) FROM tsql_doors()
 query I
 SELECT string_agg(column_name, ',') FROM (DESCRIBE FROM tsql_doors())
 ----
-address,connections,running,waiting,bytes_held,connections_total,failed_logins,requests_complete,requests_cancelled,requests_yielded,requests_refused,requests_failed,out_of_memory,rows_sent,bytes_in,bytes_out
+address,connections,running,waiting,bytes_held,connections_total,failed_logins,requests_complete,requests_cancelled,requests_yielded,requests_refused,requests_failed,out_of_memory,rows_sent,bytes_in,bytes_out,certificate_expires,certificate_taken,certificate_error
 
 # serving
 statement error
@@ -142,6 +142,42 @@ statement error
 CALL tsql_serve('tds://127.0.0.1:0', cert := 'cert.pem')
 ----
 key is missing
+
+statement error
+CALL tsql_serve('tds://127.0.0.1:0', cert := 'cert.pem', key := 'key.pem', secret := 'door')
+----
+either cert and key, or secret
+
+statement error
+CALL tsql_serve('tds://127.0.0.1:0', secret := 'door')
+----
+no secret "door" of the type tsql_certificate
+
+# of another type
+statement error
+CALL tsql_serve('tds://127.0.0.1:0', secret := 'reader')
+----
+no secret "reader" of the type tsql_certificate
+
+statement error
+CREATE SECRET door (TYPE tsql_certificate, CERT 'x')
+----
+tsql_certificate: KEY is missing
+
+statement error
+CREATE SECRET door (TYPE tsql_certificate, CERT 'x', KEY 'y')
+----
+tsql_certificate: cert is not a certificate in PEM format
+
+statement error
+SET GLOBAL tsql_certificate_refresh = 1000001
+----
+between 0 and 1000000
+
+statement error
+SET SESSION tsql_certificate_refresh = 1
+----
+use SET GLOBAL
 
 foreach address 127.0.0.1:1433 http://127.0.0.1:1433 tds://127.0.0.1 tds://:1433 tds://127.0.0.1:x tds://127.0.0.1:65536 tds://::1:1433
 

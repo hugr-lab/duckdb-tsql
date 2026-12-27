@@ -31,9 +31,9 @@ const TdsBytes &ServerCollation() {
 
 } // namespace
 
-TdsDoorServices::TdsDoorServices(shared_ptr<TdsReferences> references_p, TdsTlsContext tls_p)
-    : references(std::move(references_p)), tls(std::move(tls_p)),
-      meters(make_shared_ptr<TdsDoorMeters>(references->Memory())) {
+TdsDoorServices::TdsDoorServices(shared_ptr<TdsReferences> references_p, shared_ptr<TdsCertificate> certificate_p)
+    : references(std::move(references_p)), certificate(std::move(certificate_p)),
+      meters(make_shared_ptr<TdsDoorMeters>(references->Memory(), certificate)) {
 }
 
 void TdsDoorServices::Log(const string &text) const {
@@ -231,12 +231,21 @@ shared_ptr<TdsPlatformLink> TdsConnection::Authenticate(const TdsLogin &login, c
 	}
 }
 
+void TdsConnection::AcceptTls(bool inside_prelogin) {
+	// this one to the end of the handshake, also when the door gets another meanwhile
+	auto certificate = services.certificate->Current();
+	if (!certificate) {
+		throw TdsDisconnect("the door stops");
+	}
+	channel.AcceptTls(*certificate, inside_prelogin);
+}
+
 void TdsConnection::SignIn() {
 	channel.Socket().SetDeadline(services.login_timeout);
 	auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(services.login_timeout);
 	bool strict = channel.StartsWithTls();
 	if (strict) {
-		channel.AcceptTls(services.tls, false);
+		AcceptTls(false);
 	}
 	auto prelogin = TdsPrelogin::Parse(ReadLoginMessage(TdsPacketType::PRELOGIN, MAX_PRELOGIN));
 	bool agrees = strict || prelogin.encryption == TdsEncryption::ON || prelogin.encryption == TdsEncryption::REQUIRED;
@@ -249,7 +258,7 @@ void TdsConnection::SignIn() {
 		if (prelogin.encryption == TdsEncryption::NOT_SUPPORTED) {
 			throw TdsDisconnect("the client cannot encrypt");
 		}
-		channel.AcceptTls(services.tls, true);
+		AcceptTls(true);
 	}
 
 	auto message = ReadLoginMessage(TdsPacketType::LOGIN7, MAX_LOGIN);

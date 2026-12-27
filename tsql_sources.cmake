@@ -98,6 +98,7 @@ set(TSQL_SOURCES
     mssql_codec_stubs.cpp
     tsql_variables.cpp
     tds_call.cpp
+    tds_certificate.cpp
     tds_channel.cpp
     tds_connection.cpp
     tds_platform_link.cpp

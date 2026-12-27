@@ -34,6 +34,8 @@ public:
 	void Add();
 	void Remove();
 	bool OnlyOurs();
+	//! With the database, which stays open meanwhile. False when it is closed
+	bool WithDatabase(const std::function<void(DatabaseInstance &)> &run);
 	//! Counts `new_size` bytes in `charge`. Up to `granted` it is never refused, beyond that OutOfMemoryException
 	void Reserve(TdsCharge &charge, idx_t new_size, idx_t granted);
 	//! The same for the capacity of a buffer

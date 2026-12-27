@@ -1,5 +1,6 @@
 #include "tds_door.hpp"
 
+#include "tds_certificate.hpp"
 #include "tds_connection.hpp"
 #include "tds_login.hpp"
 #include "tds_thread.hpp"
@@ -30,12 +31,12 @@ const char *const LOGIN_TIMEOUT_SETTING = "tsql_login_timeout";
 const char *const TOKEN_TIMEOUT_SETTING = "tsql_token_timeout";
 const char *const ANSWER_PIECE_SETTING = "tsql_answer_piece_size";
 const char *const SEND_BUFFER_SETTING = "tsql_send_buffer_size";
+const char *const CERTIFICATE_REFRESH_SETTING = "tsql_certificate_refresh";
 const char *const MAX_REQUEST_SETTING = "tsql_max_request_size";
 constexpr idx_t MAX_BEFORE_LOGIN = 100;
 constexpr idx_t BUSY_MILLISECONDS = 5;
 //! How often a door looks whether it should stop
 constexpr idx_t ACCEPT_MILLISECONDS = 200;
-constexpr idx_t MAX_PEM_SIZE = 1ULL << 20;
 
 //===--------------------------------------------------------------------===//
 // Door
@@ -44,10 +45,10 @@ constexpr idx_t MAX_PEM_SIZE = 1ULL << 20;
 //! One listening address. Its threads own it, so it outlives the database when that closes on one of them
 class TdsDoor : public enable_shared_from_this<TdsDoor> {
 public:
-	TdsDoor(shared_ptr<TdsReferences> references, TdsTlsContext tls, shared_ptr<TdsPlatform> platform,
-	        const string &host, uint16_t port, idx_t max_connections_p, idx_t login_timeout, idx_t token_timeout,
-	        const TdsSizes &sizes)
-	    : services(std::move(references), std::move(tls)), listener(make_uniq<TdsListener>(host, port)),
+	TdsDoor(shared_ptr<TdsReferences> references, shared_ptr<TdsCertificate> certificate,
+	        shared_ptr<TdsPlatform> platform, const string &host, uint16_t port, idx_t max_connections_p,
+	        idx_t login_timeout, idx_t token_timeout, const TdsSizes &sizes)
+	    : services(std::move(references), std::move(certificate)), listener(make_uniq<TdsListener>(host, port)),
 	      port(listener->Port()), max_connections(max_connections_p) {
 		services.login_timeout = login_timeout;
 		services.token_timeout = token_timeout;
@@ -59,6 +60,16 @@ public:
 	//! Set before Start
 	void SetAddress(const string &address) {
 		services.meters->address = address;
+	}
+	//! Set before Start: where the certificate came from, to look there again
+	void Follow(TdsCertificateFollower::source_t source, const TdsPemPair &served, std::chrono::seconds interval) {
+		// the door joins the thread, so it outlives what this holds
+		auto report = [this](TdsPairFault fault) {
+			services.Log(services.meters->address +
+			             ": the renewed certificate is not taken, the old one stays: " + TdsFaultWord(fault));
+		};
+		follower = make_uniq<TdsCertificateFollower>(services.certificate, std::move(source), std::move(report), served,
+		                                             interval);
 	}
 	const TdsDoorMeters &Meters() const {
 		return *services.meters;
@@ -76,10 +87,18 @@ public:
 		}
 		services.meters->open = true;
 		auto self = shared_from_this();
-		std::thread([self] {
-			MarkDoorThread();
-			self->Listen();
-		}).detach();
+		try {
+			if (follower) {
+				follower->Start();
+			}
+			std::thread([self] {
+				MarkDoorThread();
+				self->Listen();
+			}).detach();
+		} catch (std::exception &) {
+			End();
+			throw IOException("tsql_serve: the system has no thread for the door");
+		}
 	}
 
 	//! Cancels what runs and waits for every thread, unless the caller is one of them
@@ -143,10 +162,19 @@ private:
 			lock_guard<mutex> guard(clients_lock);
 			clients.clear();
 		}
-		services.meters->open = false;
+		End();
 		lock_guard<mutex> guard(lock);
 		finished = true;
 		stopped.notify_all();
+	}
+
+	//! Nobody is connected any more
+	void End() {
+		if (follower) {
+			follower->Stop();
+		}
+		services.certificate->Close();
+		services.meters->open = false;
 	}
 
 	void CheckPlatform() {
@@ -199,6 +227,8 @@ private:
 private:
 	TdsDoorServices services;
 	unique_ptr<TdsListener> listener;
+	//! Null when nobody has to look for a renewed certificate, or a platform does
+	unique_ptr<TdsCertificateFollower> follower;
 	const uint16_t port;
 	const idx_t max_connections;
 	//! For the listening thread to change the list and for others to read it
@@ -337,6 +367,8 @@ struct DoorFunctionData : public TableFunctionData {
 	DoorAddress address;
 	string certificate;
 	string key;
+	//! In the place of both
+	string secret;
 };
 
 struct DoorFunctionState : public GlobalTableFunctionState {
@@ -347,16 +379,19 @@ unique_ptr<GlobalTableFunctionState> DoorFunctionInit(ClientContext &, TableFunc
 	return make_uniq<DoorFunctionState>();
 }
 
-//! Through DuckDB's file system, so its limits on access hold
-string ReadPem(ClientContext &context, const string &path, const char *what) {
-	auto file = FileSystem::GetFileSystem(context).OpenFile(path, FileFlags::FILE_FLAGS_READ);
-	auto size = file->GetFileSize();
-	if (size == 0 || size > MAX_PEM_SIZE) {
-		throw InvalidInputException("tsql_serve: %s is not in PEM format", what);
+//! Of the machine itself: such a file is cheap to look at again
+bool IsLocalPath(const string &path) {
+	return path.find("://") == string::npos || StringUtil::StartsWith(path, "file://");
+}
+
+//! What the path means now, whatever directory the process goes to
+string FixedPath(ClientContext &context, const string &path) {
+	if (StringUtil::StartsWith(path, "file:")) {
+		return path;
 	}
-	string text(size, '\0');
-	file->Read(data_ptr_cast(&text[0]), size, 0);
-	return text;
+	auto &files = FileSystem::GetFileSystem(context);
+	auto expanded = files.ExpandPath(path);
+	return files.IsPathAbsolute(expanded) ? expanded : files.JoinPath(FileSystem::GetWorkingDirectory(), expanded);
 }
 
 void CheckOutsideDoor(ClientContext &context, const char *function) {
@@ -366,12 +401,9 @@ void CheckOutsideDoor(ClientContext &context, const char *function) {
 	}
 }
 
-string PathParameter(TableFunctionBindInput &input, const char *name) {
+string TextParameter(TableFunctionBindInput &input, const char *name) {
 	auto entry = input.named_parameters.find(name);
-	if (entry == input.named_parameters.end() || entry->second.IsNull() || entry->second.ToString().empty()) {
-		throw BinderException("tsql_serve: %s is missing. A door always encrypts", name);
-	}
-	return entry->second.ToString();
+	return entry == input.named_parameters.end() || entry->second.IsNull() ? string() : entry->second.ToString();
 }
 
 unique_ptr<DoorFunctionData> BindAddress(TableFunctionBindInput &input, vector<LogicalType> &types,
@@ -392,8 +424,20 @@ unique_ptr<FunctionData> ServeBind(ClientContext &context, TableFunctionBindInpu
 	// the zone of the door's connections is its setting. Without it every cast to a datetimeoffset loads it by itself
 	ExtensionHelper::TryAutoLoadExtension(context, "icu");
 	auto data = BindAddress(input, types, names);
-	data->certificate = PathParameter(input, "cert");
-	data->key = PathParameter(input, "key");
+	data->certificate = TextParameter(input, "cert");
+	data->key = TextParameter(input, "key");
+	data->secret = TextParameter(input, "secret");
+	if (!data->secret.empty()) {
+		if (!data->certificate.empty() || !data->key.empty()) {
+			throw BinderException("tsql_serve: give either cert and key, or secret");
+		}
+		return std::move(data);
+	}
+	for (auto name : {"cert", "key"}) {
+		if (TextParameter(input, name).empty()) {
+			throw BinderException("tsql_serve: %s is missing. A door always encrypts", name);
+		}
+	}
 	return std::move(data);
 }
 
@@ -419,6 +463,34 @@ idx_t DoorSize(ClientContext &context, const char *name) {
 	return DBConfig::ParseMemoryLimitOrMaximum(StringValue::Get(value));
 }
 
+//! Where to look for a renewed pair. Nowhere when a file is not on this machine
+TdsCertificateFollower::source_t CertificateSource(ClientContext &context, const DoorFunctionData &data,
+                                                   const shared_ptr<TdsReferences> &references) {
+	if (!data.secret.empty()) {
+		auto name = data.secret;
+		return [name, references](TdsPemPair &pair) {
+			bool open = references->WithDatabase([&](DatabaseInstance &instance) {
+				CatalogTransaction committed(instance, SYSTEM_TRANSACTION_TIMESTAMP, VisibilityBound::AllCommitted());
+				ReadCertificateSecret(instance, committed, name, pair);
+			});
+			if (!open) {
+				throw IOException("the database is closed");
+			}
+		};
+	}
+	if (!IsLocalPath(data.certificate) || !IsLocalPath(data.key)) {
+		return nullptr;
+	}
+	auto certificate = FixedPath(context, data.certificate);
+	auto key = FixedPath(context, data.key);
+	// past enable_external_access: these are the files that tsql_serve was allowed to read
+	shared_ptr<FileSystem> files = FileSystem::CreateLocal();
+	return [certificate, key, files](TdsPemPair &pair) {
+		pair.certificate = ReadPemFile(*files, certificate);
+		pair.key = ReadPemFile(*files, key);
+	};
+}
+
 void ServeFunction(ClientContext &context, TableFunctionInput &input, DataChunk &output) {
 	auto &state = input.global_state->Cast<DoorFunctionState>();
 	if (state.done) {
@@ -429,9 +501,21 @@ void ServeFunction(ClientContext &context, TableFunctionInput &input, DataChunk 
 		throw PermissionException("tsql_serve: listening is disabled by enable_external_access");
 	}
 	auto &data = input.bind_data->Cast<DoorFunctionData>();
-	TdsTlsContext tls(ReadPem(context, data.certificate, "cert"), ReadPem(context, data.key, "key"));
-
 	auto &instance = DatabaseInstance::GetDatabase(context);
+	TdsPemPair pair;
+	if (data.secret.empty()) {
+		// through DuckDB's file system, so its limits on access hold
+		auto &files = FileSystem::GetFileSystem(context);
+		pair.certificate = ReadPemFile(files, data.certificate);
+		pair.key = ReadPemFile(files, data.key);
+	} else {
+		ReadCertificateSecret(instance, CatalogTransaction::GetSystemCatalogTransaction(context), data.secret, pair);
+	}
+	auto fault = TdsPairFault::NONE;
+	auto tls = TdsTlsContext::Make(pair.certificate, pair.key, fault);
+	if (!tls) {
+		throw InvalidInputException("tsql_serve: %s", TdsFaultText(fault));
+	}
 	auto platform = FindTdsPlatform(instance);
 	if (!platform) {
 		LoadTsqlLogins(context);
@@ -450,12 +534,18 @@ void ServeFunction(ClientContext &context, TableFunctionInput &input, DataChunk 
 	sizes.answer_piece = DoorSize(context, ANSWER_PIECE_SETTING);
 	sizes.send_buffer = DoorSize(context, SEND_BUFFER_SETTING);
 	sizes.max_request = DoorSize(context, MAX_REQUEST_SETTING);
-	auto door = make_shared_ptr<TdsDoor>(doors->references, std::move(tls), std::move(platform), address.host,
-	                                     address.port, DoorSetting(context, MAX_CONNECTIONS_SETTING),
-	                                     DoorSetting(context, LOGIN_TIMEOUT_SETTING),
-	                                     DoorSetting(context, TOKEN_TIMEOUT_SETTING), sizes);
+	auto door = make_shared_ptr<TdsDoor>(
+	    doors->references, make_shared_ptr<TdsCertificate>(std::move(tls)), std::move(platform), address.host,
+	    address.port, DoorSetting(context, MAX_CONNECTIONS_SETTING), DoorSetting(context, LOGIN_TIMEOUT_SETTING),
+	    DoorSetting(context, TOKEN_TIMEOUT_SETTING), sizes);
 	address.port = door->Port();
 	door->SetAddress(address.ToString());
+	const std::chrono::seconds interval(DoorSetting(context, CERTIFICATE_REFRESH_SETTING));
+	if (interval.count() > 0) {
+		if (auto source = CertificateSource(context, data, doors->references)) {
+			door->Follow(std::move(source), pair, interval);
+		}
+	}
 	door->Start();
 	ProcessDoors::Get().Add(door);
 	doors->doors[address.ToString()] = std::move(door);
@@ -582,6 +672,12 @@ unique_ptr<FunctionData> DoorsBind(ClientContext &context, TableFunctionBindInpu
 		names.emplace_back(column.name);
 		types.push_back(LogicalType::UBIGINT);
 	}
+	for (auto name : {"certificate_expires", "certificate_taken"}) {
+		names.emplace_back(name);
+		types.push_back(LogicalType::TIMESTAMP_TZ);
+	}
+	names.emplace_back("certificate_error");
+	types.push_back(LogicalType::VARCHAR);
 	return make_uniq<TableFunctionData>();
 }
 
@@ -607,6 +703,9 @@ void DoorsFunction(ClientContext &, TableFunctionInput &input, DataChunk &output
 		for (auto &column : DOOR_COLUMNS) {
 			output.data[at++].Append(Value::UBIGINT(door.*column.number));
 		}
+		output.data[at++].Append(Value::TIMESTAMPTZ(timestamp_tz_t(door.certificate_expires)));
+		output.data[at++].Append(Value::TIMESTAMPTZ(timestamp_tz_t(door.certificate_taken)));
+		output.data[at++].Append(Value(door.certificate_error));
 	}
 }
 
@@ -636,10 +735,18 @@ void CheckDoorSetting(ClientContext &, SetScope scope, Value &value) {
 	}
 }
 
+void CheckRefresh(ClientContext &, SetScope scope, Value &value) {
+	CheckDoorScope(scope);
+	if (value.IsNull() || value.GetValue<uint64_t>() > 1000000) {
+		throw InvalidInputException("the setting must be between 0 and 1000000");
+	}
+}
+
 } // namespace
 
 void RegisterTsqlDoor(ExtensionLoader &loader) {
 	RegisterTsqlLoginSecret(loader);
+	RegisterTsqlCertificateSecret(loader);
 
 	auto &config = DBConfig::GetConfig(loader.GetDatabaseInstance());
 	config.AddExtensionOption(MAX_CONNECTIONS_SETTING,
@@ -654,6 +761,11 @@ void RegisterTsqlDoor(ExtensionLoader &loader) {
 	    "A door reads it when it starts",
 	    LogicalType::UBIGINT, Value::UBIGINT(300), CheckDoorSetting, SetScope::GLOBAL);
 
+	config.AddExtensionOption(CERTIFICATE_REFRESH_SETTING,
+	                          "Seconds after which a TDS door looks again for a renewed certificate, 0 for never. "
+	                          "A door reads it when it starts",
+	                          LogicalType::UBIGINT, Value::UBIGINT(60), CheckRefresh, SetScope::GLOBAL);
+
 	auto add_size = [&](const char *name, const char *description, const char *value) {
 		config.AddExtensionOption(name, string(description) + ". A door reads it when it starts", LogicalType::VARCHAR,
 		                          Value(value), CheckDoorSize, SetScope::GLOBAL);
@@ -665,6 +777,7 @@ void RegisterTsqlDoor(ExtensionLoader &loader) {
 	TableFunction serve("tsql_serve", {LogicalType::VARCHAR}, ServeFunction, ServeBind, DoorFunctionInit);
 	serve.GetSignature().AddKeywordOnly("cert", LogicalType::VARCHAR, Value(LogicalType::VARCHAR));
 	serve.GetSignature().AddKeywordOnly("key", LogicalType::VARCHAR, Value(LogicalType::VARCHAR));
+	serve.GetSignature().AddKeywordOnly("secret", LogicalType::VARCHAR, Value(LogicalType::VARCHAR));
 	loader.RegisterFunction(serve);
 	loader.RegisterFunction(
 	    TableFunction("tsql_stop", {LogicalType::VARCHAR}, StopFunction, StopBind, DoorFunctionInit));

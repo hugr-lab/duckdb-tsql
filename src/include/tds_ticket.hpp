@@ -1,5 +1,6 @@
 #pragma once
 
+#include "tds_certificate.hpp"
 #include "tds_memory.hpp"
 #include "tds_platform.hpp"
 #include "tds_socket.hpp"
@@ -15,12 +16,13 @@ class TdsWorker;
 //! What a door counts. Its requests hold it, so it may outlive the door and the database
 class TdsDoorMeters : public TdsDoorView {
 public:
-	explicit TdsDoorMeters(shared_ptr<TdsMemory> database);
+	TdsDoorMeters(shared_ptr<TdsMemory> database, shared_ptr<TdsCertificate> certificate);
 
 	//! Set before anyone else sees this
 	string address;
 	//! Everything the door holds
 	const shared_ptr<TdsMemory> memory;
+	const shared_ptr<TdsCertificate> certificate;
 
 	atomic<bool> open {false};
 	atomic<uint64_t> connections {0};

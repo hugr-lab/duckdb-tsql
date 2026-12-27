@@ -1,5 +1,8 @@
 #include "tds_channel.hpp"
 
+#include "duckdb/common/types/date.hpp"
+#include "duckdb/common/types/time.hpp"
+
 #include <openssl/bio.h>
 #include <openssl/err.h>
 #include <openssl/pem.h>
@@ -38,10 +41,13 @@ unique_ptr<BIO, int (*)(BIO *)> OpenText(const string &text) {
 	return unique_ptr<BIO, int (*)(BIO *)>(BIO_new_mem_buf(text.data(), NumericCast<int>(text.size())), BIO_free);
 }
 
-TdsTlsContext::context_ptr MakeContext(const string &certificate, const string &key) {
+//! Null with a fault
+TdsTlsContext::context_ptr MakeContext(const string &certificate, const string &key, TdsPairFault &fault) {
 	TdsTlsContext::context_ptr context(SSL_CTX_new(TLS_server_method()), SSL_CTX_free);
+	TdsTlsContext::context_ptr nothing(nullptr, SSL_CTX_free);
 	if (!context) {
-		throw IOException("tsql_serve: TLS does not start");
+		fault = TdsPairFault::REFUSED;
+		return nothing;
 	}
 	auto handle = context.get();
 	SSL_CTX_set_min_proto_version(handle, TLS1_2_VERSION);
@@ -51,46 +57,105 @@ TdsTlsContext::context_ptr MakeContext(const string &certificate, const string &
 
 	auto certificates = OpenText(certificate);
 	idx_t count = 0;
-	while (true) {
+	bool whole = true;
+	while (whole) {
 		unique_ptr<X509, void (*)(X509 *)> entry(PEM_read_bio_X509(certificates.get(), nullptr, NoPassword, nullptr),
 		                                         X509_free);
 		if (!entry) {
+			// after the last one there is no beginning of another. Anything else is a chain cut short
+			whole = ERR_GET_REASON(ERR_peek_last_error()) == PEM_R_NO_START_LINE;
 			break;
 		}
 		auto added = count == 0 ? SSL_CTX_use_certificate(handle, entry.get())
 		                        : SSL_CTX_add1_chain_cert(handle, entry.get()); // NOLINT: OpenSSL's macro casts
-		if (added != 1) {
-			count = 0;
-			break;
-		}
+		whole = added == 1;
 		count++;
 	}
-	if (count == 0) {
-		ERR_clear_error();
-		throw InvalidInputException("tsql_serve: cert is not a certificate in PEM format");
+	ERR_clear_error();
+	if (count == 0 || !whole) {
+		fault = TdsPairFault::CERTIFICATE;
+		return nothing;
 	}
 	auto key_text = OpenText(key);
 	unique_ptr<EVP_PKEY, void (*)(EVP_PKEY *)> private_key(
 	    PEM_read_bio_PrivateKey(key_text.get(), nullptr, NoPassword, nullptr), EVP_PKEY_free);
 	bool fits =
 	    private_key && SSL_CTX_use_PrivateKey(handle, private_key.get()) == 1 && SSL_CTX_check_private_key(handle) == 1;
-	bool readable = private_key != nullptr;
 	ERR_clear_error();
-	if (!readable) {
-		throw InvalidInputException("tsql_serve: key is not a private key in PEM format, or it has a password");
-	}
 	if (!fits) {
-		throw InvalidInputException("tsql_serve: the key does not belong to the certificate");
+		fault = private_key ? TdsPairFault::MISMATCH : TdsPairFault::KEY;
+		return nothing;
 	}
 	return context;
 }
 
+timestamp_t ExpiryOf(SSL_CTX *context) {
+	tm time;
+	auto certificate = SSL_CTX_get0_certificate(context);
+	if (!certificate || ASN1_TIME_to_tm(X509_get0_notAfter(certificate), &time) != 1) {
+		return timestamp_t::infinity();
+	}
+	return Timestamp::FromDatetime(Date::FromDate(time.tm_year + 1900, time.tm_mon + 1, time.tm_mday),
+	                               Time::FromTime(time.tm_hour, time.tm_min, time.tm_sec));
+}
+
 } // namespace
 
-TdsTlsContext::TdsTlsContext(const string &certificate, const string &key)
-    : inside_prelogin(MakeContext(certificate, key)), first(MakeContext(certificate, key)) {
+const char *TdsFaultWord(TdsPairFault fault) {
+	switch (fault) {
+	case TdsPairFault::NONE:
+		return "";
+	case TdsPairFault::UNREADABLE:
+		return "unreadable";
+	case TdsPairFault::CERTIFICATE:
+		return "certificate_unparsable";
+	case TdsPairFault::KEY:
+		return "key_unparsable";
+	case TdsPairFault::MISMATCH:
+		return "key_mismatch";
+	default:
+		return "refused_by_door";
+	}
+}
+
+const char *TdsFaultText(TdsPairFault fault) {
+	switch (fault) {
+	case TdsPairFault::UNREADABLE:
+		return "cert or key cannot be read";
+	case TdsPairFault::CERTIFICATE:
+		return "cert is not a certificate in PEM format";
+	case TdsPairFault::KEY:
+		return "key is not a private key in PEM format, or it has a password";
+	case TdsPairFault::MISMATCH:
+		return "the key does not belong to the certificate";
+	case TdsPairFault::STOPPED:
+		return "the door stopped";
+	default:
+		return "TLS does not start";
+	}
+}
+
+TdsTlsContext::TdsTlsContext(context_ptr inside_prelogin_p, context_ptr first_p)
+    : inside_prelogin(std::move(inside_prelogin_p)), first(std::move(first_p)), expires(ExpiryOf(first.get())) {
 	SSL_CTX_set_max_proto_version(inside_prelogin.get(), TLS1_2_VERSION);
 	SSL_CTX_set_alpn_select_cb(first.get(), SelectAlpn, nullptr);
+}
+
+shared_ptr<TdsTlsContext> TdsTlsContext::Make(const string &certificate, const string &key, TdsPairFault &fault) {
+	fault = TdsPairFault::NONE;
+	try {
+		auto inside_prelogin = MakeContext(certificate, key, fault);
+		if (!inside_prelogin) {
+			return nullptr;
+		}
+		auto first = MakeContext(certificate, key, fault);
+		if (first) {
+			return make_shared_ptr<TdsTlsContext>(std::move(inside_prelogin), std::move(first));
+		}
+	} catch (std::exception &) {
+		fault = TdsPairFault::REFUSED;
+	}
+	return nullptr;
 }
 
 TdsChannel::TdsChannel(unique_ptr<TdsSocket> socket_p, const shared_ptr<TdsMemory> &memory)

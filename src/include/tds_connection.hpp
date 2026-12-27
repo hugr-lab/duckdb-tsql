@@ -29,10 +29,10 @@ private:
 
 //! What a client's connection needs of its door
 struct TdsDoorServices {
-	TdsDoorServices(shared_ptr<TdsReferences> references, TdsTlsContext tls);
+	TdsDoorServices(shared_ptr<TdsReferences> references, shared_ptr<TdsCertificate> certificate);
 
 	shared_ptr<TdsReferences> references;
-	TdsTlsContext tls;
+	const shared_ptr<TdsCertificate> certificate;
 	//! Decides about the clients. A door keeps the one it started with, or none
 	shared_ptr<TdsPlatform> platform;
 	idx_t login_timeout = 0;
@@ -84,6 +84,7 @@ public:
 private:
 	//! A whole message before the login: anyone may send it
 	TdsBytes ReadLoginMessage(TdsPacketType expected, idx_t limit);
+	void AcceptTls(bool inside_prelogin);
 	void SignIn();
 	//! Tells the client where to get a token, and waits for it
 	void FetchToken(TdsLogin &login, const string &refusal, const string &who);

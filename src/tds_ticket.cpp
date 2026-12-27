@@ -17,7 +17,8 @@ constexpr std::chrono::milliseconds LONGEST = std::chrono::hours(24);
 // Door
 //===--------------------------------------------------------------------===//
 
-TdsDoorMeters::TdsDoorMeters(shared_ptr<TdsMemory> database) : memory(make_shared_ptr<TdsMemory>(std::move(database))) {
+TdsDoorMeters::TdsDoorMeters(shared_ptr<TdsMemory> database, shared_ptr<TdsCertificate> certificate_p)
+    : memory(make_shared_ptr<TdsMemory>(std::move(database))), certificate(std::move(certificate_p)) {
 }
 
 TdsDoorNumbers TdsDoorMeters::Read() const {
@@ -42,6 +43,7 @@ TdsDoorNumbers TdsDoorMeters::Read() const {
 	result.rows = rows;
 	result.bytes_in = bytes_in;
 	result.bytes_out = bytes_out;
+	certificate->Read(result);
 	return result;
 }
 

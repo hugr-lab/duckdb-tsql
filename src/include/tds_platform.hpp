@@ -51,6 +51,7 @@
 
 #include "duckdb/common/shared_ptr.hpp"
 #include "duckdb/common/string.hpp"
+#include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/common/vector.hpp"
 #include "duckdb/storage/object_cache.hpp"
 
@@ -220,6 +221,13 @@ struct TdsDoorNumbers {
 	uint64_t rows = 0;
 	uint64_t bytes_in = 0;
 	uint64_t bytes_out = 0;
+
+	//! What new connections are shown, and since when
+	timestamp_t certificate_expires;
+	timestamp_t certificate_taken;
+	//! Why the last renewal was not taken: unreadable, certificate_unparsable, key_unparsable, key_mismatch,
+	//! refused_by_door. Empty when nothing is wrong
+	string certificate_error;
 };
 
 //! A door, to be read from any thread. It may be kept after the door stopped
