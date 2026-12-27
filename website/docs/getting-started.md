@@ -2,15 +2,21 @@
 
 ## Load the extension
 
-There is no release yet. [Build it from source](development.md), then start the DuckDB that was built with it and load the file:
+A release is for one version of DuckDB, which its notes name: 2.0.1 for 0.1.0. Download the archive for your platform from the
+[releases](https://github.com/hugr-lab/duckdb-tsql/releases) and unpack it. `SELECT platform FROM pragma_platform()` in DuckDB says which
+platform it is. DuckDB has not signed the file, so it takes it only when started with `-unsigned`:
 
 ```sh
-build/release/duckdb -unsigned
+unzip tsql-0.1.0-linux_amd64.zip
+duckdb -unsigned
 ```
 
 ```sql
-LOAD 'build/release/extension/tsql/tsql.duckdb_extension';
+INSTALL './tsql.duckdb_extension';   -- once
+LOAD tsql;
 ```
+
+Keep the name of the file: DuckDB takes the extension's name from it. To build it yourself, see [Development](development.md).
 
 ## Run T-SQL
 

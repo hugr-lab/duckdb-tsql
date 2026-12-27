@@ -62,7 +62,8 @@ EXEC ('SELECT name FROM sales.dbo.customers WHERE id = ?', 42) AT duckdb;
 
 ## Status
 
-Under development, for DuckDB v2.0.1. There is no release yet: it is [built from source](#build-and-test).
+Young, for DuckDB v2.0.1. The [releases](https://github.com/hugr-lab/duckdb-tsql/releases) have the binaries;
+[Getting started](https://hugr-lab.github.io/duckdb-tsql/getting-started/) shows how to install one.
 
 - **Works**: queries and DML in T-SQL; linked servers (checked with SQL Server 2025); `sqlcmd`, ODBC, go-mssqldb and FreeTDS, tested on
   every change against answers recorded from SQL Server 2025; parameters, prepared statements, transactions, MARS.

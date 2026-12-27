@@ -59,23 +59,10 @@ jobs:
         with:
           path: artifacts
 
-      - name: Name them by version and platform, and checksum them
-        shell: bash
+      - name: An archive for each platform, and the checksums
+        run: scripts/ci/package_release.sh "$VERSION" artifacts release
         env:
           VERSION: ${{ needs.guard.outputs.version }}
-        run: |
-          mkdir -p release
-          # one artifact per platform: tsql-<duckdb version>-extension-<platform>/tsql.duckdb_extension
-          for dir in artifacts/tsql-*-extension-*; do
-            platform="${dir##*-extension-}"
-            file=$(find "$dir" -name 'tsql.duckdb_extension' | head -1)
-            [ -n "$file" ] || { echo "no binary in $dir"; continue; }
-            cp "$file" "release/tsql-${VERSION}-${platform}.duckdb_extension"
-          done
-          cd release
-          ls -l
-          sha256sum *.duckdb_extension > SHA256SUMS.txt
-          cat SHA256SUMS.txt
 
       - name: Create the GitHub release
         uses: softprops/action-gh-release@v2
@@ -86,23 +73,30 @@ jobs:
           prerelease: ${{ contains(github.ref_name, '-') }}
           fail_on_unmatched_files: true
           files: |
-            release/*.duckdb_extension
+            release/*.zip
             release/SHA256SUMS.txt
           body: |
             ## tsql ${{ github.ref_name }} - T-SQL for DuckDB
 
-            Built for DuckDB **2.0.1**. The binaries are not signed, so DuckDB loads them with `-unsigned` only:
+            T-SQL as a dialect of DuckDB's parser, and a TDS server that a SQL Server linked server, `sqlcmd`, ODBC,
+            go-mssqldb and FreeTDS talk to as to a SQL Server.
+            [Documentation](https://hugr-lab.github.io/duckdb-tsql/) -
+            [limitations](https://hugr-lab.github.io/duckdb-tsql/reference/limitations/)
+
+            ### Install
+
+            For DuckDB **2.0.1** and no other version. `SELECT platform FROM pragma_platform()` says which archive is
+            yours. Unpack it and start DuckDB with `-unsigned`, since the file is not signed by DuckDB:
 
             ```sql
-            INSTALL 'tsql-${{ needs.guard.outputs.version }}-<platform>.duckdb_extension';
+            INSTALL './tsql.duckdb_extension';
             LOAD tsql;
             ```
 
-            Business Source License 1.1: free in production, a commercial licence only to offer it to others as a
-            hosted or managed service.
+            `SHA256SUMS.txt` has the checksums of the archives.
 
-            ### Verify
+            ### License
 
-            ```bash
-            sha256sum -c SHA256SUMS.txt
-            ```
+            [Business Source License 1.1](https://github.com/hugr-lab/duckdb-tsql/blob/${{ github.ref_name }}/LICENSE):
+            free for your own internal use, in production too. A commercial license is needed to offer it as a hosted
+            service, or to make it a part of a product that you offer commercially.
