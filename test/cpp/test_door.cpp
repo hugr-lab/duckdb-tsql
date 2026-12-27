@@ -461,10 +461,16 @@ public:
 		Flush();
 	}
 
+	//! Before a packet or a frame of MARS: a linked server of SQL Server 2022 hangs up on a TLS record with two
+	void CheckRecordEnds() {
+		Check(!tls || SSL_pending(tls.get()) == 0, "a TLS record holds one packet");
+	}
+
 	Received ReadMessage(idx_t *largest = nullptr) {
 		Received body;
 		while (true) {
 			uint8_t header[TDS_PACKET_HEADER];
+			CheckRecordEnds();
 			Read(header, sizeof(header));
 			idx_t length = idx_t(header[2]) << 8 | header[3];
 			if (largest) {
@@ -845,6 +851,7 @@ public:
 	//! Takes one frame of any session. A reader that does not `accept` leaves its window as it is
 	void ReadFrame(uint16_t accept) {
 		TdsBytes header(16);
+		client.CheckRecordEnds();
 		client.Read(header.data(), header.size());
 		TdsReader reader(header);
 		Check(reader.ReadByte() == 0x53, "a frame");

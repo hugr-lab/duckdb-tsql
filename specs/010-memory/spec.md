@@ -95,7 +95,8 @@ They take the sizes DuckDB takes for `memory_limit`. The times of the queue are 
 `TdsLane::Send` writes the header of a packet and its part of the encoded rows into one buffer of
 `tsql_send_buffer_size`, encrypts it and sends it. The buffer
 and the one for the encrypted bytes stay with the connection while an answer is sent. The vector
-of packets and the joined copy go away, and OpenSSL never holds more than one block. MARS frames go the same way, within the client's window.
+of packets and the joined copy go away, and OpenSSL never holds more than one block.
+Within a block every packet is a TLS record of its own (spec 002). MARS frames go the same way, within the client's window.
 
 ### Everything the door allocates is counted by DuckDB
 

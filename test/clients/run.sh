@@ -54,6 +54,8 @@ door=
 trap '[ -z "$door" ] || { kill "$door" && wait "$door"; } 2>/dev/null || true; rm -rf "$tmp"' EXIT
 openssl req -x509 -newkey rsa:2048 -nodes -keyout "$tmp/key.pem" -out "$tmp/cert.pem" -days 2 -subj /CN=localhost 2>/dev/null
 mkfifo "$tmp/in"
+# before their writers, which open them only when this side has opened the pipe, and may be slower than the first look
+touch "$tmp/door.log" "$tmp/toy.log"
 # -batch: the answers come at once, not when the CLI ends
 "$duckdb" -unsigned -batch -csv -noheader <"$tmp/in" >"$tmp/door.log" 2>&1 & door=$!
 exec 3>"$tmp/in"
