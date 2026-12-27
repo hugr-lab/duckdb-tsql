@@ -2,6 +2,8 @@
 
 #include "duckdb.hpp"
 
+#include "mssql_memory_hook.hpp"
+
 namespace duckdb {
 namespace tsql {
 namespace door {
@@ -23,7 +25,6 @@ struct TdsCollation {
 	string Bytes() const;
 };
 
-//! DuckDB chunks to the TDS tokens of a result: COLMETADATA, then ROW. A column's codec follows from its type alone
 //! Rows that are encoded at once
 struct TdsRowPiece {
 	idx_t count = 0;
@@ -33,6 +34,7 @@ struct TdsRowPiece {
 	bool oversized = false;
 };
 
+//! DuckDB chunks to the TDS tokens of a result: COLMETADATA, then ROW. A column's codec follows from its type alone
 class TdsRowStream {
 public:
 	//! utf8: the client acknowledged UTF8_SUPPORT; another one gets nvarchar, as from SQL Server
@@ -43,12 +45,14 @@ public:
 	TdsWireType WireType(idx_t column) const;
 	//! Of every text
 	static TdsCollation Collation();
-	void WriteHeader(vector<uint8_t> &out) const;
-	//! The rows from this one on that take about `size` bytes, at least one
-	TdsRowPiece RowsThatFit(const DataChunk &chunk, idx_t from, idx_t size) const;
+	void WriteHeader(mssql::HookedBuffer &out) const;
+	//! Estimates the rows of a chunk, for RowsThatFit
+	void Measure(DataChunk &chunk);
+	//! The rows of that chunk from this one on that take about `size` bytes, at least one
+	TdsRowPiece RowsThatFit(idx_t from, idx_t size) const;
 	//! All rows of the chunk, or none and an exception: half a row would break the stream. `allocator` is for the copy
-	//! of values SQL Server has no type for
-	void WriteRows(DataChunk &chunk, vector<uint8_t> &out, Allocator &allocator);
+	//! of values SQL Server has no type for. A buffer with room for them is not made larger on a guess
+	void WriteRows(DataChunk &chunk, mssql::HookedBuffer &out, Allocator &allocator);
 
 private:
 	struct Columns;
@@ -56,6 +60,8 @@ private:
 	//! What is encoded: the result's types, or VARCHAR where SQL Server has no such type
 	vector<LogicalType> wire_types;
 	bool needs_cast = false;
+	//! Of each row of the measured chunk
+	vector<idx_t> row_bytes;
 };
 
 } // namespace door

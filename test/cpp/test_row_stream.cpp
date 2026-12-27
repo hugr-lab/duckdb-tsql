@@ -27,8 +27,8 @@ struct Encoded {
 	vector<LogicalType> types;
 	vector<vector<Value>> rows;
 	std::vector<tds::ColumnMetadata> columns;
-	vector<uint8_t> header;
-	vector<uint8_t> body;
+	mssql::HookedBuffer header;
+	mssql::HookedBuffer body;
 };
 
 //! Runs the query, encodes its result and reads it back; throws where the encoder refuses
@@ -140,7 +140,7 @@ static void CheckRefused(Connection &con, const string &expression) {
 		return;
 	}
 	TdsRowStream stream(result->GetTypes(), {"v"}, true);
-	vector<uint8_t> out {1, 2, 3};
+	mssql::HookedBuffer out {1, 2, 3};
 	try {
 		auto chunk = result->Fetch();
 		stream.WriteRows(*chunk, out, Allocator::DefaultAllocator());
@@ -150,7 +150,7 @@ static void CheckRefused(Connection &con, const string &expression) {
 	}
 }
 
-static string Hex(const vector<uint8_t> &bytes) {
+static string Hex(const mssql::HookedBuffer &bytes) {
 	static constexpr const char *DIGITS = "0123456789ABCDEF";
 	string result;
 	for (auto byte : bytes) {
@@ -316,6 +316,38 @@ static void TestBytes(Connection &con) {
 	           "FFFF");
 }
 
+//! The estimate, which the door makes room by before the rows are encoded
+static void TestEstimate(Connection &con) {
+	const idx_t mb = 1 << 20;
+	for (const string sql :
+	     {"SELECT i::INTEGER AS a, i AS b, i % 2 = 0 AS c, i::DOUBLE AS d, i::DECIMAL(38, 4) AS e, uuid() AS f, "
+	      "DATE '2026-12-27' AS g, TIME '10:11:12.123456' AS h, now()::TIMESTAMP AS i, now() AS j FROM range(2000) "
+	      "t(i)",
+	      "SELECT repeat('é', i::INTEGER) AS a, repeat('x', 3) AS b, NULL::VARCHAR AS c FROM range(2000) t(i)",
+	      "SELECT repeat('x', 100)::BLOB AS a, 'ab'::MSSQL_VARCHAR(3) AS b, 1 AS c FROM range(2000) t(i)",
+	      "SELECT i::INTEGER::sql_variant AS a, repeat('x', 4000)::sql_variant AS b FROM range(2000) t(i)"}) {
+		for (const bool utf8 : {true, false}) {
+			auto result = con.Query(sql);
+			Check(!result->HasError(), sql);
+			vector<string> names(result->GetTypes().size(), "v");
+			TdsRowStream stream(result->GetTypes(), names, utf8);
+			auto chunk = result->Fetch();
+			stream.Measure(*chunk);
+			auto all = stream.RowsThatFit(0, NumericLimits<idx_t>::Maximum());
+			Check(all.count == chunk->size() && !all.oversized, "every row is measured: " + sql);
+			auto piece = stream.RowsThatFit(1, mb);
+			Check(piece.count == all.count - 1 || (piece.bytes >= mb && piece.count < all.count - 1),
+			      "a piece ends at its size: " + sql);
+			mssql::HookedBuffer out;
+			out.reserve(all.bytes);
+			const auto capacity = out.capacity();
+			stream.WriteRows(*chunk, out, Allocator::DefaultAllocator());
+			Check(out.size() <= all.bytes && out.capacity() == capacity,
+			      "the rows take " + to_string(out.size()) + " bytes, not over " + to_string(all.bytes) + ": " + sql);
+		}
+	}
+}
+
 int main() {
 	try {
 		DuckDB db(nullptr);
@@ -326,6 +358,7 @@ int main() {
 		TestValues(con);
 		TestStream(con);
 		TestBytes(con);
+		TestEstimate(con);
 		TestCodePage();
 	} catch (std::exception &ex) {
 		std::cerr << "FAILED: " << ex.what() << std::endl;

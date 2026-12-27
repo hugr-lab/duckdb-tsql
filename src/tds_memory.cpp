@@ -73,6 +73,14 @@ TdsMemory::TdsMemory(shared_ptr<TdsMemory> outer_p)
       counted(CountedAllocate, CountedFree, CountedReallocate, make_uniq<CountedData>(*this)) {
 }
 
+void *TdsMemory::Allocate(size_t bytes) {
+	return counted.AllocateData(bytes);
+}
+
+void TdsMemory::Free(void *memory, size_t bytes) noexcept {
+	counted.FreeData(data_ptr_cast(memory), bytes);
+}
+
 void TdsMemory::Count(int64_t size) {
 	pool->UpdateUsedMemory(MemoryTag::EXTENSION, size);
 	Hold(size);
@@ -122,6 +130,18 @@ void TdsCharge::Reserve(BufferManager &buffers, idx_t new_size) {
 	buffers.ReserveMemory(new_size - size);
 	memory->Hold(UnsafeNumericCast<int64_t>(new_size - size));
 	size = new_size;
+}
+
+void ReserveCounted(mssql::HookedBuffer &buffer, const shared_ptr<TdsMemory> &memory, BufferManager &buffers,
+                    idx_t new_capacity) {
+	if (new_capacity <= buffer.capacity()) {
+		return;
+	}
+	// the whole of it: the old bytes are there until they are copied
+	TdsCharge room(memory);
+	room.Reserve(buffers, new_capacity);
+	Prepaid paying(room);
+	buffer.reserve(new_capacity);
 }
 
 //===--------------------------------------------------------------------===//

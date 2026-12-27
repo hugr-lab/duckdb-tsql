@@ -6,6 +6,8 @@
 #include "duckdb/storage/buffer/buffer_pool.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 
+#include "mssql_memory_hook.hpp"
+
 namespace duckdb {
 struct DBConfig;
 
@@ -14,7 +16,7 @@ namespace door {
 
 //! DuckDB's allocator and the pool that memory_limit bounds. Does not keep the database open, and may outlive it.
 //! A door, a DuckDB connection and a MARS session have one of their own over it, which knows what is held for them
-struct TdsMemory {
+struct TdsMemory : public mssql::MemoryHook {
 	explicit TdsMemory(DBConfig &config);
 	explicit TdsMemory(shared_ptr<TdsMemory> outer);
 	TdsMemory(const TdsMemory &) = delete;
@@ -26,6 +28,10 @@ struct TdsMemory {
 	//! `allocator` for DuckDB's own structures, vectors above all: what they take is counted as they take it, and never
 	//! refused. They must not outlive this
 	Allocator counted;
+
+	//! `counted` for the buffers of mssql-extension's encoders, which must not outlive this either
+	void *Allocate(size_t bytes) override;
+	void Free(void *memory, size_t bytes) noexcept override;
 
 	//! Tells the pool, and all levels
 	void Count(int64_t size);
@@ -63,6 +69,10 @@ private:
 	shared_ptr<TdsMemory> memory;
 	idx_t size = 0;
 };
+
+//! Room for that many bytes in a buffer over `memory`. DuckDB may refuse it: OutOfMemoryException, and the buffer stays
+void ReserveCounted(mssql::HookedBuffer &buffer, const shared_ptr<TdsMemory> &memory, BufferManager &buffers,
+                    idx_t new_capacity);
 
 //! Bytes of DuckDB's allocator that the pool counts
 class TdsBuffer {

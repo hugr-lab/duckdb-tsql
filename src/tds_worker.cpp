@@ -201,15 +201,12 @@ string TemporaryTable(const SQLStatement &statement) {
 void TdsAnswer::Reserve(BufferManager &buffers, idx_t size, bool refusable) {
 	auto &bytes = tokens.bytes;
 	const auto needed = bytes.size() + size;
-	if (needed <= bytes.capacity()) {
-		return;
-	}
 	if (refusable) {
-		charge.Reserve(buffers, needed);
-	} else {
-		charge.Set(needed);
+		ReserveCounted(bytes, memory, buffers, needed);
+	} else if (needed > bytes.capacity()) {
+		// small pieces that wait to be sent together must not be copied for each of them
+		bytes.reserve(MaxValue<idx_t>(needed, MinValue<idx_t>(bytes.capacity() * 2, PieceSize())));
 	}
-	bytes.reserve(needed);
 }
 
 bool TdsAnswer::Cancelled() {
@@ -959,8 +956,9 @@ TdsWorker::Done TdsWorker::Rows(Place &place, Running &query, unique_ptr<QueryRe
 			break;
 		}
 		auto size = chunk->size();
+		encoder.Measure(*chunk);
 		for (idx_t from = 0; from < size && !answer.Cancelled();) {
-			const auto rows = encoder.RowsThatFit(*chunk, from, answer.PieceSize());
+			const auto rows = encoder.RowsThatFit(from, answer.PieceSize());
 			const auto count = rows.count;
 			answer.Reserve(buffers, rows.bytes, rows.oversized);
 			if (count == size) {
