@@ -214,9 +214,9 @@ rest are 50000 with DuckDB's message.
 ### The codecs: a submodule
 
 - `third_party/mssql-extension`, pinned to a commit on its main that uses the same DuckDB version as ours (first pin
-  `0681c859`). Its files are compiled as they are, never edited here.
-- **49 files**, not the 16 of spec 001: `codec/` without `staging`, `tds/encoding/`, three of `tds/`, and `target_resolver`,
-  `bcp_writer`, `mssql_column_info`, `mssql_value_serializer`, `backup_xpress`. That is the price of one method for every type.
+  `e6439962`, since 2026-12-27 `0681c859`). Its files are compiled as they are, never edited here.
+- **51 files**, not the 16 of spec 001: `codec/` without `staging`, `tds/encoding/`, three of `tds/`, and `target_resolver`,
+  `bcp_writer`, `mssql_column_info`, `mssql_value_serializer`, `mssql_counted_bytes`, `mssql_pooled_memory`, `backup_xpress`. That is the price of one method for every type.
 - Three of them mention 15 functions of the rest of mssql-extension (its catalog, its connection). The door never calls them. The
   loadable's linker drops the code that does, but the `duckdb` and `unittest` binaries are linked without that, so **one file
   of ours defines the 15 as an internal error**. Checked: without it the link fails on exactly these 15, with it the link is clean. If
