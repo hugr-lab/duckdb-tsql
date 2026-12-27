@@ -10,19 +10,44 @@ namespace duckdb {
 namespace tsql {
 namespace door {
 
+//! Why a certificate and its key are of no use
+enum class TdsPairFault : uint8_t {
+	NONE = 0,
+	UNREADABLE = 1,
+	CERTIFICATE = 2,
+	KEY = 3,
+	MISMATCH = 4,
+	//! TLS does not start with them
+	REFUSED = 5,
+	//! There is no door any more
+	STOPPED = 6
+};
+//! For tsql_doors() and the log, empty for NONE, and for an error
+const char *TdsFaultWord(TdsPairFault fault);
+const char *TdsFaultText(TdsPairFault fault);
+
 //! The certificate and key of a door, for both ways TLS starts
 class TdsTlsContext {
 public:
-	//! PEM texts; the certificate may be a chain. Throws InvalidInputException
-	TdsTlsContext(const string &certificate, const string &key);
+	//! PEM texts; the certificate may be a chain. Null with a fault. Throws nothing
+	static shared_ptr<TdsTlsContext> Make(const string &certificate, const string &key, TdsPairFault &fault);
+
+	timestamp_t Expires() const {
+		return expires;
+	}
 
 public:
 	using context_ptr = unique_ptr<SSL_CTX, void (*)(SSL_CTX *)>;
+
+	TdsTlsContext(context_ptr inside_prelogin, context_ptr first);
 
 	//! TDS 7.x: TLS 1.2 inside PRELOGIN packets
 	context_ptr inside_prelogin;
 	//! TDS 8: TLS first, with ALPN
 	context_ptr first;
+
+private:
+	timestamp_t expires;
 };
 
 //! A client's bytes over TLS. One thread reads while another writes

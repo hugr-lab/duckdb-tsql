@@ -5,6 +5,7 @@
 | `tsql_transpile(text)` | the T-SQL text as DuckDB's SQL, without running it |
 | `tsql_version()` | the version of the extension |
 | `CALL tsql_serve(uri, cert := ..., key := ...)` | opens a [door](../serving.md); returns its address |
+| `CALL tsql_serve(uri, secret := ...)` | the same with the certificate of a [secret](#the-secret-tsql_certificate) |
 | `CALL tsql_stop(uri)` | closes it |
 | `FROM tsql_connections()` | the clients that are signed in |
 | `FROM tsql_doors()` | what each door does and did |
@@ -38,6 +39,8 @@ the output of `tsql_transpile` and may change with any version: do not call them
 | `requests_complete`, `requests_cancelled`, `requests_yielded`, `requests_refused`, `requests_failed` | requests since the start, by how they ended |
 | `out_of_memory` | refusals for lack of memory, error 701 |
 | `rows_sent`, `bytes_in`, `bytes_out` | since the start |
+| `certificate_expires`, `certificate_taken` | until when the certificate is valid, and since when the door has it |
+| `certificate_error` | why the last renewal was not taken: `unreadable`, `certificate_unparsable`, `key_unparsable`, `key_mismatch`, `refused_by_door`; empty when nothing is wrong |
 
 `waiting`, `requests_yielded` and `requests_refused` are for a door with a platform that [queues requests](../embedding.md).
 
@@ -52,3 +55,16 @@ CREATE SECRET reader (TYPE tsql_login, USER 'reader', PASSWORD '...');
 | `USER` | the login |
 | `PASSWORD` | the password; only its verifier is kept |
 | `VERIFIER` | in place of `PASSWORD`: a verifier made elsewhere, `$scrypt$ln=14,r=8,p=5$<salt>$<hash>` |
+
+## The secret tsql_certificate
+
+```sql
+CREATE SECRET door (TYPE tsql_certificate, CERT '-----BEGIN CERTIFICATE-----...', KEY '-----BEGIN PRIVATE KEY-----...');
+```
+
+| Parameter | |
+| --- | --- |
+| `CERT` | the certificate in PEM format, its chain after it |
+| `KEY` | its private key in PEM format, without a password |
+
+A pair that does not fit is refused.

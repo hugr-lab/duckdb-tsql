@@ -13,7 +13,9 @@ namespace door {
 shared_ptr<TdsPlatform> FindTdsPlatform(DatabaseInstance &instance);
 
 //! An exception when the platform does not let the door start
-void AskDoorStarts(TdsPlatform &platform, const shared_ptr<const TdsDoorView> &door);
+void AskDoorStarts(TdsPlatform &platform, const shared_ptr<TdsDoorControl> &door);
+void TellDoorStopped(TdsPlatform &platform, const shared_ptr<TdsDoorControl> &door);
+bool AskFollowsCertificates(TdsPlatform &platform);
 
 //! A client's session of the platform. Lets nothing thrown through: a call that fails is a refusal
 class TdsPlatformLink {

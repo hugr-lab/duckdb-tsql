@@ -40,6 +40,9 @@
 // - Runs are for a queue, not for rights: statements without one run too.
 // - A call returns promptly, since a request, the listening thread or tsql_serve waits for it. Only Open may wait: for
 //   the keys of an issuer, or for a turn to check a password, until the deadline of the login.
+// - A door follows the files of its certificate itself, unless the platform says FollowsCertificates. Such a platform
+//   begins in DoorStarts: it reads the files and calls UseCertificate with what it read, for they may have changed
+//   since the door read them. It ends in DoorStopped. A secret is followed by the door in any case.
 // - Nothing here may keep the database or a ClientContext alive: the door notices by the references that a database was
 //   closed. The platform itself may be destroyed after the database, on a thread of the door.
 // - The door copies ClientConfig and the search path between the connections of one session.
@@ -51,6 +54,7 @@
 
 #include "duckdb/common/shared_ptr.hpp"
 #include "duckdb/common/string.hpp"
+#include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/common/vector.hpp"
 #include "duckdb/storage/object_cache.hpp"
 
@@ -67,7 +71,7 @@ namespace door {
 
 struct TdsPlatformContract {
 	static constexpr int32_t MAGIC = 0x54445350; // "TDSP"
-	static constexpr int32_t VERSION = 6;
+	static constexpr int32_t VERSION = 7;
 };
 
 enum class TdsCredentialKind : uint8_t { PASSWORD = 0, TOKEN = 1 };
@@ -220,6 +224,13 @@ struct TdsDoorNumbers {
 	uint64_t rows = 0;
 	uint64_t bytes_in = 0;
 	uint64_t bytes_out = 0;
+
+	//! What new connections are shown, and since when
+	timestamp_t certificate_expires;
+	timestamp_t certificate_taken;
+	//! Why the last renewal was not taken: unreadable, certificate_unparsable, key_unparsable, key_mismatch,
+	//! refused_by_door. Empty when nothing is wrong
+	string certificate_error;
 };
 
 //! A door, to be read from any thread. It may be kept after the door stopped
@@ -227,6 +238,18 @@ class TdsDoorView {
 public:
 	virtual ~TdsDoorView() = default;
 	virtual TdsDoorNumbers Read() const = 0;
+};
+
+//! The same door, and its certificate
+class TdsDoorControl : public TdsDoorView {
+public:
+	//! As tsql_serve got them, file:// and https:// too; empty when the certificate comes from a secret
+	virtual const string &CertificatePath() const = 0;
+	virtual const string &KeyPath() const = 0;
+	//! PEM texts; the certificate with its chain. New connections get the pair, open ones go on. False with a reason,
+	//! and the old one stays: the pair does not fit, or the door stopped. From any thread, also inside of DoorStarts
+	//! and while DoorStopped waits for that thread. Throws nothing
+	virtual bool UseCertificate(const string &certificate, const string &key, string &why) = 0;
 };
 
 //! One client's connection. Its calls come from several threads at once, but for Close: nothing comes after it
@@ -299,9 +322,19 @@ public:
 	}
 
 	//! A door of the database is about to take clients: it has its port, and accepts nobody yet. False: it does not
-	//! start, and `why` is the error of tsql_serve. No function of the door may be called meanwhile
-	virtual bool DoorStarts(const shared_ptr<const TdsDoorView> &door, string &why) {
+	//! start, and `why` is the error of tsql_serve. tsql_serve, tsql_stop and
+	//! the like may not be called meanwhile
+	virtual bool DoorStarts(const shared_ptr<TdsDoorControl> &door, string &why) {
 		return true;
+	}
+	//! The door is closed and its clients are gone, or it did not open after all. Once for each door that DoorStarts
+	//! let start. It may wait for a thread that uses the door, but not use the database, which may be closing
+	virtual void DoorStopped(const shared_ptr<TdsDoorControl> &door) {
+	}
+	//! Whether the platform follows the files of a door's certificate. Then the door does not. Asked once for each
+	//! door, before its DoorStarts
+	virtual bool FollowsCertificates() {
+		return false;
 	}
 };
 

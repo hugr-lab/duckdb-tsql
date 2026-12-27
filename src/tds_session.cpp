@@ -60,7 +60,7 @@ bool TdsReferences::OnlyOurs() {
 	return UnsafeNumericCast<idx_t>(instance.use_count()) <= count;
 }
 
-void TdsReferences::WithBuffers(const std::function<void(BufferManager &)> &run) {
+bool TdsReferences::WithDatabase(const std::function<void(DatabaseInstance &)> &run) {
 	struct Counted {
 		explicit Counted(TdsReferences &references_p) : references(references_p) {
 			references.Add();
@@ -75,9 +75,16 @@ void TdsReferences::WithBuffers(const std::function<void(BufferManager &)> &run)
 		shared_ptr<DatabaseInstance> database;
 	} counted(*this);
 	if (!counted.database) {
+		return false;
+	}
+	run(*counted.database);
+	return true;
+}
+
+void TdsReferences::WithBuffers(const std::function<void(BufferManager &)> &run) {
+	if (!WithDatabase([&](DatabaseInstance &database) { run(BufferManager::GetBufferManager(database)); })) {
 		throw TdsDisconnect("the database is closed");
 	}
-	run(BufferManager::GetBufferManager(*counted.database));
 }
 
 void TdsReferences::Reserve(TdsCharge &charge, idx_t new_size, idx_t granted) {

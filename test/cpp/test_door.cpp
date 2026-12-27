@@ -36,6 +36,7 @@
 #include "duckdb/parser/peg/transformer/peg_transformer.hpp"
 #include "duckdb/parser/statement/multi_statement.hpp"
 #include "duckdb/parser/statement/set_statement.hpp"
+#include "tds_certificate.hpp"
 #include "tds_connection.hpp"
 #include "tds_login.hpp"
 #include "tds_platform.hpp"
@@ -485,6 +486,16 @@ public:
 		}
 	}
 
+	//! Of the certificate the door showed
+	int64_t CertificateNumber() const {
+		int64_t number = 0;
+		ASN1_INTEGER_get_int64(&number, X509_get0_serialNumber(SSL_get0_peer_certificate(tls.get())));
+		return number;
+	}
+	int CertificatesShown() const {
+		return sk_X509_num(SSL_get_peer_cert_chain(tls.get()));
+	}
+
 	void StartTls(bool inside_prelogin, bool alpn) {
 		context.reset(SSL_CTX_new(TLS_client_method()));
 		tls.reset(SSL_new(context.get()));
@@ -897,27 +908,62 @@ public:
 static string certificate_path = "tsql_door_test_cert.pem";
 static string key_path = "tsql_door_test_key.pem";
 
+static void WriteText(const string &path, const string &text) {
+	auto out = BIO_new_file(path.c_str(), "wb");
+	BIO_write(out, text.data(), static_cast<int>(text.size()));
+	BIO_free(out);
+}
+
+//! A certificate with a number, signed by itself or by another one, whose certificate follows it then
+struct TestPair {
+	string certificate;
+	string key;
+
+	explicit TestPair(int64_t number, const TestPair *issuer = nullptr) {
+		auto own = EVP_RSA_gen(2048);
+		auto signer = own;
+		auto made = X509_new();
+		X509_set_version(made, 2);
+		ASN1_INTEGER_set_int64(X509_get_serialNumber(made), number);
+		X509_gmtime_adj(X509_getm_notBefore(made), -3600);
+		X509_gmtime_adj(X509_getm_notAfter(made), 3600 * static_cast<long>(number));
+		X509_set_pubkey(made, own);
+		auto name = X509_get_subject_name(made);
+		X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, reinterpret_cast<const unsigned char *>("localhost"), -1,
+		                           -1, 0);
+		X509_set_issuer_name(made, name);
+		if (issuer) {
+			auto text = BIO_new_mem_buf(issuer->key.data(), static_cast<int>(issuer->key.size()));
+			signer = PEM_read_bio_PrivateKey(text, nullptr, nullptr, nullptr);
+			BIO_free(text);
+		}
+		X509_sign(made, signer, EVP_sha256());
+		certificate = Text([&](BIO *out) { PEM_write_bio_X509(out, made); });
+		key = Text([&](BIO *out) { PEM_write_bio_PrivateKey(out, own, nullptr, nullptr, 0, nullptr, nullptr); });
+		if (issuer) {
+			certificate += issuer->certificate;
+			EVP_PKEY_free(signer);
+		}
+		X509_free(made);
+		EVP_PKEY_free(own);
+	}
+
+private:
+	static string Text(const std::function<void(BIO *)> &write) {
+		auto out = BIO_new(BIO_s_mem());
+		write(out);
+		char *bytes = nullptr;
+		auto size = BIO_get_mem_data(out, &bytes);
+		string result(bytes, static_cast<idx_t>(size));
+		BIO_free(out);
+		return result;
+	}
+};
+
 static void MakeCertificate() {
-	auto key = EVP_RSA_gen(2048);
-	auto certificate = X509_new();
-	X509_set_version(certificate, 2);
-	ASN1_INTEGER_set(X509_get_serialNumber(certificate), 1);
-	X509_gmtime_adj(X509_getm_notBefore(certificate), -3600);
-	X509_gmtime_adj(X509_getm_notAfter(certificate), 3600);
-	X509_set_pubkey(certificate, key);
-	auto name = X509_get_subject_name(certificate);
-	X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, reinterpret_cast<const unsigned char *>("localhost"), -1, -1,
-	                           0);
-	X509_set_issuer_name(certificate, name);
-	X509_sign(certificate, key, EVP_sha256());
-	auto out = BIO_new_file(certificate_path.c_str(), "wb");
-	PEM_write_bio_X509(out, certificate);
-	BIO_free(out);
-	out = BIO_new_file(key_path.c_str(), "wb");
-	PEM_write_bio_PrivateKey(out, key, nullptr, nullptr, 0, nullptr, nullptr);
-	BIO_free(out);
-	X509_free(certificate);
-	EVP_PKEY_free(key);
+	TestPair pair(1);
+	WriteText(certificate_path, pair.certificate);
+	WriteText(key_path, pair.key);
 }
 
 static unique_ptr<QueryResult> Run(Connection &con, const string &sql) {
@@ -987,8 +1033,10 @@ struct Server {
 		Serve();
 	}
 	void Serve() {
-		auto result = Run(*con, "CALL tsql_serve('tds://127.0.0.1:0', cert := '" + certificate_path + "', key := '" +
-		                            key_path + "')");
+		ServeWith("cert := '" + certificate_path + "', key := '" + key_path + "'");
+	}
+	void ServeWith(const string &certificate) {
+		auto result = Run(*con, "CALL tsql_serve('tds://127.0.0.1:0', " + certificate + ")");
 		address = result->Fetch()->GetValue(0, 0).ToString();
 		port = static_cast<uint16_t>(std::stoi(address.substr(address.rfind(':') + 1)));
 	}
@@ -3140,7 +3188,13 @@ struct ToyPlatform : public TdsPlatform {
 	vector<shared_ptr<TdsTicket>> left;
 	//! Without what is no request
 	vector<TdsUsed> used;
-	vector<shared_ptr<const TdsDoorView>> doors;
+	vector<shared_ptr<TdsDoorControl>> doors;
+	//! Doors that stopped, as many times as it heard of it
+	vector<shared_ptr<TdsDoorControl>> stopped;
+	bool follows = false;
+	//! What to do with a door that starts and with one that stopped
+	std::function<void(TdsDoorControl &)> at_start;
+	std::function<void(TdsDoorControl &)> at_stop;
 	//! What it says to a door that starts
 	atomic<bool> no_door {false};
 	atomic<bool> door_throws {false};
@@ -3217,7 +3271,24 @@ struct ToyPlatform : public TdsPlatform {
 		}
 		return !source.resource.empty();
 	}
-	bool DoorStarts(const shared_ptr<const TdsDoorView> &door, string &why) override {
+	bool FollowsCertificates() override {
+		return follows;
+	}
+	void DoorStopped(const shared_ptr<TdsDoorControl> &door) override {
+		if (door->Read().open) {
+			Wrong("a door that stopped is open");
+		}
+		if (at_stop) {
+			at_stop(*door);
+		}
+		lock_guard<mutex> guard(lock);
+		stopped.push_back(door);
+	}
+	idx_t Stopped() {
+		lock_guard<mutex> guard(lock);
+		return stopped.size();
+	}
+	bool DoorStarts(const shared_ptr<TdsDoorControl> &door, string &why) override {
 		auto numbers = door->Read();
 		if (numbers.open || StringUtil::EndsWith(numbers.address, ":0")) {
 			Wrong("a door that starts: " + numbers.address);
@@ -3228,6 +3299,9 @@ struct ToyPlatform : public TdsPlatform {
 		if (no_door) {
 			why = "toy: not here";
 			return false;
+		}
+		if (at_start) {
+			at_start(*door);
 		}
 		lock_guard<mutex> guard(lock);
 		doors.push_back(door);
@@ -4574,12 +4648,343 @@ static void TestRefusedRuns() {
 }
 
 //! A platform decides whether a door starts
+//===--------------------------------------------------------------------===//
+// Certificates
+//===--------------------------------------------------------------------===//
+
+static int64_t ShownNumber(uint16_t port, bool strict = false) {
+	LoginOptions options;
+	options.strict = strict;
+	Client client(port);
+	Check(client.SignIn(options).login_ack, "a login");
+	return client.CertificateNumber();
+}
+
+static string DoorColumn(Server &server, const string &column) {
+	return Run(*server.con, "SELECT " + column + " FROM tsql_doors() WHERE address = '" + server.address + "'")
+	    ->Fetch()
+	    ->GetValue(0, 0)
+	    .ToString();
+}
+
+static idx_t Warnings(Server &server, const string &text) {
+	return Run(*server.con, "SELECT count(*) FROM duckdb_logs WHERE message LIKE 'tsql door: " + server.address +
+	                            "%not taken%" + text + "'")
+	    ->Fetch()
+	    ->GetValue(0, 0)
+	    .GetValue<idx_t>();
+}
+
+//! What the follower makes of one look after another
+static void TestFollower() {
+	const TestPair first(1);
+	const TestPair second(2);
+	const TestPair third(3);
+	auto fault = TdsPairFault::NONE;
+	auto certificate = make_shared_ptr<TdsCertificate>(TdsTlsContext::Make(first.certificate, first.key, fault));
+	struct Step {
+		string certificate;
+		string key;
+		//! What is known after this look
+		string error;
+		idx_t reports;
+		string expires;
+	};
+	auto lasts = [&](const TestPair &pair) {
+		auto none = TdsPairFault::NONE;
+		return Timestamp::ToString(TdsTlsContext::Make(pair.certificate, pair.key, none)->Expires());
+	};
+	const auto one = lasts(first);
+	const auto two = lasts(second);
+	const auto three = lasts(third);
+	Check(one != two && two != three, "each has its own end");
+	const vector<Step> steps = {
+	    {first.certificate, first.key, "", 0, one},
+	    // between the two writes
+	    {second.certificate, first.key, "", 0, one},
+	    {second.certificate, second.key, "", 0, two},
+	    {third.certificate, second.key, "", 0, two},
+	    {third.certificate, second.key, "key_mismatch", 1, two},
+	    {third.certificate, second.key, "key_mismatch", 1, two},
+	    // another one waits for its second look too
+	    {"nothing", second.key, "key_mismatch", 1, two},
+	    {"nothing", second.key, "certificate_unparsable", 2, two},
+	    {third.certificate, "nothing", "certificate_unparsable", 2, two},
+	    {third.certificate, "nothing", "key_unparsable", 3, two},
+	    {"", "", "key_unparsable", 3, two},
+	    {"", "", "unreadable", 4, two},
+	    // the pair in use is back
+	    {second.certificate, second.key, "", 4, two},
+	    {"", "", "", 4, two},
+	    {third.certificate, third.key, "", 4, three},
+	    // a chain cut short
+	    {second.certificate + first.certificate.substr(0, 300), second.key, "", 4, three},
+	    {second.certificate + first.certificate.substr(0, 300), second.key, "certificate_unparsable", 5, three}};
+	atomic<idx_t> looks {0};
+	atomic<idx_t> reports {0};
+	mutex lock;
+	string wrong;
+	// each look checks what the one before it left
+	auto source = [&](TdsPemPair &pair) {
+		const idx_t look = looks;
+		if (look > 0 && look <= steps.size()) {
+			TdsDoorNumbers numbers;
+			certificate->Read(numbers);
+			auto &before = steps[look - 1];
+			if (numbers.certificate_error != before.error || reports != before.reports ||
+			    Timestamp::ToString(numbers.certificate_expires) != before.expires) {
+				lock_guard<mutex> guard(lock);
+				wrong += to_string(look - 1) + ": " + numbers.certificate_error + " " + to_string(reports) + "; ";
+			}
+		}
+		looks++;
+		auto &step = steps[MinValue<idx_t>(look, steps.size() - 1)];
+		if (step.certificate.empty()) {
+			throw IOException("no file");
+		}
+		pair.certificate = step.certificate;
+		pair.key = step.key;
+	};
+	TdsPemPair served;
+	served.certificate = first.certificate;
+	served.key = first.key;
+	TdsCertificateFollower follower(
+	    certificate, source, [&](TdsPairFault) { reports++; }, served, std::chrono::milliseconds(5));
+	follower.Start();
+	Check(Becomes([&] { return looks > steps.size() + 1; }), "it looks");
+	follower.Stop();
+	Check(wrong.empty(), "after the looks " + wrong);
+	certificate->Close();
+	Check(!certificate->Current() && certificate->Use(first.certificate, first.key) == TdsPairFault::STOPPED,
+	      "none after the end");
+}
+
+static void TestCertificates() {
+	const string directory = "tsql_door_test_tls";
+	auto files = FileSystem::CreateLocal();
+	if (files->DirectoryExists(directory)) {
+		files->RemoveDirectory(directory);
+	}
+	files->CreateDirectory(directory);
+	const TestPair issuer(100);
+	const TestPair first(1);
+	const TestPair second(2, &issuer);
+	const TestPair third(3, &issuer);
+#ifndef _WIN32
+	// as a kubelet does it: links into ..data, which changes in one rename
+	auto write = [&](const string &version, const string &certificate, const string &key) {
+		files->CreateDirectory(directory + "/" + version);
+		WriteText(directory + "/" + version + "/tls.crt", certificate);
+		WriteText(directory + "/" + version + "/tls.key", key);
+		Check(symlink(version.c_str(), (directory + "/..tmp").c_str()) == 0, "a link");
+		Check(rename((directory + "/..tmp").c_str(), (directory + "/..data").c_str()) == 0, "a rename");
+	};
+	Check(symlink("..data/tls.crt", (directory + "/tls.crt").c_str()) == 0 &&
+	          symlink("..data/tls.key", (directory + "/tls.key").c_str()) == 0,
+	      "the links");
+#else
+	auto write = [&](const string &, const string &certificate, const string &key) {
+		WriteText(directory + "/tls.crt", certificate);
+		WriteText(directory + "/tls.key", key);
+	};
+#endif
+	write("v1", first.certificate, first.key);
+	const string setup = "CALL enable_logging(level := 'warning'); SET GLOBAL tsql_certificate_refresh = ";
+	const string arguments = "cert := '" + directory + "/tls.crt', key := '" + directory + "/tls.key'";
+#ifndef _WIN32
+	const auto place = "file://" + FileSystem::GetWorkingDirectory() + "/" + directory;
+	const string as_urls = "cert := '" + place + "/tls.crt', key := '" + place + "/tls.key'";
+#else
+	const auto &as_urls = arguments;
+#endif
+	Server once(setup + "0");
+	once.ServeWith(arguments);
+	Server server(setup + "1");
+	server.ServeWith(as_urls);
+	const auto urls_port = server.port;
+	server.ServeWith(arguments);
+	Run(*server.con, "SET enable_external_access = false");
+	Client open(server.port);
+	open.SignIn();
+	Check(open.CertificateNumber() == 1 && open.CertificatesShown() == 1, "the first certificate");
+	open.Batch("BEGIN TRANSACTION; CREATE TABLE sales.dbo.t (x INT)");
+	auto expires = DoorColumn(server, "certificate_expires");
+	auto taken = DoorColumn(server, "certificate_taken");
+
+	write("v2", second.certificate, second.key);
+	Check(Becomes([&] { return ShownNumber(server.port) == 2; }), "the renewed certificate");
+	Check(ShownNumber(server.port, true) == 2, "in TDS 8 too");
+	Check(Becomes([&] { return ShownNumber(urls_port) == 2; }), "from file:// as well");
+	Client next(server.port);
+	next.SignIn();
+	Check(next.CertificatesShown() == 2, "with its chain");
+	Check(DoorColumn(server, "certificate_expires") > expires && DoorColumn(server, "certificate_taken") > taken,
+	      "tsql_doors() tells of it");
+	Check(open.Batch("INSERT INTO sales.dbo.t VALUES (1); COMMIT; SELECT x FROM sales.dbo.t").values ==
+	          vector<string> {"1"},
+	      "an open connection goes on, with its transaction");
+
+	write("v3", third.certificate, second.key);
+	Check(Becomes([&] { return DoorColumn(server, "certificate_error") == "key_mismatch"; }), "a key of another");
+	Check(ShownNumber(server.port) == 2, "the old one stays");
+	std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+	Check(Warnings(server, "key_mismatch") == 1 && Warnings(server, "") == 1, "one warning");
+	write("v4", third.certificate, third.key);
+	Check(Becomes([&] { return ShownNumber(server.port) == 3; }), "the next one");
+	Check(DoorColumn(server, "certificate_error").empty(), "nothing is wrong any more");
+	Check(ShownNumber(once.port) == 1, "a door that reads its files once");
+	auto log = Run(*server.con, "SELECT string_agg(message, '|') FROM duckdb_logs")->Fetch()->GetValue(0, 0).ToString();
+	Check(!StringUtil::Contains(log, "PRIVATE") && !StringUtil::Contains(log, second.key.substr(40, 40)),
+	      "no key in the log");
+	server.Stop();
+	files->RemoveDirectory(directory);
+}
+
+static void TestCertificateSecret() {
+	Server server("CALL enable_logging(level := 'warning'); SET GLOBAL tsql_certificate_refresh = 1");
+	const TestPair first(1);
+	const TestPair second(2);
+	const TestPair third(3);
+	auto create = [&](const TestPair &certificate, const TestPair &key) {
+		return "CREATE OR REPLACE SECRET door (TYPE tsql_certificate, CERT '" + certificate.certificate + "', KEY '" +
+		       key.key + "')";
+	};
+	Run(*server.con, create(first, first));
+	server.ServeWith("secret := 'Door'");
+	Check(ShownNumber(server.port) == 1, "the certificate of the secret");
+	Run(*server.con, create(second, second));
+	Check(Becomes([&] { return ShownNumber(server.port) == 2; }), "the secret was replaced");
+	auto refused = server.con->Query(create(third, second));
+	Check(refused->HasError() && StringUtil::Contains(refused->GetError(), "key does not belong") &&
+	          !StringUtil::Contains(refused->GetError(), second.key.substr(40, 40)),
+	      "a secret whose key does not fit");
+	auto shown =
+	    Run(*server.con, "SELECT secret_string FROM duckdb_secrets() WHERE name = 'door'")->Fetch()->GetValue(0, 0);
+	Check(StringUtil::Contains(shown.ToString(), "key=redacted") && !StringUtil::Contains(shown.ToString(), "PRIVATE"),
+	      "the key is not shown");
+	// not before the commit
+	Run(*server.con, "BEGIN");
+	Run(*server.con, create(third, third));
+	std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+	Check(ShownNumber(server.port) == 2, "a secret that is not committed");
+	Run(*server.con, "ROLLBACK");
+	Run(*server.con, "DROP SECRET door");
+	Check(Becomes([&] { return DoorColumn(server, "certificate_error") == "unreadable"; }), "the secret is gone");
+	Check(ShownNumber(server.port) == 2, "the door goes on without it");
+	Run(*server.con, create(third, third));
+	Check(Becomes([&] { return ShownNumber(server.port) == 3; }), "it is there again");
+	Check(Warnings(server, "unreadable") == 1, "one warning");
+	auto port = server.port;
+	weak_ptr<DatabaseInstance> instance = server.db->instance;
+	Client idle(port);
+	idle.SignIn();
+	server.con.reset();
+	server.db.reset();
+	Check(Becomes([&] { return instance.expired(); }) && HangsUp(idle), "it does not keep a closed database open");
+}
+
+static void TestPlatformCertificate() {
+	const string cert = "tsql_door_test_renewed.pem";
+	const string key = "tsql_door_test_renewed_key.pem";
+	const TestPair first(1);
+	const TestPair second(2);
+	const TestPair third(3);
+	WriteText(cert, first.certificate);
+	WriteText(key, first.key);
+	auto toy = make_shared_ptr<ToyPlatform>();
+	toy->follows = true;
+	string why;
+	auto use = [&](TdsDoorControl &door, const TestPair &pair) {
+		return door.UseCertificate(pair.certificate, pair.key, why);
+	};
+	Server server("CALL enable_logging(level := 'warning'); SET GLOBAL tsql_certificate_refresh = 1",
+	              [&](DuckDB &db) { Register(db, toy); });
+	const string arguments = "cert := '" + cert + "', key := '" + key + "'";
+	// the files change while the door starts
+	toy->at_start = [&](TdsDoorControl &door) {
+		WriteText(cert, second.certificate);
+		WriteText(key, second.key);
+		if (door.CertificatePath() != cert || door.KeyPath() != key || !use(door, second)) {
+			toy->Wrong("inside of DoorStarts: " + why);
+		}
+	};
+	server.ServeWith(arguments);
+	toy->at_start = nullptr;
+	Check(ShownNumber(server.port) == 2 && ShownNumber(server.port, true) == 2, "the pair given while it started");
+	WriteText(cert, third.certificate);
+	WriteText(key, third.key);
+	std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+	Check(ShownNumber(server.port) == 2, "the door reads no file by itself");
+	auto door = toy->doors.back();
+	why.clear();
+	Check(!door->UseCertificate(third.certificate, second.key, why) &&
+	          why == "the key does not belong to the certificate",
+	      "a pair that does not fit: " + why);
+	Check(ShownNumber(server.port) == 2 && door->Read().certificate_error == "key_mismatch", "the old one stays");
+	Check(use(*door, third) && door->Read().certificate_error.empty() && ShownNumber(server.port) == 3, "the next one");
+	Check(Warnings(server, "") == 0, "the platform reports, not the door");
+
+	// its thread changes the certificate while clients sign in, and until the door stopped
+	atomic<bool> over {false};
+	atomic<idx_t> changes {0};
+	atomic<idx_t> refusals {0};
+	std::thread follower([&] {
+		string reason;
+		for (idx_t i = 0; !over; i++) {
+			auto &pair = i % 2 ? second : third;
+			(door->UseCertificate(pair.certificate, pair.key, reason) ? changes : refusals)++;
+		}
+	});
+	toy->at_stop = [&](TdsDoorControl &) {
+		Becomes([&] { return refusals > 0; });
+		over = true;
+		follower.join();
+	};
+	for (idx_t i = 0; i < 20; i++) {
+		auto number = ShownNumber(server.port, i % 2 == 1);
+		Check(number == 2 || number == 3, "one of the two");
+	}
+	server.Stop();
+	toy->at_stop = nullptr;
+	Check(over && changes > 1 && refusals > 0 && toy->Stopped() == 1 && toy->stopped[0] == door,
+	      "it heard once that the door stopped");
+	Check(!use(*door, third) && why == "the door stopped", "a door that stopped: " + why);
+
+	// a secret is the door's to follow
+	auto create = [&](const TestPair &pair) {
+		Run(*server.con, "CREATE OR REPLACE SECRET door (TYPE tsql_certificate, CERT '" + pair.certificate +
+		                     "', KEY '" + pair.key + "')");
+	};
+	create(first);
+	server.ServeWith("secret := 'door'");
+	Check(toy->doors.back()->CertificatePath().empty() && toy->doors.back()->KeyPath().empty(), "no paths");
+	create(second);
+	Check(Becomes([&] { return ShownNumber(server.port) == 2; }), "the secret was replaced");
+
+	// so are files, when the platform does not
+	toy->follows = false;
+	server.ServeWith(arguments);
+	Check(ShownNumber(server.port) == 3, "the files of now");
+	WriteText(cert, first.certificate);
+	WriteText(key, first.key);
+	Check(Becomes([&] { return ShownNumber(server.port) == 1; }), "a platform that follows nothing");
+
+	// the default door and the last two
+	server.con.reset();
+	server.db.reset();
+	Check(Becomes([&] { return toy->Stopped() == 4; }), "it hears of doors that the end of the database stops");
+	Check(toy->AllWrong().empty(), toy->AllWrong());
+	std::remove(cert.c_str());
+	std::remove(key.c_str());
+}
+
 static void TestDoorStarts() {
 	auto toy = make_shared_ptr<ToyPlatform>();
 	Server server("", [&](DuckDB &db) { Register(db, toy); });
 	Check(toy->doors.size() == 1 && toy->doors[0]->Read().open && toy->doors[0]->Read().address == server.address,
 	      "a door that the platform let start");
 	server.Stop();
+	Check(toy->Stopped() == 1, "it stopped");
 	const auto serve =
 	    "CALL tsql_serve('" + server.address + "', cert := '" + certificate_path + "', key := '" + key_path + "')";
 	auto refused = [&](const string &why) {
@@ -4595,6 +5000,27 @@ static void TestDoorStarts() {
 	toy->door_throws = true;
 	refused("toy: thrown at a door");
 	toy->door_throws = false;
+	Check(toy->Stopped() == 1, "a door that it did not let start does not stop");
+#ifdef __linux__
+	// the system gives no thread. Root has no such limit
+	if (getuid() != 0) {
+		rlimit limit;
+		getrlimit(RLIMIT_NPROC, &limit);
+		toy->at_start = [&](TdsDoorControl &) {
+			rlimit none = limit;
+			none.rlim_cur = 1;
+			setrlimit(RLIMIT_NPROC, &none);
+		};
+		toy->at_stop = [&](TdsDoorControl &) {
+			setrlimit(RLIMIT_NPROC, &limit);
+		};
+		refused("no thread for the door");
+		toy->at_start = nullptr;
+		toy->at_stop = nullptr;
+		Check(toy->Stopped() == 2 && toy->doors.size() == 2, "it hears that the door did not open");
+		toy->doors.pop_back();
+	}
+#endif
 	Run(*server.con, serve);
 	Client client(server.port);
 	client.SignIn();
@@ -5048,6 +5474,10 @@ int main(int argc, char **argv) {
 	                                                           {"secrets", TestSecrets},
 	                                                           {"passwords", TestPasswords},
 	                                                           {"connections", TestConnections},
+	                                                           {"follower", TestFollower},
+	                                                           {"certificates", TestCertificates},
+	                                                           {"certificate_secret", TestCertificateSecret},
+	                                                           {"platform_certificate", TestPlatformCertificate},
 	                                                           {"platform", TestPlatform},
 	                                                           {"queue", TestQueue},
 	                                                           {"runs", TestRuns},

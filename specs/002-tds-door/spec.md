@@ -48,7 +48,7 @@ CALL tsql_stop('tds://127.0.0.1:1433');
 - A reset that keeps the open transaction (status 0x10, SqlClient's TransactionScope) drops the temporary tables within it and
   restores the login's environment.
 - Neither function can be called through a door, and `tsql_serve` obeys `enable_external_access`. The certificate and the key are
-  read through DuckDB's file system.
+  read through DuckDB's file system. A renewed pair is taken while the door serves: spec 014.
 - Settings, all GLOBAL: `tsql_max_connections` (default 1000), `tsql_login_timeout` (15 s) and
   `tsql_token_timeout` (300 s, spec 011); the sizes of spec 010.
 - `tsql_connections()` lists the signed-in connections of every door of the database: `id` (a counter, never reused), `spid`,

@@ -43,12 +43,27 @@ void Tell(const std::function<void()> &call) {
 
 } // namespace
 
-void AskDoorStarts(TdsPlatform &platform, const shared_ptr<const TdsDoorView> &door) {
+void AskDoorStarts(TdsPlatform &platform, const shared_ptr<TdsDoorControl> &door) {
 	string why;
 	if (!Ask([&] { return platform.DoorStarts(door, why); }, why)) {
 		throw InvalidInputException("tsql_serve: the platform does not let the door start%s",
 		                            why.empty() ? string() : ": " + why);
 	}
+}
+
+void TellDoorStopped(TdsPlatform &platform, const shared_ptr<TdsDoorControl> &door) {
+	string why;
+	Ask(
+	    [&] {
+		    platform.DoorStopped(door);
+		    return true;
+	    },
+	    why);
+}
+
+bool AskFollowsCertificates(TdsPlatform &platform) {
+	string why;
+	return Ask([&] { return platform.FollowsCertificates(); }, why);
 }
 
 TdsPlatformLink::TdsPlatformLink(shared_ptr<TdsPlatformSession> session_p, log_t log_p)

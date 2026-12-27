@@ -9,10 +9,31 @@ CALL tsql_serve('tds://127.0.0.1:1433', cert := '/tls/cert.pem', key := '/tls/ke
 
 - **The address** has no default. `0.0.0.0` listens on every interface. Port 0 takes a free one; the answer names it.
 - **The certificate and the key** are files in PEM format, both required, the key without a password. The file of the certificate may hold
-  its chain. The door reads them when it starts: a renewed certificate needs a restart of the door.
+  its chain.
 - There may be several doors in one process.
 
 `CALL tsql_stop('tds://127.0.0.1:1433')` interrupts what runs, rolls back and closes the connections. Closing the database does the same.
+
+## A renewed certificate
+
+The door looks at its files again every 60 seconds, the setting `tsql_certificate_refresh`. New connections get the new certificate, open ones go
+on. So a certificate that cert-manager, an ACME client or a script renews in place needs nothing more, also after
+`SET enable_external_access = false`.
+
+- A pair that does not fit, or a file that is missing, changes nothing: the door keeps the certificate it has. DuckDB's log gets a warning
+  once the next look finds the same, and `tsql_doors()` shows the reason in `certificate_error`.
+- Files that are not on this machine (`https://`, `s3://`) are read once.
+- `tsql_doors()` shows until when the certificate is valid and since when the door has it. An expired one is served all the same.
+
+A program that gets the certificate by itself can hand it over in a secret instead of files:
+
+```sql
+CREATE SECRET door (TYPE tsql_certificate, CERT '-----BEGIN CERTIFICATE-----...', KEY '-----BEGIN PRIVATE KEY-----...');
+CALL tsql_serve('tds://127.0.0.1:1433', secret := 'door');
+CREATE OR REPLACE SECRET door (TYPE tsql_certificate, CERT '...', KEY '...');   -- the renewed one
+```
+
+The door notices the replaced secret within the same time. What to know about the key in it: [Security](security.md).
 
 ## Logins
 

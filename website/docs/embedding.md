@@ -35,6 +35,8 @@ With one the door checks no login itself. The platform
 - is told of every DuckDB connection the door opens for that client, before anything runs on it;
 - may name a database's `dbo`, and where a client gets a token;
 - may refuse that a door starts: `tsql_serve` then ends with the platform's reason;
+- may follow the files of a door's certificate and give the door the renewed one; otherwise the door does it itself;
+- hears of a door that stopped;
 - may put requests into a queue, and reads what each door and each request did;
 - is told which request runs on which connection, so that it can hold a statement back once DuckDB has planned it, by the memory the plan needs, or refuse it;
 - ends a session, and the door disconnects the client.
@@ -42,8 +44,9 @@ With one the door checks no login itself. The platform
 The contract passes no SQL text: a platform decides the statements that DuckDB has parsed. The details are in
 [spec 002](https://github.com/hugr-lab/duckdb-tsql/blob/main/specs/002-tds-door/spec.md),
 [010](https://github.com/hugr-lab/duckdb-tsql/blob/main/specs/010-memory/spec.md),
-[011](https://github.com/hugr-lab/duckdb-tsql/blob/main/specs/011-platform-sign-in/spec.md) and
-[013](https://github.com/hugr-lab/duckdb-tsql/blob/main/specs/013-platform-runs/spec.md).
+[011](https://github.com/hugr-lab/duckdb-tsql/blob/main/specs/011-platform-sign-in/spec.md),
+[013](https://github.com/hugr-lab/duckdb-tsql/blob/main/specs/013-platform-runs/spec.md) and
+[014](https://github.com/hugr-lab/duckdb-tsql/blob/main/specs/014-certificates/spec.md).
 
 ## License
 
