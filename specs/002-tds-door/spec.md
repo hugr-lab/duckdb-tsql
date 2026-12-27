@@ -75,6 +75,8 @@ Mux does not know DuckDB and Request does not know SMP, so a front (docs/design.
 
 - Encryption always covers the whole connection. A client that cannot encrypt is refused; one that asks for none is told it is
   required. TDS 7.x uses TLS 1.2; TDS 8 uses 1.2 or 1.3 with ALPN `tds/8.0`.
+- A TLS record never holds two packets: a linked server of SQL Server 2022 closes the connection on one that does (error 10054),
+  where one of 2025 reads it.
 - MARS is accepted when the client asks: MSOLEDBSQL refuses a server that does not.
 - The only feature acknowledged is UTF8_SUPPORT. The packet size is the client's, between 512 and 16383 (32767 in TDS 8).
 - `tsql_login` stores a scrypt verifier (docs/design.md 4.4): `$scrypt$ln=14,r=8,p=5$<salt>$<hash>`. Only these parameters are

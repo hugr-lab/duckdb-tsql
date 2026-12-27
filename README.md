@@ -64,7 +64,7 @@ EXEC ('SELECT name FROM sales.dbo.customers WHERE id = ?', 42) AT duckdb;
 
 Under development, for DuckDB v2.0.1. There is no release yet: it is [built from source](#build-and-test).
 
-- **Works**: queries and DML in T-SQL; linked servers (checked with SQL Server 2025); `sqlcmd`, ODBC, go-mssqldb and FreeTDS, tested on
+- **Works**: queries and DML in T-SQL; linked servers (checked with SQL Server 2022 and 2025); `sqlcmd`, ODBC, go-mssqldb and FreeTDS, tested on
   every change against answers recorded from SQL Server 2025; parameters, prepared statements, transactions, MARS.
 - **Not yet**: `DECLARE`, `IF` and the rest of batch logic, procedures, `CROSS APPLY`, OUTPUT parameters. SSMS shows DuckDB as a
   linked server, but does not work when connected to it directly. Power BI has not been tried, nor Azure SQL Elastic Query against a
