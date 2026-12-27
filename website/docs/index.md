@@ -54,4 +54,4 @@ does not work yet is listed in [Limitations](reference/limitations.md).
 
 [Business Source License 1.1](https://github.com/hugr-lab/duckdb-tsql/blob/main/LICENSE): free for your own internal use, in
 production too. A commercial license is needed to offer it as a hosted service, or to make it a part of a product that you offer
-commercially. Each version becomes Apache-2.0 four years after its release.
+commercially: [info@hugr-lab.com](mailto:info@hugr-lab.com). Each version becomes Apache-2.0 four years after its release.

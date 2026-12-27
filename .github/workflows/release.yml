@@ -102,4 +102,4 @@ jobs:
 
             [Business Source License 1.1](https://github.com/hugr-lab/duckdb-tsql/blob/${{ github.ref_name }}/LICENSE):
             free for your own internal use, in production too. A commercial license is needed to offer it as a hosted
-            service, or to make it a part of a product that you offer commercially.
+            service, or to make it a part of a product that you offer commercially: info@hugr-lab.com.
