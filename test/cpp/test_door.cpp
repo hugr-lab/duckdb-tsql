@@ -40,6 +40,7 @@
 #include "tds_connection.hpp"
 #include "tds_login.hpp"
 #include "tds_platform.hpp"
+#include "tds_scrypt.hpp"
 #include "tds_session.hpp"
 #include "tds_socket.hpp"
 #include "tds_wire.hpp"
@@ -1074,18 +1075,92 @@ static bool HangsUp(Client &client) {
 // Tests
 //===--------------------------------------------------------------------===//
 
+//! Every byte is asked for of one allocator, and given back clean
+struct WatchedMemory : public PrivateAllocatorData {
+	idx_t allocated = 0;
+	idx_t freed = 0;
+	bool clean = true;
+};
+
+static string OpenSslScrypt(const string &password, const string &salt, const TdsScryptCost &cost, idx_t size) {
+	string hash(size, '\0');
+	Check(EVP_PBE_scrypt(password.data(), password.size(), const_data_ptr_cast(salt.data()), salt.size(), cost.n,
+	                     cost.r, cost.p, 64 << 20, data_ptr_cast(&hash[0]), size) == 1,
+	      "OpenSSL's scrypt");
+	return hash;
+}
+
+static void TestScrypt() {
+	auto data = make_uniq<WatchedMemory>();
+	auto &watched = *data;
+	Allocator allocator(
+	    [](PrivateAllocatorData *data, idx_t size) {
+		    data->Cast<WatchedMemory>().allocated += size;
+		    return Allocator::DefaultAllocate(data, size);
+	    },
+	    [](PrivateAllocatorData *data, data_ptr_t pointer, idx_t size) {
+		    auto &watched = data->Cast<WatchedMemory>();
+		    watched.freed += size;
+		    watched.clean =
+		        watched.clean && std::all_of(pointer, pointer + size, [](uint8_t byte) { return byte == 0; });
+		    Allocator::DefaultFree(data, pointer, size);
+	    },
+	    Allocator::DefaultReallocate, std::move(data));
+	// RFC 7914, 12
+	const char *digits = "0123456789abcdef";
+	string hex;
+	for (auto byte : TdsScrypt("", "", {16, 1, 1}, 64, allocator)) {
+		hex += digits[static_cast<uint8_t>(byte) >> 4];
+		hex += digits[static_cast<uint8_t>(byte) & 15];
+	}
+	Check(hex == "77d6576238657b203b19ca42c18a0497f16b4844e3074ae8dfdffa3fede21442"
+	             "fcd0069ded0948f8326a753a0fc81f17e8d3e0fb2e0d3628cf35e20c38d18906",
+	      "the first vector of RFC 7914");
+	std::mt19937 random(7914);
+	for (const auto &cost :
+	     vector<TdsScryptCost> {{2, 1, 1}, {1024, 8, 16}, {16, 3, 2}, {16384, 8, 1}, {16384, 8, 5}}) {
+		for (idx_t i = 0; i < 4; i++) {
+			string password(random() % 200, '\0');
+			string salt(random() % 40, '\0');
+			for (auto &byte : password) {
+				byte = static_cast<char>(random());
+			}
+			for (auto &byte : salt) {
+				byte = static_cast<char>(random());
+			}
+			const idx_t size = 1 + random() % 100;
+			watched.allocated = watched.freed = 0;
+			Check(TdsScrypt(password, salt, cost, size, allocator) == OpenSslScrypt(password, salt, cost, size),
+			      "scrypt is OpenSSL's");
+			Check(watched.allocated == cost.Memory() && watched.freed == cost.Memory(),
+			      "its memory is the allocator's");
+		}
+	}
+	Check(watched.clean, "nothing made of a password is left in it");
+	double own = 1000;
+	double openssl = 1000;
+	for (idx_t i = 0; i < 10; i++) {
+		own = MinValue(own, Seconds([&] { TdsScrypt("x", "y", {16384, 8, 5}, 32, allocator); }));
+		openssl = MinValue(openssl, Seconds([&] { OpenSslScrypt("x", "y", {16384, 8, 5}, 32); }));
+	}
+	std::cout << "scrypt: " << own * 1000 << " ms, OpenSSL's " << openssl * 1000 << " ms" << std::endl;
+}
+
 static void TestVerifier() {
+	TestScrypt();
 	Server server;
 	auto check = [&](const string &user, const string &password) {
-		return CheckTsqlLogin(*server.con->context, user, password, [](const std::function<void()> &work) { work(); });
+		return CheckTsqlLogin(*server.con->context, user, password, Allocator::DefaultAllocator(),
+		                      [](const std::function<void()> &work) { work(); });
 	};
 	Check(check("reader", "pass-word"), "the password is right");
 	Check(!check("reader", "pass-worD"), "the password is wrong");
 	Check(!check("reader", ""), "the password is empty");
 	Check(!check("reader2", "pass-word"), "another login under the same scope prefix");
 	Check(!check("", ""), "no login");
-	auto verifier = MakeTsqlVerifier("секрет");
-	Check(verifier != MakeTsqlVerifier("секрет"), "every verifier has its own salt");
+	auto &allocator = Allocator::DefaultAllocator();
+	auto verifier = MakeTsqlVerifier("секрет", allocator);
+	Check(verifier != MakeTsqlVerifier("секрет", allocator), "every verifier has its own salt");
 	Run(*server.con, "CREATE SECRET v (TYPE tsql_login, USER 'проверка', VERIFIER '" + verifier + "')");
 	Check(check("проверка", "секрет"), "a verifier made elsewhere");
 	auto known = Seconds([&] { check("reader", "x"); });
@@ -1262,7 +1337,7 @@ static void TestPasswords() {
 	// the quickest of a few: a busy machine must not make the limit look broken
 	double check = 1000;
 	for (idx_t i = 0; i < 5; i++) {
-		check = MinValue(check, Seconds([] { MakeTsqlVerifier("x"); }));
+		check = MinValue(check, Seconds([] { MakeTsqlVerifier("x", Allocator::DefaultAllocator()); }));
 	}
 	atomic<idx_t> answered {0};
 	atomic<idx_t> hung_up {0};

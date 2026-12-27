@@ -106,6 +106,7 @@ set(TSQL_SOURCES
     tds_door.cpp
     tds_lane.cpp
     tds_login.cpp
+    tds_scrypt.cpp
     tds_memory.cpp
     tds_ticket.cpp
     tds_session.cpp

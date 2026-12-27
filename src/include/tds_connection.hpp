@@ -23,8 +23,9 @@ public:
 	//! passes meanwhile
 	void Begin(const TdsSocket &socket);
 	void End();
-	//! For who has a turn: does the work on one of MAX_AT_ONCE threads that stay, and waits for it. glibc keeps the
-	//! memory of a check, 16 MB, for the thread that took it: on its own thread each client would leave as much
+	//! For who has a turn: does the work on one of MAX_AT_ONCE threads that stay, and waits for it. Where DuckDB's
+	//! allocator is malloc, glibc keeps the 16 MB of a check for the thread that took them: on its own thread each
+	//! client would leave as much
 	void Run(const std::function<void()> &work);
 	//! When nobody has a turn or waits for one
 	void Stop();

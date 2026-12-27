@@ -106,7 +106,8 @@ By the owner, 2026-12-26. All of it is counted in the buffer pool under the tag 
 | a request being received or waiting, the packet being read, the block being sent, TLS's bytes in and out | `TdsBuffer`: DuckDB's allocator, counted by its capacity |
 | rows that wait for their reader, and the copy of values that SQL Server has no type for | chunks made with an allocator that counts each allocation of a vector and of its strings |
 | encoded rows | the buffer of mssql-extension's encoder, whose allocations are DuckDB's and counted as they are made; its size is estimated before |
-| the text of a request, the values of its calls, the texts of handles, the login, the memory of scrypt | counted by their size while they live |
+| the text of a request, the values of its calls, the texts of handles, the login | counted by their size while they live |
+| the 16 MB of scrypt, for a check of a password | an allocation of DuckDB's allocator: scrypt is the door's own (`tds_scrypt.cpp`), OpenSSL's takes its memory from malloc |
 
 DuckDB copies the rows of a stream past its pool. The door submits a query with a `ResultFormat` of its own, `TdsChunkFormat`, that makes
 the same chunks in counted memory; a result kept whole goes to DuckDB's buffer manager, and may go to disk. OpenSSL reads and writes the
@@ -241,8 +242,9 @@ login packet only, which is limited to 128 KB. The message of 701 names no sizes
   the process keeps: both builds side by side differ by no more than two rounds of one build do. `MALLOC_ARENA_MAX=1` for the process makes it less.
 - **A sign-in left 16 MB on Linux until 2026-12-27.** scrypt ran on the thread of each connection, and glibc kept its memory in the arena of that
   thread: 96 sign-ins took the process from 90 MB to 1220, and it stayed there. The hash now runs on up to four threads that stay, and the same
-  leaves 230 to 295. Thirty seconds of mixed load at `memory_limit = '1GB'` peaked at 832 MB in place of 2158 and left 405 in place of 1873. What
-  those four threads keep, up to 64 MB, is not counted. With a platform its own check of a password runs where it did.
+  leaves 230 to 295. Thirty seconds of mixed load at `memory_limit = '1GB'` peaked at 832 MB in place of 2158 and left 405 in place of 1873. The
+  hash took its memory from malloc then, where four at once were 64 MB that DuckDB did not see; since the same day it is DuckDB's (`tds_scrypt.cpp`),
+  and what malloc has given out under that load fell from 90-110 MB to 24-50. With a platform its own check of a password runs where it did.
 - **Parsing is not counted.** DuckDB's parser allocates through DuckDB's default allocator, which `memory_limit` does not see: 1.3 to 2.6 KB for a
   token, for DuckDB's own SQL too. That is how DuckDB is, and the door adds nothing to it.
 - What a request becomes in DuckDB - its parsed statements, plans and their constants - is DuckDB's, and not counted by it.
