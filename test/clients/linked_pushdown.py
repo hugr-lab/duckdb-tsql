@@ -69,8 +69,8 @@ def pushed(cursor, query):
 
 
 def compare(cursor, queries):
-    """The number of queries whose answers differ."""
-    failed = 0
+    """The number of queries whose answers differ, and of those that SQL Server refuses over its own tables too."""
+    failed = refused = 0
     for query in queries:
         results = []
         for server in ("", LINKED + "."):
@@ -79,6 +79,7 @@ def compare(cursor, queries):
             except pymssql.Error as ex:
                 results.append((f"error {ex.args[0]}", [str(ex.args[-1])[:200]]))
                 cursor = connect().cursor()
+        refused += results[0][0][:5] == "error"
         if results[0] == results[1]:
             continue
         failed += 1
@@ -86,7 +87,7 @@ def compare(cursor, queries):
         print("DIFFERS", query)
         print("  " + " / ".join(f"{types}, {len(rows)} rows" for types, rows in results))
         print(f"  {sorted(own - linked)[:2]} / {sorted(linked - own)[:2]}")
-    return failed
+    return failed, refused
 
 
 def main():
@@ -105,7 +106,9 @@ def main():
                 file.write("".join(text + "\n" for text in texts))
             print(f"linked_pushdown: {len(texts)} texts of {len(queries)} queries")
             return 0
-        failed = compare(cursor, queries)
+        failed, refused = compare(cursor, queries)
+        if refused:
+            print(f"{refused} queries are none of this SQL Server's")
         print(
             f"linked_pushdown: {failed} of {len(queries)} differ" if failed else f"linked_pushdown: ok, {len(queries)}"
         )

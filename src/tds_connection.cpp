@@ -17,7 +17,9 @@ constexpr idx_t MAX_LOGIN = 128ULL << 10;
 constexpr idx_t MAX_MARS_SESSIONS = 32;
 constexpr idx_t DEFAULT_PACKET = 4096;
 constexpr idx_t MIN_PACKET = 512;
-constexpr idx_t MAX_PACKET = 16383;
+//! Below a TLS record (16384) with room to spare: Microsoft's drivers fail to encrypt their own requests in packets
+//! close to it, and SQL Server lowers what they ask for too (specs/002-tds-door)
+constexpr idx_t MAX_PACKET = 16000;
 constexpr idx_t MAX_PACKET_TDS8 = 32767;
 
 constexpr uint8_t ENVIRONMENT_DATABASE = 1;
@@ -429,7 +431,11 @@ void TdsConnection::SignIn() {
 	}
 
 	auto database = session.Database();
-	idx_t asked = login.packet_size == 0 ? DEFAULT_PACKET : login.packet_size;
+	idx_t asked = login.packet_size;
+	if (asked == 0) {
+		// a linked server lets 4 packets of MARS be on their way: over a network their size is its speed
+		asked = mars ? MAX_PACKET : DEFAULT_PACKET;
+	}
 	asked = MaxValue<idx_t>(MIN_PACKET, MinValue<idx_t>(asked, strict ? MAX_PACKET_TDS8 : MAX_PACKET));
 	lane_context.utf8 = login.utf8;
 	lane_context.spid = session.Spid();

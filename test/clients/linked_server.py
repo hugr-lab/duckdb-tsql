@@ -229,8 +229,8 @@ try:
     for first, second, expected in UNIONS:
         source = f"FROM {SERVER}.tsql_test.dbo.e"
         try:
-            if version == 16 and (first, second) == ("code", "'x'"):
-                expected = ["???", "x"]  # what SQL Server 2022 makes of the N'x' it sends itself; 2025 does not
+            if version in (15, 16) and (first, second) == ("code", "'x'"):
+                expected = ["???", "x"]  # what SQL Server 2019 and 2022 make of the N'x' they send; 2025 does not
             got = run(f"SELECT {first} AS x {source} UNION ALL SELECT {second} {source}")
             check(f"{first} UNION ALL {second}", sorted(row[0] for row in got), expected)
         except pymssql.Error as ex:
@@ -275,6 +275,11 @@ try:
             check(f"a parameter {kind}", run(sent), run(f"DECLARE @x {kind} = {value}; SELECT @x AS x"))
         except pymssql.Error as ex:
             check(f"a parameter {kind}", ex.args, value)
+
+    # a request of many packets: the driver has to be able to encrypt the size the door chose
+    for length in (8150, 1000000):
+        value = f"DECLARE @j nvarchar(max) = REPLICATE(CONVERT(nvarchar(max), N'ж'), {length}) + N'x'; "
+        check(f"a parameter of {length}", run(value + f"EXEC ('SELECT LEN(?) AS n', @j) AT {SERVER}"), [(length + 1,)])
 
     # what SSMS builds its tree from, and the procedures beside it
     check("databases", {row[0] for row in run(f"EXEC sp_catalogs {SERVER}")} >= {"tsql_test", "tsql_test_other"}, True)

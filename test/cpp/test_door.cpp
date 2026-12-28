@@ -466,6 +466,11 @@ public:
 		Check(!tls || SSL_pending(tls.get()) == 0, "a TLS record holds one packet");
 	}
 
+	//! What is left of the TLS record that is being read
+	idx_t LeftOfRecord() const {
+		return static_cast<idx_t>(SSL_pending(tls.get()));
+	}
+
 	Received ReadMessage(idx_t *largest = nullptr) {
 		Received body;
 		while (true) {
@@ -789,9 +794,10 @@ private:
 //! A client with several MARS sessions. Reads only when asked to, so the door's windows close
 class MarsClient {
 public:
-	explicit MarsClient(uint16_t port, idx_t sessions = 2) : client(port) {
+	explicit MarsClient(uint16_t port, idx_t sessions = 2, uint32_t packet_size = 4096) : client(port) {
 		LoginOptions options;
 		options.mars = true;
+		options.packet_size = packet_size;
 		client.SignIn(options);
 		for (uint16_t id = 0; id < sessions; id++) {
 			Open(id);
@@ -810,6 +816,7 @@ public:
 
 	Client client;
 	map<uint16_t, Session> sessions;
+	idx_t largest_frame = 0;
 	//! Whether to keep to the door's window
 	bool careful = true;
 
@@ -860,6 +867,8 @@ public:
 		Received packet(reader.ReadUInt32() - header.size());
 		auto sequence = reader.ReadUInt32();
 		auto window = reader.ReadUInt32();
+		Check(client.LeftOfRecord() == packet.size(), "a frame is one TLS record");
+		largest_frame = MaxValue<idx_t>(largest_frame, header.size() + packet.size());
 		client.Read(packet.data(), packet.size());
 		auto &session = sessions[id];
 		Check(window >= session.door_window, "a window only grows");
@@ -1193,7 +1202,8 @@ static void TestLogin() {
 	      "master is the default");
 	Check(sign_in([](LoginOptions &o) { o.encryption = 0; }).login_ack, "a client that asked for no encryption");
 	Check(sign_in([](LoginOptions &o) { o.packet_size = 100; }).environment[3] == "4=512", "the smallest packet");
-	Check(sign_in([](LoginOptions &o) { o.packet_size = 100000; }).environment[3] == "4=16383", "the largest packet");
+	Check(sign_in([](LoginOptions &o) { o.packet_size = 100000; }).environment[3] == "4=16000", "the largest packet");
+	Check(sign_in([](LoginOptions &o) { o.packet_size = 0; }).environment[3] == "4=4096", "a size left to the door");
 	auto strict = sign_in([](LoginOptions &o) {
 		o.strict = true;
 		o.version = TDS_VERSION_80;
@@ -1942,6 +1952,11 @@ static void TestMars() {
 	Server server;
 	using numbers = vector<uint32_t>;
 	auto door = server.port;
+	{
+		// a linked server leaves the size of a packet to the door
+		MarsClient mars(door, 1, 0);
+		Check(mars.Batch(0, MANY_ROWS).rows == 100000 && mars.largest_frame == 16016, "it chooses large ones");
+	}
 	{
 		MarsClient mars(door);
 		// a reader nobody reads does not hold the others

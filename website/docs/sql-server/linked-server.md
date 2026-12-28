@@ -1,7 +1,7 @@
 # DuckDB as a linked server
 
-SQL Server names DuckDB's tables in its queries, joins them with its own, and sends DuckDB whole statements. Checked with SQL Server 2022
-and 2025 and their provider MSOLEDBSQL (18 and 19).
+SQL Server names DuckDB's tables in its queries, joins them with its own, and sends DuckDB whole statements. Checked with SQL Server 2019,
+2022 and 2025 and their provider MSOLEDBSQL.
 
 ## Set up
 
@@ -28,9 +28,9 @@ EXEC sp_serveroption 'duckdb', 'collation compatible', 'true';                 -
   `TrustServerCertificate=yes` to `@provstr`.
 - **`collation compatible`** says that the other side compares text as this one does; without it SQL Server compares text itself and
   fetches the rows to do so. DuckDB compares text by its bytes: set the option only if a binary comparison is what you want.
-- **SQL Server 2022** does not know `Encrypt=Mandatory`; `yes` means the same there and in 2025. It has one difference with text that is
-  not Latin: in `SELECT name ... UNION ALL SELECT 'x' ...`, sent to DuckDB as a whole, a `name` with a declared length comes back as `???`.
-  Write `N'x'`.
+- **SQL Server 2019 and 2022**: write `Encrypt=yes`, which every version knows; 2022 refuses `Encrypt=Mandatory`. They have one difference
+  with text that is not Latin: in `SELECT name ... UNION ALL SELECT 'x' ...`, sent to DuckDB as a whole, a `name` with a declared length
+  comes back as `???`. Write `N'x'`.
 
 ## Four ways to ask
 
@@ -66,6 +66,18 @@ The execution plan shows the text sent, in the operator *Remote Query*. To have 
 - Text columns arrive as `varchar(max)`, which SQL Server reads much slower than `varchar(n)`, from its own tables too: 20,000 rows with one
   such column took 325 ms, and 52 ms with the length declared. For large answers make a view in DuckDB that states it:
   `CREATE VIEW customers_n AS SELECT id, name::TSQL_VARCHAR(100) AS name FROM customers`.
+
+## Large answers
+
+SQL Server takes the rows of a linked server one by one, whatever the source, and that is what most of the time goes to:
+
+- Ask for the columns you need. On one machine SQL Server 2025 read 2.7 million rows a second with one `int` column, 1.6 million with four and
+  0.7 million with sixteen.
+- Give text a length, see above.
+- Let DuckDB do the work: filter and aggregate in `OPENQUERY` or `EXEC ... AT`.
+- Keep the two servers close. SQL Server lets only four packets be on their way to it, so the time of a round trip limits the speed: with one
+  more millisecond the same query was 1.4 to 1.8 times slower. `Packet Size` in the provider string changes nothing; the extension already
+  chooses a large one.
 
 ## The tree in SSMS
 

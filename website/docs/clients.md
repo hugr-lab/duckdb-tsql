@@ -2,7 +2,7 @@
 
 | Client | State |
 | --- | --- |
-| [SQL Server linked server](sql-server/linked-server.md) | checked by hand with SQL Server 2022 and 2025 |
+| [SQL Server linked server](sql-server/linked-server.md) | checked by hand with SQL Server 2019, 2022 and 2025 |
 | `sqlcmd` (the Go one), go-mssqldb | tested on every change, against answers recorded from SQL Server 2025 |
 | ODBC | the same, with Microsoft's driver from Python |
 | FreeTDS (pymssql) | the same |

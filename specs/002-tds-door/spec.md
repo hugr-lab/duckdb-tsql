@@ -78,7 +78,14 @@ Mux does not know DuckDB and Request does not know SMP, so a front (docs/design.
 - A TLS record never holds two packets: a linked server of SQL Server 2022 closes the connection on one that does (error 10054),
   where one of 2025 reads it.
 - MARS is accepted when the client asks: MSOLEDBSQL refuses a server that does not.
-- The only feature acknowledged is UTF8_SUPPORT. The packet size is the client's, between 512 and 16383 (32767 in TDS 8).
+- The only feature acknowledged is UTF8_SUPPORT. The packet size is the client's, between 512 and 16000 (32767 in TDS 8).
+- A client that leaves the packet size to the server (0 in LOGIN7) gets 4096, as from SQL Server, and 16000 when it asks for MARS. That is
+  MSOLEDBSQL in a linked server, whatever its provider string says: it lets 4 packets be on their way, so over a network the packet's size is
+  its speed. Measured with 1 ms added to a round trip, SQL Server 2019, 2022 and 2025: 0.26 million rows of four numbers a second with
+  4096, 0.92-0.96 with 16000; rows of 4000 characters 7 and 25-28 MB/s.
+- Not over 16000 in TDS 7.x, since Microsoft's drivers fail to encrypt their own requests in packets close to a TLS record ("Packet size too
+  large for SSL Encrypt/Decrypt operations"): ODBC 18 from 16360 on, a linked server at 16383 and not yet at 16368. SQL Server lowers
+  a wish for 16383 too.
 - `tsql_login` stores a scrypt verifier (docs/design.md 4.4): `$scrypt$ln=14,r=8,p=5$<salt>$<hash>`. Only these parameters are
   accepted: others would make a known login take another time than an unknown one. An unknown login costs the same work as a known one.
 - At most 100 connections may be before their login: the next ones wait in the listener's queue. At most 4 passwords are checked
