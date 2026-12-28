@@ -11,6 +11,7 @@ from common import server
 DATABASE = "tsql_pushdown"
 ROWS = 20000
 SHOWN = 8
+# in the T-SQL of SQL Server 2019, which has no GENERATE_SERIES
 TSQL_TABLES = [
     """CREATE TABLE t1 (id int NOT NULL PRIMARY KEY, name nvarchar(50), code varchar(10), amount decimal(18, 4),
     created datetime2(3), dt datetime, flag bit, uid uniqueidentifier, data varbinary(16), f float, d date, big bigint,
@@ -21,7 +22,8 @@ TSQL_TABLES = [
     CAST(value AS varbinary(4)), value / 4e0, DATEADD(day, value % 900, '2024-01-01'),
     CAST(value AS bigint) * 1000000000, '01:02:03', value % 200, value,
     DATEADD(second, value, CAST('2026-01-01 00:00:00 +00:00' AS datetimeoffset))
-    FROM GENERATE_SERIES(1, {ROWS}) CROSS APPLY
+    FROM (SELECT TOP {ROWS} CAST(ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS int) AS value
+    FROM sys.all_columns a CROSS JOIN sys.all_columns b) n CROSS APPLY
     (SELECT CONVERT(varchar(32), HASHBYTES('MD5', CAST(value AS varchar(10))), 2) AS h) x""",
     "CREATE TABLE t2 (id int NOT NULL PRIMARY KEY, t1_id int NOT NULL, qty int NOT NULL, note varchar(20))",
     "INSERT INTO t2 SELECT id, id % 5000 + 1, id % 7, code FROM t1",
