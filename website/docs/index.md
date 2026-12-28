@@ -29,8 +29,8 @@ JOIN OPENQUERY(duckdb, 'QUACK SELECT customer_id, sum(amount) AS total
 ```
 
 :::note Status
-The extension is under development and has no release yet: it is [built from source](development.md) for DuckDB v2.0.1. What does not
-work yet is listed in [Limitations](reference/limitations.md).
+The extension is young: 0.1.0, for DuckDB 2.0.1, is its first release. [Getting started](getting-started.md) shows how to install it. What
+does not work yet is listed in [Limitations](reference/limitations.md).
 :::
 
 ## Where to start
@@ -54,4 +54,4 @@ work yet is listed in [Limitations](reference/limitations.md).
 
 [Business Source License 1.1](https://github.com/hugr-lab/duckdb-tsql/blob/main/LICENSE): free for your own internal use, in
 production too. A commercial license is needed to offer it as a hosted service, or to make it a part of a product that you offer
-commercially. Each version becomes Apache-2.0 four years after its release.
+commercially: [info@hugr-lab.com](mailto:info@hugr-lab.com). Each version becomes Apache-2.0 four years after its release.

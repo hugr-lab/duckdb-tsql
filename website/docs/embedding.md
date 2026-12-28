@@ -52,6 +52,6 @@ The contract passes no SQL text: a platform decides the statements that DuckDB h
 
 ## License
 
-Building tsql into a product that you offer commercially needs a commercial license, see the
+Building tsql into a product that you offer commercially needs a commercial license ([info@hugr-lab.com](mailto:info@hugr-lab.com)), see the
 [license](https://github.com/hugr-lab/duckdb-tsql/blob/main/LICENSE). duckdb-acl with tsql inside is free as long as its TDS server is not
 used.

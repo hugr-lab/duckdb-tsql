@@ -62,7 +62,8 @@ EXEC ('SELECT name FROM sales.dbo.customers WHERE id = ?', 42) AT duckdb;
 
 ## Status
 
-Under development, for DuckDB v2.0.1. There is no release yet: it is [built from source](#build-and-test).
+Young, for DuckDB v2.0.1. The [releases](https://github.com/hugr-lab/duckdb-tsql/releases) have the binaries;
+[Getting started](https://hugr-lab.github.io/duckdb-tsql/getting-started/) shows how to install one.
 
 - **Works**: queries and DML in T-SQL; linked servers (checked with SQL Server 2022 and 2025); `sqlcmd`, ODBC, go-mssqldb and FreeTDS, tested on
   every change against answers recorded from SQL Server 2025; parameters, prepared statements, transactions, MARS.
@@ -102,7 +103,7 @@ matches `description.yml` builds and publishes a release.
 ## License
 
 [Business Source License 1.1](LICENSE): free for your own internal use, in production too. A commercial license is
-needed to offer it as a hosted service, or to make it a part of a product that you offer commercially. duckdb-acl,
-which contains tsql, needs none as long as its TDS door is not used; the door is under the same terms there. Each
-version becomes Apache-2.0 four years after its release. Parts that come from others under MIT are listed in
-[NOTICE](NOTICE).
+needed to offer it as a hosted service, or to make it a part of a product that you offer commercially:
+[info@hugr-lab.com](mailto:info@hugr-lab.com). duckdb-acl, which contains tsql, needs none as long as its TDS door is not
+used; the door is under the same terms there. Each version becomes Apache-2.0 four years after its release. Parts that
+come from others keep their licenses and are listed in [NOTICE](NOTICE).
