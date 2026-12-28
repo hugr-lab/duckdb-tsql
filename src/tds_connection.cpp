@@ -18,8 +18,8 @@ constexpr idx_t MAX_MARS_SESSIONS = 32;
 constexpr idx_t DEFAULT_PACKET = 4096;
 constexpr idx_t MIN_PACKET = 512;
 //! Below a TLS record (16384) with room to spare: Microsoft's drivers fail to encrypt their own requests in packets
-//! close to it, and SQL Server lowers what they ask for too (specs/002-tds-door)
-constexpr idx_t MAX_PACKET = 16000;
+//! close to it. What SQL Server gives them too (specs/002-tds-door)
+constexpr idx_t MAX_PACKET = 16192;
 constexpr idx_t MAX_PACKET_TDS8 = 32767;
 
 constexpr uint8_t ENVIRONMENT_DATABASE = 1;

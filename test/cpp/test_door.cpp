@@ -1202,7 +1202,7 @@ static void TestLogin() {
 	      "master is the default");
 	Check(sign_in([](LoginOptions &o) { o.encryption = 0; }).login_ack, "a client that asked for no encryption");
 	Check(sign_in([](LoginOptions &o) { o.packet_size = 100; }).environment[3] == "4=512", "the smallest packet");
-	Check(sign_in([](LoginOptions &o) { o.packet_size = 100000; }).environment[3] == "4=16000", "the largest packet");
+	Check(sign_in([](LoginOptions &o) { o.packet_size = 100000; }).environment[3] == "4=16192", "the largest packet");
 	Check(sign_in([](LoginOptions &o) { o.packet_size = 0; }).environment[3] == "4=4096", "a size left to the door");
 	auto strict = sign_in([](LoginOptions &o) {
 		o.strict = true;
@@ -1955,7 +1955,7 @@ static void TestMars() {
 	{
 		// a linked server leaves the size of a packet to the door
 		MarsClient mars(door, 1, 0);
-		Check(mars.Batch(0, MANY_ROWS).rows == 100000 && mars.largest_frame == 16016, "it chooses large ones");
+		Check(mars.Batch(0, MANY_ROWS).rows == 100000 && mars.largest_frame == 16208, "it chooses large ones");
 	}
 	{
 		MarsClient mars(door);
