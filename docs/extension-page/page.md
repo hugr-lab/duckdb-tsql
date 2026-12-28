@@ -39,7 +39,7 @@ EXEC ('INSERT INTO lake.dbo.totals VALUES (?, ?)', @day, @total) AT DUCK;
 
 - **DuckDB does the heavy part.** SQL Server can hand it filters, joins and aggregates over the lake and take back
   the result.
-- **The lake inside the logic you have.** Stored procedures and Agent jobs use it like any other table.
+- **The lake inside the logic you have.** Stored procedures and Agent jobs can use it.
 - **Nothing to install on SQL Server.** DuckDB runs next to it, and the connection is always encrypted.
 - **Services too.** DuckDB also connects to services through extensions, such as airport and vgi with the connectors
   of [Orchard by Query.Farm](https://query.farm/products/orchard/).
