@@ -88,8 +88,17 @@ jobs:
 
             ### Install
 
-            For DuckDB **2.0.1** and no other version. `SELECT platform FROM pragma_platform()` says which archive is
-            yours. Unpack it and start DuckDB with `-unsigned`, since the file is not signed by DuckDB:
+            For DuckDB **2.0.1** and no other version, from hugr lab's extension repository:
+
+            ```sql
+            SET allow_extension_repositories = 'allowed';
+            CREATE EXTENSION REPOSITORY hugr WITH PREFIX 'https://extensions.hugr-lab.com/stable';
+            INSTALL tsql FROM hugr;
+            LOAD tsql FROM hugr;
+            ```
+
+            Or from an archive below: `SELECT platform FROM pragma_platform()` says which one is yours. Unpack it and
+            start DuckDB with `-unsigned`, since the file is not signed by DuckDB:
 
             ```sql
             INSTALL './tsql.duckdb_extension';
