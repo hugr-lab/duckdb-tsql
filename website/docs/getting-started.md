@@ -2,9 +2,31 @@
 
 ## Load the extension
 
-A release is for one version of DuckDB, which its notes name: 2.0.1 for 0.1.0. Download the archive for your platform from the
+A release is for one version of DuckDB, which its notes name: 2.0.1 for 0.1.0. Install it from hugr lab's extension repository, which DuckDB
+has to be told about once:
+
+```sql
+SET allow_extension_repositories = 'allowed';
+CREATE EXTENSION REPOSITORY hugr WITH PREFIX 'https://extensions.hugr-lab.com/stable';
+INSTALL tsql FROM hugr;
+```
+
+Then, in every session that uses it:
+
+```sql
+LOAD tsql FROM hugr;
+```
+
+Keep `FROM hugr`: a plain `LOAD tsql` does not look in this repository. DuckDB does not need `-unsigned` for it.
+
+The extension is not in DuckDB's community repository yet. Release candidates and early access builds are available only from our
+repository, and only by their version: `INSTALL tsql FROM hugr VERSION '<version>'`.
+
+### From an archive
+
+Without access to the repository, download the archive for your platform from the
 [releases](https://github.com/hugr-lab/duckdb-tsql/releases) and unpack it. `SELECT platform FROM pragma_platform()` in DuckDB says which
-platform it is. DuckDB has not signed the file, so it takes it only when started with `-unsigned`:
+platform it is. DuckDB has not signed this file, so it takes it only when started with `-unsigned`:
 
 ```sh
 unzip tsql-0.1.0-linux_amd64.zip

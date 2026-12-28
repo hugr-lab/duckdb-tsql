@@ -9,7 +9,8 @@ name: Deploy docs
 # release serves at the ROOT and the live docs/ tree publishes as "Next" under
 # /next/ with an unreleased banner. Nothing is committed for it: the tag is the
 # snapshot, and versions.json / versioned_docs/ are generated and gitignored.
-# A main push only ever changes /next/; a release changes the root.
+# A main push changes /next/, and a released version only by a file in
+# website/corrections/<X.Y.Z>/, which replaces the tag's page of the same path.
 
 on:
   push:
@@ -68,6 +69,8 @@ jobs:
             rm -rf snapshot && mkdir snapshot
             git archive --format=tar "$tag" website/docs website/sidebars.ts | tar -x -C snapshot
             mv website/docs website/docs.next && mv snapshot/website/docs website/docs
+            # a released page that became wrong or incomplete: its corrected copy, kept on main, takes its place
+            if [ -d "website/corrections/$ver" ]; then cp -R "website/corrections/$ver/." website/docs/; fi
             cp website/sidebars.ts website/sidebars.next.ts && cp snapshot/website/sidebars.ts website/sidebars.ts
             (cd website && npx docusaurus docs:version "$ver")
             rm -rf website/docs && mv website/docs.next website/docs

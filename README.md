@@ -62,8 +62,17 @@ EXEC ('SELECT name FROM sales.dbo.customers WHERE id = ?', 42) AT duckdb;
 
 ## Status
 
-Young, for DuckDB v2.0.1. The [releases](https://github.com/hugr-lab/duckdb-tsql/releases) have the binaries;
-[Getting started](https://hugr-lab.github.io/duckdb-tsql/getting-started/) shows how to install one.
+Young, for DuckDB v2.0.1. To install it from hugr lab's extension repository:
+
+```sql
+SET allow_extension_repositories = 'allowed';
+CREATE EXTENSION REPOSITORY hugr WITH PREFIX 'https://extensions.hugr-lab.com/stable';
+INSTALL tsql FROM hugr;
+LOAD tsql FROM hugr;
+```
+
+[Getting started](https://hugr-lab.github.io/duckdb-tsql/getting-started/) has the rest: release candidates, and the archives of the
+[releases](https://github.com/hugr-lab/duckdb-tsql/releases).
 
 - **Works**: queries and DML in T-SQL; linked servers (checked with SQL Server 2019, 2022 and 2025); `sqlcmd`, ODBC, go-mssqldb and FreeTDS, tested on
   every change against answers recorded from SQL Server 2025; parameters, prepared statements, transactions, MARS.

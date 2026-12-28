@@ -84,6 +84,7 @@ bench/                   # a logging TDS proxy in front of SQL Server 2025, scen
 docs/design.md           # the design
 website/                 # the docs site (Docusaurus): website/docs/*.md are the user's documentation. pages.yml publishes main as "Next" and
                          #   each release tag as its version; docs-build.yml is the check of a pull request
+                         #   website/corrections/X.Y.Z/ replaces pages of a released version, whose tag stays as it is
 specs/                   # one lightweight spec per feature, NNN-slug/spec.md (specs/README.md)
 scripts/ci/              # smoke_load.sh, assert_ran.sh, check_symbols.sh, sanitize.sh, prune_vcpkg_cache.sh, check_docs_links.py,
                          #   package_release.sh (the archives of a release)
