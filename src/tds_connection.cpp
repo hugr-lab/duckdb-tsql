@@ -28,9 +28,8 @@ constexpr uint8_t ENVIRONMENT_PACKET_SIZE = 4;
 constexpr uint8_t ENVIRONMENT_COLLATION = 7;
 
 //! Latin1_General_100_BIN2_UTF8, as in the column descriptions
-const TdsBytes &ServerCollation() {
-	static const TdsBytes COLLATION {0x09, 0x04, 0x00, 0x26, 0x00};
-	return COLLATION;
+TdsBytes ServerCollation() {
+	return {0x09, 0x04, 0x00, 0x26, 0x00};
 }
 
 //! 14, as SQL Server has for a login that failed

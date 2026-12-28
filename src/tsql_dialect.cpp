@@ -342,13 +342,22 @@ string StyleFunction(const LogicalType &type) {
 
 //! The number a type of DuckDB is, by its name or that of money
 TsqlNumber NumberNamed(const string &name) {
-	static const case_insensitive_map_t<TsqlNumber> NUMBERS {
+	struct Named {
+		const char *name;
+		TsqlNumber number;
+	};
+	// no map: a door may still read a batch when the process exits and has destroyed its static objects
+	static constexpr Named NUMBERS[] = {
 	    {"UTINYINT", TsqlNumber::TINYINT}, {"SMALLINT", TsqlNumber::SMALLINT}, {"INTEGER", TsqlNumber::INT},
 	    {"INT", TsqlNumber::INT},          {"BIGINT", TsqlNumber::BIGINT},     {"BOOLEAN", TsqlNumber::BIT},
 	    {"DECIMAL", TsqlNumber::DECIMAL},  {"REAL", TsqlNumber::REAL},         {"FLOAT", TsqlNumber::REAL},
 	    {"DOUBLE", TsqlNumber::FLOAT},     {"MONEY", TsqlNumber::MONEY},       {"SMALLMONEY", TsqlNumber::SMALLMONEY}};
-	auto entry = NUMBERS.find(name);
-	return entry == NUMBERS.end() ? TsqlNumber::NONE : entry->second;
+	for (auto &entry : NUMBERS) {
+		if (StringUtil::CIEquals(name, entry.name)) {
+			return entry.number;
+		}
+	}
+	return TsqlNumber::NONE;
 }
 
 //! A type of a schema is somebody's own

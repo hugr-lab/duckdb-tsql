@@ -44,6 +44,8 @@ CALL tsql_stop('tds://127.0.0.1:1433');
   where the URI says; there is no default address.
 - `tsql_stop` cancels running requests, rolls back and joins the threads. Closing the database does the same. A client's DuckDB
   connection keeps the database open, so the door looks several times a second whether only its own connections do.
+- A process that exits with a door open stops it too (not on Windows, where its threads are gone by then). C++ destroys static objects made
+  after the door started before that, so what the door's threads use is never a static object with a destructor.
 - Requests run on threads with a stack of 16 MB: `max_expression_depth` lets through what overflows a default one.
 - A reset that keeps the open transaction (status 0x10, SqlClient's TransactionScope) drops the temporary tables within it and
   restores the login's environment.

@@ -47,6 +47,13 @@ test-cpp:
 		test -n "$$bin" || { echo "test-cpp: no $$name in build/$(TEST_CPP_BUILD): run make first" >&2; exit 1; }; \
 		echo "$$bin"; "$$bin" || { echo "$$bin: exit code $$?" >&2; exit 1; }; \
 	done
+	@# No group, only the end: the process exits with a door open. glibc overwrites what is freed, so that a thread of the
+	@# door that uses it crashes every time
+	@for name in tsql_door_test test/embedding/tsql_host_test; do \
+		bin=$$(ls build/$(TEST_CPP_BUILD)/extension/tsql/$$name* | grep -E 'test(\.exe)?$$' | head -1); \
+		GLIBC_TUNABLES=glibc.malloc.tcache_count=0:glibc.malloc.perturb=85 "$$bin" exit || \
+			{ echo "$$bin exit: exit code $$?" >&2; exit 1; }; \
+	done
 	@case "$$(uname)" in Linux|Darwin) \
 		scripts/ci/check_symbols.sh build/$(TEST_CPP_BUILD)/extension/tsql/test/embedding/libtsql_host.a ;; esac
 
