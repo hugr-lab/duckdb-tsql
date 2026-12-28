@@ -213,17 +213,18 @@ long TdsChannel::Control(BIO *, int command, long, void *) { // NOLINT: OpenSSL'
 }
 
 BIO_METHOD *TdsChannel::BufferMethod() {
-	static const unique_ptr<BIO_METHOD, void (*)(BIO_METHOD *)> METHOD = [] {
-		unique_ptr<BIO_METHOD, void (*)(BIO_METHOD *)> method(
-		    BIO_meth_new(BIO_get_new_index() | BIO_TYPE_SOURCE_SINK, "tsql door"), BIO_meth_free);
+	// never destroyed: at the process's exit static objects go first and a door that is still open stops after them.
+	// Its threads write through this one until then
+	static BIO_METHOD *const METHOD = [] {
+		auto method = BIO_meth_new(BIO_get_new_index() | BIO_TYPE_SOURCE_SINK, "tsql door");
 		if (method) {
-			BIO_meth_set_write(method.get(), WriteOutgoing);
-			BIO_meth_set_read(method.get(), ReadIncoming);
-			BIO_meth_set_ctrl(method.get(), Control);
+			BIO_meth_set_write(method, WriteOutgoing);
+			BIO_meth_set_read(method, ReadIncoming);
+			BIO_meth_set_ctrl(method, Control);
 		}
 		return method;
 	}();
-	return METHOD.get();
+	return METHOD;
 }
 
 void TdsChannel::SendHandshake(const TdsBuffer &bytes, bool inside_prelogin) {
