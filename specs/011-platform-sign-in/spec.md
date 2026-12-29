@@ -88,6 +88,9 @@ class TdsPlatformSession {
   resource, and sends it as FEDAUTH_TOKEN. This is how SSMS, `sqlcmd -G`, a service principal and a managed identity work. The drivers for .NET, Java
   and Go take the resource from the server in all these modes (read in their sources, December 2026); a linked server with a service principal did on
   the bench. With a managed identity a linked server was not tried.
+- Microsoft's ODBC driver, when it got the token itself, sends the zero that ends its text and counts it in the length. The door leaves it
+  out: the platform gets the token alone. Without that acl refused the driver and a linked server of SQL Server 2025; with it both sign in
+  through Entra with a service principal (tried 2026-12-29).
 - No nonce: MS-TDS lets a client offer one in PRELOGIN, but the drivers for .NET and Java send none with a token (read in their sources), so
   the door never answers one, and refuses a token that comes with it. TLS keeps a token from being replayed off the wire.
 - PRELOGIN goes before TLS, where anyone could change it. The client repeats in LOGIN7 what it was answered, and the door compares.

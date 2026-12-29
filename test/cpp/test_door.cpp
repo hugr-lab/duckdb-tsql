@@ -5418,6 +5418,13 @@ static void TestTokens() {
 			Check(client.Batch("SELECT 1::INTEGER AS x").values == texts {"1"}, "and works");
 		}
 		{
+			// Microsoft's ODBC driver ends the token it got with a zero
+			Client client(server.port);
+			client.TokenSource(gets);
+			client.SendPacket(8, Client::TokenMessage(token + string(1, '\0')));
+			Check(client.ReadAnswer().login_ack && toy->login.credential == token, "a zero is no part of the token");
+		}
+		{
 			Client client(server.port);
 			auto other = gets;
 			other.user = "other";
