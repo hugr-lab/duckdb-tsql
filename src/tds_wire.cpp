@@ -391,13 +391,18 @@ string ReadLoginPassword(const TdsBytes &message) {
 	return password;
 }
 
-//! A length in bytes, then UTF-16
+//! A length in bytes, then UTF-16. Microsoft's ODBC driver, when it got the token itself, sends and counts the zero
+//! that ends its text
 string ReadToken(TdsReader &reader) {
 	auto size = reader.ReadUInt32();
 	if (size % 2 != 0) {
 		throw TdsDisconnect("a token of half a character");
 	}
-	return reader.ReadText(size / 2);
+	auto token = reader.ReadText(size / 2);
+	if (!token.empty() && token.back() == '\0') {
+		token.pop_back();
+	}
+	return token;
 }
 
 } // namespace
