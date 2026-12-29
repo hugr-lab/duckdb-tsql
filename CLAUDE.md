@@ -85,6 +85,7 @@ docs/design.md           # the design
 website/                 # the docs site (Docusaurus): website/docs/*.md are the user's documentation. pages.yml publishes main as "Next" and
                          #   each release tag as its version; docs-build.yml is the check of a pull request
                          #   website/corrections/X.Y.Z/ replaces pages of a released version, whose tag stays as it is
+docs/extension-page/     # tsql's page on hugr-lab.com/extensions, which the site takes from the latest release's tag
 specs/                   # one lightweight spec per feature, NNN-slug/spec.md (specs/README.md)
 scripts/ci/              # smoke_load.sh, assert_ran.sh, check_symbols.sh, sanitize.sh, prune_vcpkg_cache.sh, check_docs_links.py,
                          #   package_release.sh (the archives of a release)
@@ -165,6 +166,13 @@ listed in `NOTICE`: keep it current. mssql-extension's codec files (MIT, hugr la
 - **`design/` is in Russian** and never committed (`.gitignore`). A committed file makes sense without it: a spec repeats
   the reasons it needs and does not rest on a local note.
 - Talk to the owner in Russian.
+
+## Documentation for users
+
+Which text to update and when (docs site, changelog, the page on hugr-lab.com/extensions) is in the skill
+`extension-docs:extension-docs`. Use it before a pull request that changes what users see and before a release. If you do
+not have it, ask the user to install it:
+`claude plugin marketplace add hugr-lab/extensions && claude plugin install extension-docs@hugr-lab`
 
 ## Working process
 
