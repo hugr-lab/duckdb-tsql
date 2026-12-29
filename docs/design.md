@@ -115,8 +115,10 @@ registers a platform, a C++ object behind a versioned header (spec 002, "The pla
 - MSAL: PRELOGIN answers FEDAUTHREQUIRED; after LOGIN7 the door sends FEDAUTHINFO with the STS and the SPN of one
   Entra tenant (from the `tsql_issuer` secret); the driver comes back with a token for that SPN.
 - A token in LOGIN7 (SqlClient `AccessToken`, ODBC, JDBC): any trusted issuer, Keycloak included.
-- **Only our audience.** A token for `https://database.windows.net/` is refused: one minted for any Azure SQL could be
-  replayed to us, and Entra's On-Behalf-Of does not exchange it, so tresor's delegation could not work.
+- **Which audience to trust is the platform's to say**, in its policy. The door names its own audience in FEDAUTHINFO and
+  looks into no token. A SQL Server with a managed identity does not ask: its token is for `https://database.windows.net/`
+  (section 7). One minted for any Azure SQL could be replayed to us, so a platform that takes this audience has to name the
+  identity as well; and Entra's On-Behalf-Of does not exchange it, so tresor's delegation could not work.
 - The PRELOGIN nonce must come back in FEDAUTH_TOKEN.
 - `exp` is judged at the login only (acl's `connect` binding, spec 059): TDS cannot bring a new token mid-connection.
 - Without a platform, the door verifies the token against the `tsql_issuer` secret (issuer, audience, STS, SPN) with
@@ -234,8 +236,7 @@ EXEC sp_serveroption N'HUGR', 'rpc out', 'true';
 - `User ID` is required for logins that are not sysadmin (error 7416 otherwise, with any provider string).
 - Drop the default mapping: with Entra in the provider string, an unmapped login sends its own SQL credentials to Entra
   as client id and secret.
-- Managed identity (`Authentication=ActiveDirectoryMSI`, SQL Server 2025 on an Azure VM or Arc) needs no secret; it is
-  one identity for the whole SQL Server.
+- Managed identity needs no secret; see below. It is one identity for the whole SQL Server.
 - **The connected user's own Entra identity does not pass through a linked server** (pass-through exists only between
   SQL Managed Instances of one server trust group). One identity per connection: TDS has no "on behalf of". Personal
   identities come from direct clients (Power BI, SSMS) or, later, Kerberos delegation.
@@ -285,6 +286,27 @@ EXEC sp_serveroption N'HUGR', 'rpc out', 'true';
 - **SSMS shows the tree of a linked server** (spec 008): databases, tables and views, a nested schema as `a.b`. `sp_catalogs`,
   `sp_tables_ex` and `sp_columns_ex` answer too.
 
+**Linked server with a managed identity** (verified on 2026-12-29: SQL Server 2025 on an Azure VM with Windows, a system-assigned
+identity, duckdb-acl as the platform; four-part names, `OPENQUERY`, `EXEC ... AT`, a join with a local table):
+
+```sql
+EXEC sp_addlinkedserver @server = N'HUGR', @srvproduct = N'', @provider = N'MSOLEDBSQL',
+     @datasrc = N'<door address>', @provstr = N'Authentication=ActiveDirectoryMSI;Encrypt=Mandatory';
+EXEC sp_addlinkedsrvlogin N'HUGR', N'FALSE', NULL, NULL, NULL;
+EXEC sp_serveroption N'HUGR', 'rpc out', 'true';
+```
+
+- The bench's door had a self-signed certificate, so its provider string also had `TrustServerCertificate=Yes`.
+- This mapping is for every login of the SQL Server: whoever may use the linked server signs in as the identity.
+- Before it, on the VM: register SQL Server with the SQL IaaS Agent extension, give the identity the Entra role Directory Readers (without it
+  Azure does not finish the next step), `az sql vm enable-azure-ad-auth`, and restart the SQL Server service (error 37563 until then).
+- **The token is not made for the door.** The driver sends it in LOGIN7 and does not wait for FEDAUTHINFO: `aud`
+  `https://database.windows.net/`, version 1.0, `iss` `https://sts.windows.net/<tenant>/`, without the roles of the door's application. Neither
+  `ServerSPN` nor `Resource` in the provider string changed that.
+- So the platform trusts this issuer and audience for the one identity it names (`appid`). Without the name any application or person of the
+  tenant that can get a token for Azure SQL would fit. The policy itself is in the platform's documentation.
+- Give the identity no rights in Azure SQL: whoever got hold of the token could sign in there too.
+
 ## 8. What clients send (captured)
 
 **MSOLEDBSQL as a linked server provider** (SQL Server 2025, `bench/captures/linked_server.*`):
@@ -322,15 +344,15 @@ EXEC sp_serveroption N'HUGR', 'rpc out', 'true';
 
 **Entra FEDAUTH from a linked server** (`bench/captures/entra_fedauth.log`): PRELOGIN with `FEDAUTHREQUIRED=01` and
 `MARS=01` (a server answering MARS=0 is refused); LOGIN7 FEDAUTH library 2 (MSAL), workflow 1; the driver follows the
-server's FEDAUTHINFO; the token is v2 with `aud` = the door app, `azp` = the service principal, `roles`; an added
-FEDAUTH ack in FEATUREEXTACK is accepted.
+server's FEDAUTHINFO (with a managed identity it does not: section 7); the token is v2 with `aud` = the door app,
+`azp` = the service principal, `roles`; an added FEDAUTH ack in FEATUREEXTACK is accepted.
 
 ## 9. Open questions
 
 - Power BI: Desktop (Import, DirectQuery, folding), the on-premises and VNet gateways, the Service; an ADBC / Flight SQL
   connector as the alternative route. Needs a Windows machine and a Power BI license.
 - Other clients' behaviour on an idle close: SqlClient, ODBC, the Power BI gateway.
-- Managed identity and `AccessToken=%s` linked servers; Kerberos (keytab in a pod, constrained delegation).
+- A managed identity through Azure Arc, or a user-assigned one; `AccessToken=%s` linked servers; Kerberos (keytab in a pod, constrained delegation).
 - MARS with several active SIDs; TDS 8 strict; DTC (not planned).
 - Fabric parity gaps that change results silently (see the function catalog).
 
