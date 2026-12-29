@@ -87,7 +87,8 @@ class TdsPlatformSession {
 - A client that has none names its workflow in LOGIN7. The door answers FEDAUTHINFO with the platform's `TokenSource`, the driver gets a token for that
   resource, and sends it as FEDAUTH_TOKEN. This is how SSMS, `sqlcmd -G`, a service principal and a managed identity work. The drivers for .NET, Java
   and Go take the resource from the server in all these modes (read in their sources, December 2026); a linked server with a service principal did on
-  the bench. With a managed identity a linked server was not tried.
+  the bench. A linked server with a managed identity does not ask: it sends a token for
+  Azure SQL in LOGIN7 (`docs/design.md`, section 7).
 - Microsoft's ODBC driver, when it got the token itself, sends the zero that ends its text and counts it in the length. The door leaves it
   out: the platform gets the token alone. Without that acl refused the driver and a linked server of SQL Server 2025; with it both sign in
   through Entra with a service principal (tried 2026-12-29).
@@ -118,8 +119,9 @@ Not part of this repository; the contract was drawn along what acl has.
 
 - `PASSWORD`: its native user is checked (acl spec 192), and nothing else. A login it does not know is refused and never goes to an identity provider:
   a typo would carry a password there.
-- `TOKEN`: the token is verified as at its other doors. acl takes tokens of its own audience only, so one made for any Azure SQL
-  (`https://database.windows.net/`) is refused: whoever was shown such a token could replay it.
+- `TOKEN`: the token is verified as at its other doors. acl takes tokens of the audiences its policy names. One made for
+  Azure SQL (`https://database.windows.net/`) could be replayed by whoever was shown it, so a policy that names this audience, which a linked
+  server with a managed identity needs, has to name the identity as well.
 - `TokenSource`: the tenant and the application of the issuer that its administrator names for this door.
 
 ## Security
