@@ -2395,6 +2395,29 @@ static void TestSilentClients() {
 	}
 }
 
+//! When all who sign in have said something, the next one waits for the place of one of them
+static void TestPlacesBeforeLogin() {
+	Server server("SET GLOBAL tsql_login_timeout = 60; SET GLOBAL tsql_max_logins = 2");
+	auto one = make_uniq<Client>(server.port);
+	one->StartTls(false, true);
+	Client two(server.port);
+	two.StartTls(false, true);
+	Client next(server.port);
+	atomic<bool> is_in {false};
+	std::thread signs_in([&] {
+		try {
+			is_in = next.SignIn().login_ack;
+		} catch (std::exception &) {
+			// it is not in
+		}
+	});
+	std::this_thread::sleep_for(std::chrono::milliseconds(500));
+	Check(!is_in, "a client waits while others are before their login");
+	one.reset();
+	signs_in.join();
+	Check(is_in, "and gets the place of one that left");
+}
+
 static bool LogSays(Server &server, const string &text);
 
 static void TestAddressShare() {
@@ -2463,6 +2486,7 @@ static void TestStrangers() {
 	TestAddressShare();
 	TestKeyUpdates();
 	TestSilentClients();
+	TestPlacesBeforeLogin();
 }
 
 static void TestLimits() {

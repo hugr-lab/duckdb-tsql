@@ -29,13 +29,14 @@ namespace {
 
 const char *const MAX_CONNECTIONS_SETTING = "tsql_max_connections";
 const char *const LOGIN_TIMEOUT_SETTING = "tsql_login_timeout";
+const char *const MAX_LOGINS_SETTING = "tsql_max_logins";
 const char *const ADDRESS_LOGINS_SETTING = "tsql_max_logins_per_address";
 const char *const TOKEN_TIMEOUT_SETTING = "tsql_token_timeout";
 const char *const ANSWER_PIECE_SETTING = "tsql_answer_piece_size";
 const char *const SEND_BUFFER_SETTING = "tsql_send_buffer_size";
 const char *const CERTIFICATE_REFRESH_SETTING = "tsql_certificate_refresh";
 const char *const MAX_REQUEST_SETTING = "tsql_max_request_size";
-constexpr idx_t MAX_BEFORE_LOGIN = 100;
+//! How soon it looks again whether there is a place for a client to sign in
 constexpr idx_t BUSY_MILLISECONDS = 5;
 //! How often a door looks whether it should stop
 constexpr idx_t ACCEPT_MILLISECONDS = 200;
@@ -49,10 +50,11 @@ class TdsDoor : public enable_shared_from_this<TdsDoor> {
 public:
 	TdsDoor(shared_ptr<TdsReferences> references, shared_ptr<TdsCertificate> certificate,
 	        shared_ptr<TdsPlatform> platform, const string &host, uint16_t port, idx_t max_connections_p,
-	        idx_t max_logins_per_address_p, idx_t login_timeout, idx_t token_timeout, const TdsSizes &sizes,
-	        idx_t cores)
+	        idx_t max_logins_p, idx_t max_logins_per_address_p, idx_t login_timeout, idx_t token_timeout,
+	        const TdsSizes &sizes, idx_t cores)
 	    : services(std::move(references), std::move(certificate), cores), listener(make_uniq<TdsListener>(host, port)),
-	      port(listener->Port()), max_connections(max_connections_p), max_logins_per_address(max_logins_per_address_p) {
+	      port(listener->Port()), max_connections(max_connections_p), max_logins(max_logins_p),
+	      max_logins_per_address(max_logins_per_address_p) {
 		services.login_timeout = login_timeout;
 		services.token_timeout = token_timeout;
 		services.max_without_token = MaxValue<idx_t>(max_connections / 2, 1);
@@ -150,7 +152,7 @@ private:
 			RemoveLeft();
 			CheckPlatform();
 			try {
-				if (services.before_login >= MAX_BEFORE_LOGIN && !(listener->HasNext() && MakeRoom())) {
+				if (services.before_login >= max_logins && !(listener->HasNext() && MakeRoom())) {
 					// the next ones wait in the listener's queue: a pool that opens again is no attack
 					std::this_thread::sleep_for(std::chrono::milliseconds(BUSY_MILLISECONDS));
 					continue;
@@ -288,6 +290,8 @@ private:
 	bool platform_knows = false;
 	const uint16_t port;
 	const idx_t max_connections;
+	//! How many may be before their login
+	const idx_t max_logins;
 	//! 0: as many as there are places
 	const idx_t max_logins_per_address;
 	//! For the listening thread to change the list and for others to read it
@@ -602,8 +606,9 @@ void ServeFunction(ClientContext &context, TableFunctionInput &input, DataChunk 
 	sizes.max_request = DoorSize(context, MAX_REQUEST_SETTING);
 	auto door = make_shared_ptr<TdsDoor>(
 	    doors->references, make_shared_ptr<TdsCertificate>(std::move(tls)), std::move(platform), address.host,
-	    address.port, DoorSetting(context, MAX_CONNECTIONS_SETTING), DoorSetting(context, ADDRESS_LOGINS_SETTING),
-	    DoorSetting(context, LOGIN_TIMEOUT_SETTING), DoorSetting(context, TOKEN_TIMEOUT_SETTING), sizes,
+	    address.port, DoorSetting(context, MAX_CONNECTIONS_SETTING), DoorSetting(context, MAX_LOGINS_SETTING),
+	    DoorSetting(context, ADDRESS_LOGINS_SETTING), DoorSetting(context, LOGIN_TIMEOUT_SETTING),
+	    DoorSetting(context, TOKEN_TIMEOUT_SETTING), sizes,
 	    DBConfig::GetSystemMaxThreads(FileSystem::GetFileSystem(context)));
 	address.port = door->Port();
 	door->Describe(address.ToString(), data.certificate, data.key);
@@ -820,6 +825,10 @@ void RegisterTsqlDoor(ExtensionLoader &loader) {
 	config.AddExtensionOption(MAX_CONNECTIONS_SETTING,
 	                          "Clients a TDS door serves at once. A door reads it when it starts", LogicalType::UBIGINT,
 	                          Value::UBIGINT(1000), CheckDoorSetting, SetScope::GLOBAL);
+	config.AddExtensionOption(MAX_LOGINS_SETTING,
+	                          "Clients that may sign in to a TDS door at once, others wait. A door reads it when it "
+	                          "starts",
+	                          LogicalType::UBIGINT, Value::UBIGINT(100), CheckDoorSetting, SetScope::GLOBAL);
 	config.AddExtensionOption(ADDRESS_LOGINS_SETTING,
 	                          "Clients of one address that may sign in to a TDS door at once, 0 for no limit. "
 	                          "A door reads it when it starts",
