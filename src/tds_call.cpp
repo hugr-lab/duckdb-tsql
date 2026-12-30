@@ -37,6 +37,8 @@ constexpr const char *BYTE_ORDER_MARK = "\xEF\xBB\xBF";
 constexpr uint8_t TYPE_BIGVARBINARY = 0xA5;
 constexpr uint8_t TYPE_BIGVARCHAR = 0xA7;
 constexpr uint8_t TYPE_NVARCHAR = 0xE7;
+//! The sign and a number of 38 digits
+constexpr idx_t MAX_DECIMAL_SIZE = 17;
 //! The longest description of a type the door accepts: a collation, a length and the type itself take 8
 constexpr idx_t MAX_TYPE_SIZE = 16;
 
@@ -103,7 +105,26 @@ tds::ColumnMetadata ReadType(TdsReader &reader) {
 	ThrowDamaged("a parameter of an unknown type");
 }
 
-Value ReadValue(TdsReader &reader) {
+//! A client says a length twice, for the type and for the value. The decoders go by the value's, and the type gives it
+//! its place in memory
+bool HasLengthOfType(const tds::ColumnMetadata &column, idx_t size) {
+	switch (column.type_id) {
+	case tds::TDS_TYPE_INTN:
+	case tds::TDS_TYPE_BITN:
+	case tds::TDS_TYPE_FLOATN:
+	case tds::TDS_TYPE_MONEYN:
+	case tds::TDS_TYPE_DATETIMEN:
+		return size == column.max_length;
+	case tds::TDS_TYPE_DECIMAL:
+	case tds::TDS_TYPE_NUMERIC:
+		// the sign, then as many bytes as the number needs: SQL Server takes fewer than the type has
+		return size > 1 && size <= MinValue<idx_t>(column.max_length, MAX_DECIMAL_SIZE);
+	default:
+		return true;
+	}
+}
+
+Value ReadValue(TdsReader &reader, const string &name, idx_t position) {
 	if (reader.Remaining() == 0) {
 		throw TdsDisconnect("a parameter without a type");
 	}
@@ -134,6 +155,14 @@ Value ReadValue(TdsReader &reader) {
 			throw TdsDisconnect("a value that ends too early");
 		}
 		reader.Skip(size);
+		if (!is_null && !HasLengthOfType(column, bytes.size())) {
+			throw TdsError(
+			    8016,
+			    StringUtil::Format("The incoming tabular data stream (TDS) remote procedure call (RPC) protocol stream "
+			                       "is incorrect. Parameter %llu (\"%s\"): Data type 0x%02X has an invalid data length "
+			                       "or metadata length.",
+			                       position, name, column.type_id));
+		}
 	}
 	column.code_page = mssql::codec::code_page::WireCodePage(column);
 	auto result_type = tds::encoding::TypeConverter::GetDuckDBType(column);
@@ -151,9 +180,10 @@ Value ReadValue(TdsReader &reader) {
 	return value;
 }
 
-TdsArgument ReadArgument(TdsReader &reader) {
+TdsArgument ReadArgument(TdsReader &reader, idx_t position) {
 	TdsArgument result;
 	result.name = reader.ReadText(reader.ReadByte());
+	const auto written = result.name;
 	if (StringUtil::StartsWith(result.name, "@")) {
 		result.name = result.name.substr(1);
 	}
@@ -163,7 +193,7 @@ TdsArgument ReadArgument(TdsReader &reader) {
 	}
 	result.output = status & ARGUMENT_OUTPUT;
 	result.is_default = status & ARGUMENT_DEFAULT;
-	result.value = ReadValue(reader);
+	result.value = ReadValue(reader, written, position);
 	return result;
 }
 
@@ -187,7 +217,7 @@ TdsCall ReadCall(TdsReader &reader) {
 			reader.Skip(1);
 			break;
 		}
-		result.arguments.push_back(ReadArgument(reader));
+		result.arguments.push_back(ReadArgument(reader, result.arguments.size() + 1));
 		if (result.arguments.size() > MAX_ARGUMENTS) {
 			throw TdsError(8003, "The incoming request has too many parameters. The server supports a maximum of 2100 "
 			                     "parameters.");

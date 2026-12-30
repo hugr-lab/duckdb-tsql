@@ -2846,6 +2846,32 @@ static void TestCalls() {
 		broken(Rpc(executesql).Bytes({0, 0, 0x11, 4, 4, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}), 8009,
 		       "an unknown type");
 		broken(Rpc(executesql).Bytes({0, 0, 0xF3, 0, 0, 0}), 50000, "a table");
+		// a value of another length than its type says. The decoders go by the value, its place in memory by the type
+		const vector<std::pair<TdsBytes, string>> lengths = {
+		    {{0x26, 8, 1, 7}, "bigint, 1 byte"},
+		    {{0x26, 1, 8, 1, 2, 3, 4, 5, 6, 7, 8}, "tinyint, 8 bytes"},
+		    {{0x68, 1, 2, 1, 1}, "bit, 2 bytes"},
+		    {{0x6D, 8, 4, 0, 0, 0x80, 0x3F}, "float, 4 bytes"},
+		    {{0x6D, 4, 8, 1, 2, 3, 4, 5, 6, 7, 8}, "real, 8 bytes"},
+		    {{0x6E, 8, 4, 1, 0, 0, 0}, "money, 4 bytes"},
+		    {{0x6E, 4, 8, 1, 0, 0, 0, 2, 0, 0, 0}, "smallmoney, 8 bytes"},
+		    {{0x6F, 8, 4, 1, 0, 1, 0}, "datetime, 4 bytes"},
+		    {{0x6F, 4, 8, 1, 0, 0, 0, 1, 0, 0, 0}, "smalldatetime, 8 bytes"},
+		    {{0x6A, 5, 9, 0, 9, 1, 7, 0, 0, 0, 0, 0, 0, 0}, "decimal(9), 9 bytes"},
+		    {{0x6A, 5, 9, 0, 1, 1}, "a decimal with a sign alone"},
+		    {{0x6A, 0xFF, 38, 0, 18, 1, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+		     "a decimal of 17 bytes and a sign"}};
+		for (auto &entry : lengths) {
+			broken(Rpc(executesql).Add("SELECT @a AS x").Add("@a sql_variant").Bytes({0, 0}).Bytes(entry.first), 8016,
+			       entry.second);
+		}
+		broken(Rpc(executesql).Bytes({0, 0, 0x26, 3, 3, 1, 0, 0}), 8009, "an integer of 3 bytes");
+		broken(Rpc(executesql).Bytes({0, 0, 0x6D, 3, 3, 1, 2, 3}), 8009, "a float of 3 bytes");
+		broken(Rpc(executesql).Bytes({0, 0, 0x24, 16, 4, 1, 2, 3, 4}), 4002, "uniqueidentifier, 4 bytes");
+		// SQL Server takes a decimal that is shorter than its type
+		Check(client.Call(sql("SELECT CAST(@a AS int) AS x", "@a decimal(9)").Bytes({0, 0, 0x6A, 5, 9, 0, 3, 1, 7, 1}))
+		              .values == texts {"263"},
+		      "a short decimal");
 		broken(Rpc(executesql).Bytes({0, 8, 0x26, 4, 4, 1, 0, 0, 0}), 50000, "Always Encrypted");
 		auto many = Rpc(executesql);
 		for (int32_t i = 0; i < 2101; i++) {
