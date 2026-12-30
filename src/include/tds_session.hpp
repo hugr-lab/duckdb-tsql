@@ -232,13 +232,18 @@ private:
 	void Renew();
 	//! Drops the temporary objects of the shared connection within its transaction
 	void DropTemporary();
-	//! New temporary objects for all connections. Not within a transaction
+	//! New temporary objects for all connections. DuckDB's transaction has ended, but its descriptor is still there:
+	//! until it goes, no other request uses a connection of its own
 	void RenewTemporary();
 	void DropOwn();
+	//! Another session may drop the worker's connection meanwhile
+	void EndOwnTransaction(TdsWorker &worker);
 	//! Keeps the connection's database for Describe
 	void NoteDatabase(const TdsDuckConnection &duck);
 	//! After the connection's environment was put back: a platform keeps the database of a USE itself
 	void ReturnTo(const string &database, const TdsDuckConnection &duck);
+	//! Both for the shared connection when its transaction is over, and others may look at its environment
+	void PutBack(const TdsEnvironment &environment, const string &database);
 
 	//! A handle for the client. All its MARS sessions share them
 	int32_t Keep(shared_ptr<const TdsPrepared> prepared);

@@ -63,11 +63,12 @@ bool TdsReferences::OnlyOurs() {
 bool TdsReferences::WithDatabase(const std::function<void(DatabaseInstance &)> &run) {
 	struct Counted {
 		explicit Counted(TdsReferences &references_p) : references(references_p) {
-			references.Add();
+			// held first and counted after, and the other way round at the end: more counted than held would look like
+			// a database that only the door uses
 			database = references.Lock();
+			references.Add();
 		}
 		~Counted() {
-			database.reset();
 			references.Remove();
 		}
 
@@ -349,6 +350,18 @@ void TdsSession::ReturnTo(const string &database, const TdsDuckConnection &duck)
 	NoteDatabase(duck);
 }
 
+void TdsSession::PutBack(const TdsEnvironment &environment, const string &database) {
+	lock_guard<mutex> guard(lock);
+	environment.Apply(shared->Context());
+	if (platform && !StringUtil::CIEquals(noted_database, database) && !shared->Use(database)) {
+		platform->Refuse("the way back to the database \"" + database + "\"", "see the statement before");
+	}
+	auto current = shared->Database();
+	if (!current.empty()) {
+		noted_database = std::move(current);
+	}
+}
+
 void TdsSession::Describe(string &database, bool &runs) {
 	lock_guard<mutex> guard(lock);
 	database = noted_database;
@@ -371,6 +384,13 @@ void TdsSession::DropOwn() {
 	lock_guard<mutex> guard(lock);
 	for (auto &worker : workers) {
 		worker.get().own.reset();
+	}
+}
+
+void TdsSession::EndOwnTransaction(TdsWorker &worker) {
+	lock_guard<mutex> guard(lock);
+	if (worker.own && worker.own->InTransaction()) {
+		worker.own.reset();
 	}
 }
 

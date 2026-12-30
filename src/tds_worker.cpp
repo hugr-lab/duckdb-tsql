@@ -392,9 +392,7 @@ public:
 	explicit Entered(TdsWorker &worker_p) : worker(worker_p) {
 	}
 	~Entered() {
-		if (worker.own && worker.own->InTransaction()) {
-			worker.own.reset();
-		}
+		worker.session.EndOwnTransaction(worker);
 		worker.session.Leave(worker);
 	}
 
@@ -504,6 +502,7 @@ TdsWorker::Done TdsWorker::RunInSession(TdsRequest &request, TdsAnswer &answer) 
 	Exclusive only_this(*this, calls_reset);
 	own_ready = false;
 	descriptor = 0;
+	scope = nullptr;
 	TdsPlatformUse use(session.platform, used);
 	Place place {*this, answer.ticket};
 	Done done;
@@ -769,15 +768,15 @@ class TdsWorker::CallScope {
 public:
 	CallScope(TdsWorker &worker_p, TdsAnswer &answer_p, bool sets)
 	    : worker(worker_p), answer(answer_p), outer(worker_p.scope) {
+		if (sets) {
+			Place place(worker, answer);
+			if (place.duck) {
+				environment = make_uniq<TdsEnvironment>(place.duck->Context());
+				database = worker.session.Database();
+			}
+		}
+		// last: a constructor that throws has no destructor to take it back
 		worker.scope = this;
-		if (!sets) {
-			return;
-		}
-		Place place(worker, answer);
-		if (place.duck) {
-			environment = make_uniq<TdsEnvironment>(place.duck->Context());
-			database = worker.session.Database();
-		}
 	}
 	~CallScope() {
 		worker.scope = outer;
@@ -791,6 +790,14 @@ public:
 			return;
 		}
 		try {
+			if (shares && worker.LostTransaction()) {
+				// the tables went with the transaction
+				if (environment) {
+					worker.session.PutBack(*environment, database);
+				}
+				worker.session.EndTurn();
+				return;
+			}
 			auto &duck = worker.mars && !shares ? worker.Own() : *worker.session.shared;
 			for (idx_t i = tables.size(); i > 0 && !duck.Doomed(); i--) {
 				TdsInternal internal(duck);
@@ -1056,18 +1063,29 @@ void TdsWorker::Begin(TdsDuckConnection &duck, const string &name, idx_t levels,
 void TdsWorker::Ended(TdsDuckConnection &duck, uint8_t change, TdsAnswer &answer) {
 	auto &state = *duck.state;
 	uint64_t ended = state.descriptor;
-	state.transactions = 0;
-	state.descriptor = 0;
-	state.transaction_name.clear();
+	auto forget = [&] {
+		state.transactions = 0;
+		state.descriptor = 0;
+		state.transaction_name.clear();
+	};
 	if (&duck != session.shared.get()) {
+		forget();
 		return;
 	}
 	descriptor = 0;
 	answer.tokens.WriteEnvironmentChange(change, TdsBytes(), DescriptorBytes(ended));
-	if (session.renew_after_rollback && change == ENVIRONMENT_ROLLBACK) {
-		session.RenewTemporary();
+	const bool renews = session.renew_after_rollback && change == ENVIRONMENT_ROLLBACK;
+	if (renews) {
+		try {
+			// before the descriptor goes: from then on other sessions use connections of their own again
+			session.RenewTemporary();
+		} catch (std::exception &) {
+			forget();
+			throw;
+		}
 	}
 	session.renew_after_rollback = false;
+	forget();
 }
 
 void TdsWorker::Commit(TdsDuckConnection &duck, TdsAnswer &answer, optional_ptr<const SQLStatement> written) {

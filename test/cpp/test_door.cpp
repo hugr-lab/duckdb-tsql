@@ -2112,6 +2112,41 @@ static void TestMars() {
 		}
 	}
 	{
+		// a rollback after a reset that kept the transaction renews the temporary objects of every session, and one of
+		// them begins or ends a request at that moment
+		MarsClient mars(door);
+		const string count = "SELECT count(*)::INTEGER AS x FROM range(1000)";
+		for (idx_t i = 0; i < 150; i++) {
+			mars.Batch(1, "SELECT 1::INTEGER AS x");
+			mars.Transaction(0, 5);
+			auto kept = mars.Batch(0, "SELECT 1::INTEGER AS x", TDS_STATUS_LAST | TDS_STATUS_RESET_KEEP_TRANSACTION);
+			Check(kept.errors.empty() && mars.client.descriptor != 0, "a reset keeps the transaction");
+			mars.Batch(0, "CREATE TABLE #kept (a int)");
+			const bool within = i % 2 == 0;
+			mars.Send(1, 1, Client::BatchMessage(count, within ? mars.client.descriptor : 0));
+			std::this_thread::sleep_for(std::chrono::microseconds(i % 30 * 20));
+			Check(mars.Transaction(0, 8).environment == vector<string> {"10"}, "a rollback after it");
+			auto beside = mars.ReadAnswer(1);
+			Check(beside.values == vector<string> {"1000"} || !beside.errors.empty(), "a request beside the rollback");
+			Check(mars.Batch(1, "SELECT a FROM #kept").errors == numbers {208}, "the temporary objects are gone");
+		}
+	}
+	{
+		// a call puts back what it set, also when another session has ended its transaction
+		MarsClient mars(door);
+		for (idx_t i = 0; i < 20; i++) {
+			mars.Transaction(1, 5);
+			mars.Send(0, 3, Rpc(uint16_t(10)).Add("SET NOCOUNT ON; " + LONG_QUERY).Message(mars.client.descriptor));
+			std::this_thread::sleep_for(std::chrono::milliseconds(20));
+			mars.Transaction(1, 8);
+			for (idx_t beside = 0; beside < 5; beside++) {
+				mars.Batch(1, "SELECT 1::INTEGER AS x");
+			}
+			Check(!mars.ReadAnswer(0).errors.empty(), "the call lost its transaction");
+			Check(mars.Batch(0, "SELECT 1::INTEGER AS x").done == vector<uint16_t> {TDS_DONE_COUNT}, "NOCOUNT is off");
+		}
+	}
+	{
 		// a COMMIT and a write of another session at the same moment
 		MarsClient mars(door);
 		mars.Batch(0, "CREATE TABLE sales.race (a int)");
@@ -3286,6 +3321,30 @@ static void TestClose() {
 	});
 	Check(time < 5, "clients do not keep a closed database open");
 	Check(Refused(port), "nobody listens after the database closed");
+
+	{
+		// what is counted never exceeds what is held, or a door under load would take itself for the last user
+		DuckDB used(nullptr);
+		TdsReferences references(*used.instance);
+		atomic<bool> stop {false};
+		vector<std::thread> threads;
+		for (idx_t i = 0; i < 4; i++) {
+			threads.emplace_back([&] {
+				while (!stop) {
+					references.WithDatabase([](DatabaseInstance &) {});
+				}
+			});
+		}
+		idx_t wrong = 0;
+		for (idx_t i = 0; i < 200000; i++) {
+			wrong += references.OnlyOurs();
+		}
+		stop = true;
+		for (auto &thread : threads) {
+			thread.join();
+		}
+		Check(wrong == 0, "a database in use is seen as such: " + to_string(wrong));
+	}
 
 	// each of two doors has a client of its own
 	server = make_uniq<Server>();
