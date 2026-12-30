@@ -58,6 +58,9 @@ SELECT TOP 10 * FROM duckdb.sales.main.orders ORDER BY amount DESC;
 SELECT * FROM OPENQUERY(duckdb, 'QUACK SELECT region, count(*) AS n FROM sales.main.customers GROUP BY ALL');
 
 EXEC ('SELECT name FROM sales.main.customers WHERE id = ?', 42) AT duckdb;
+
+-- ATOMIC: all of the text or nothing
+EXEC ('ATOMIC DELETE FROM sales.main.totals WHERE day = ?; INSERT INTO sales.main.totals VALUES (?, ?)', @day, @day, @total) AT duckdb;
 ```
 
 ## Status
@@ -75,7 +78,8 @@ LOAD tsql FROM hugr;
 [releases](https://github.com/hugr-lab/duckdb-tsql/releases).
 
 - **Works**: queries and DML in T-SQL; linked servers (checked with SQL Server 2019, 2022 and 2025); `sqlcmd`, ODBC, go-mssqldb and FreeTDS, tested on
-  every change against answers recorded from SQL Server 2025; parameters, prepared statements, transactions, MARS.
+  every change against answers recorded from SQL Server 2025; parameters, prepared statements, transactions, MARS;
+  [`ATOMIC`](https://hugr-lab.github.io/duckdb-tsql/sql-server/recipes/#all-or-nothing), a text that runs whole or not at all.
 - **Not yet**: `DECLARE`, `IF` and the rest of batch logic, procedures, `CROSS APPLY`, OUTPUT parameters. SSMS shows DuckDB as a
   linked server, but does not work when connected to it directly. Power BI has not been tried, nor Azure SQL Elastic Query against a
   live database.

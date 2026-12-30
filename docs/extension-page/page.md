@@ -33,6 +33,17 @@ SELECT * FROM OPENQUERY(DUCK, 'QUACK
 EXEC ('INSERT INTO lake.main.totals VALUES (?, ?)', @day, @total) AT DUCK;
 ```
 
+### Several writes, all or nothing
+
+With `ATOMIC` as its first word a text is one transaction in DuckDB: if the `INSERT` fails, the old rows stay.
+
+```sql
+EXEC ('ATOMIC
+  DELETE FROM lake.main.totals WHERE day = ?;
+  INSERT INTO lake.main.totals VALUES (?, ?)',
+  @day, @day, @total) AT DUCK;
+```
+
 ![Object Explorer of SSMS: under Server Objects and Linked Servers, the server DUCK with its databases mart, memory and shop, their tables and views](images/ssms.png "DuckDB's databases, tables and views in the Object Explorer of SSMS")
 
 ## What you get
@@ -86,7 +97,7 @@ SQL Server has to trust the certificate. More on this, and on what to set for te
 - `INSERT` goes through `EXEC ... AT`; `UPDATE` and `DELETE` also work with
   four-part names.
 - There are no distributed transactions: a rollback in SQL Server does not undo a write made with
-  `EXEC ... AT`. A text that begins with `ATOMIC` is written whole or not at all.
+  `EXEC ... AT`. `ATOMIC` covers the text it stands in, and one database of DuckDB.
 - `sqlcmd` and Microsoft's ODBC driver connect to DuckDB directly. SSMS shows it as a linked server, but cannot
   connect to it directly.
 - The source is available, and it is free for your own internal use, in production too. Offering it to others, as a
