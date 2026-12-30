@@ -98,6 +98,13 @@ bool CanPrepare(const vector<unique_ptr<SQLStatement>> &statements) {
 	}
 }
 
+void WithoutAtomic(vector<unique_ptr<SQLStatement>> &statements) {
+	if (!statements.empty() && statements[0] && IsOfText(*statements[0])) {
+		statements.erase_at(statements.size() - 1);
+		statements.erase_at(0);
+	}
+}
+
 //! Transactions, SET and the door's own procedures return no rows, or nothing DuckDB could describe
 bool CanDescribe(const SQLStatement &statement) {
 	return statement.type != StatementType::TRANSACTION_STATEMENT && statement.type != StatementType::SET_STATEMENT &&
@@ -256,6 +263,9 @@ TdsWorker::Done TdsWorker::Call(const TdsCall &call, TdsAnswer &answer) {
 		status = Procedure(call, handle, outputs, answer);
 	});
 	error = error == 0 ? status : error;
+	if (error != 0) {
+		FailAtomic();
+	}
 	answer.tokens.WriteReturnStatus(UnsafeNumericCast<int32_t>(error));
 	if (IsPrepared(call.system_procedure)) {
 		answer.tokens.WriteHandle(handle);
@@ -502,6 +512,8 @@ TdsPlan &TdsWorker::Plan(TdsDuckConnection &duck, int32_t handle, const shared_p
 		}
 	}
 	auto &result = duck.AddPlan(handle, prepared);
+	WithoutAtomic(statements);
+	result.describes = plan || CanPrepare(statements);
 	result.statement = std::move(plan);
 	result.begins_implicitly = begins_implicitly;
 	result.works = works;
@@ -521,8 +533,9 @@ void TdsWorker::ExecutePrepared(int32_t handle, const shared_ptr<const TdsPrepar
 		if (!values) {
 			vector<LogicalType> types;
 			vector<string> names;
-			if (plan.statement) {
+			if (plan.describes) {
 				auto statements = place.duck->Read(prepared->text);
+				WithoutAtomic(statements);
 				DeclaredVariables(prepared->variables).Describe(*statements[0]);
 				Columns(*place.duck, std::move(statements[0]), types, names);
 			}

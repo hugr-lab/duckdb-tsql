@@ -26,6 +26,7 @@ A client of the server writes plain T-SQL; `TSQL` is for the DuckDB side.
 - `INSERT`, `UPDATE`, `DELETE`, `MERGE`, `TRUNCATE`.
 - `CREATE TABLE` and `CREATE VIEW`, `#temporary` tables.
 - `BEGIN`, `COMMIT` and `ROLLBACK TRANSACTION`, `USE`, `SET` options, from a client of the server.
+- `ATOMIC` as the first word of a text, from a client of the server: the text is [one transaction](sql-server/recipes.md#all-or-nothing).
 - Functions: `ISNULL`, `IIF`, `LEN`, `DATALENGTH`, `CHARINDEX`, `STUFF`, `REPLICATE`, `DATEADD`, `DATEDIFF`, `DATEPART`, `EOMONTH`,
   `GETDATE`, `NEWID`, `STRING_AGG`, `STDEV`, `CHECKSUM_AGG`, `SOUNDEX` and others. A name the dialect does not know is looked up in
   DuckDB, so DuckDB's functions work too.

@@ -151,6 +151,8 @@ struct TdsPlan {
 	weak_ptr<const TdsPrepared> prepared;
 	//! None when DuckDB cannot prepare the text, such as several statements: it is parsed each time
 	unique_ptr<PreparedStatement> statement;
+	//! One statement that DuckDB can prepare, alone or in an ATOMIC text
+	bool describes = false;
 	bool begins_implicitly = false;
 	//! TdsWritten::Works of what the client wrote
 	bool works = true;
@@ -290,7 +292,15 @@ private:
 	TdsLoan Found(const TdsLoan &loan);
 	//! It is over. One that began after it and still runs now puts back what this one found. `put_back`: its
 	//! transaction is over too, so what it has set is still in the shared connection
-	void TakeBack(const TdsLoan &loan, bool put_back);
+	//! `owes`: another request has the turn and this session does not wait for it. The next one puts it back
+	void TakeBack(const TdsLoan &loan, bool put_back, bool owes);
+	//! At a reset, which gives the connection another environment
+	void ForgetOwed();
+	//! An ATOMIC text failed within the shared transaction, and another request has the turn: the next one finds the
+	//! transaction doomed
+	void DoomLater(uint64_t descriptor);
+	//! What nobody may write any more has to be rolled back by the client. In a turn
+	void Doom(const TdsDuckConnection &duck) const;
 	//! The client's environment for a connection beside the shared one, without what the calls of other sessions have
 	//! set there: a copy is written back, maybe after those calls are over
 	void CopyEnvironment(const TdsWorker &worker, ClientContext &target);
@@ -339,6 +349,11 @@ private:
 	unique_ptr<TdsDuckConnection> shared;
 	//! In the order of the calls. Guarded by the lock
 	vector<reference<TdsLoan>> lent;
+	//! What the shared connection gets back before anybody works on it again. Guarded by the lock
+	unique_ptr<TdsEnvironment> owed;
+	string owed_database;
+	//! The descriptor of the transaction that is doomed at the next turn, or 0
+	uint64_t to_doom = 0;
 	//! A reset kept the transaction, and a rollback would bring dropped temporary objects back
 	bool renew_after_rollback = false;
 

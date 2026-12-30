@@ -17,6 +17,7 @@ namespace door {
 namespace {
 
 constexpr const char *SECRET_TYPE = "tsql_certificate";
+//! Far above any chain of certificates: a larger file is another one, named by mistake
 constexpr idx_t MAX_PEM_SIZE = 1ULL << 20;
 
 //! Tells two pairs apart without keeping a key

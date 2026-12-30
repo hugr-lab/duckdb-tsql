@@ -336,7 +336,7 @@ void TdsEnvironment::Apply(ClientContext &context) const {
 // Session
 //===--------------------------------------------------------------------===//
 
-//! A client that never drops its handles would fill the memory
+//! Their memory is counted in DuckDB's. This stops a client that never drops its handles before it has taken all of it
 static constexpr idx_t MAX_PREPARED = 100000;
 
 TdsSession::TdsSession(shared_ptr<TdsReferences> references_p, shared_ptr<TdsMemory> memory_p, idx_t answer_piece_p)
@@ -432,6 +432,11 @@ void TdsSession::ReturnTo(const string &database, const TdsDuckConnection &duck)
 
 void TdsSession::Lend(TdsLoan &loan) {
 	lock_guard<mutex> guard(lock);
+	if (owed) {
+		// it had the turn already when the call before it left
+		loan.environment = *owed;
+		loan.database = owed_database;
+	}
 	lent.push_back(loan);
 }
 
@@ -445,7 +450,23 @@ TdsLoan TdsSession::Found(const TdsLoan &loan) {
 	return loan;
 }
 
-void TdsSession::TakeBack(const TdsLoan &loan, bool put_back) {
+void TdsSession::ForgetOwed() {
+	lock_guard<mutex> guard(lock);
+	owed.reset();
+}
+
+void TdsSession::DoomLater(uint64_t descriptor) {
+	lock_guard<mutex> guard(lock);
+	to_doom = descriptor;
+}
+
+void TdsSession::Doom(const TdsDuckConnection &duck) const {
+	if (duck.InTransaction() && !duck.Doomed()) {
+		ValidChecker::Invalidate(duck.Context().ActiveTransaction(), "an ATOMIC text failed");
+	}
+}
+
+void TdsSession::TakeBack(const TdsLoan &loan, bool put_back, bool owes) {
 	lock_guard<mutex> guard(lock);
 	for (idx_t i = 0; i < lent.size(); i++) {
 		if (&lent[i].get() != &loan) {
@@ -456,13 +477,19 @@ void TdsSession::TakeBack(const TdsLoan &loan, bool put_back) {
 			next.environment = loan.environment;
 			next.database = loan.database;
 			put_back = false;
+			owes = false;
 		}
 		lent.erase_at(i);
 		break;
 	}
 	if (!put_back) {
+		if (owes) {
+			owed = make_uniq<TdsEnvironment>(loan.environment);
+			owed_database = loan.database;
+		}
 		return;
 	}
+	// under the lock, a platform's USE too: no other session may begin to work on the connection meanwhile
 	loan.environment.Apply(shared->Context());
 	if (platform && !StringUtil::CIEquals(noted_database, loan.database) && !shared->Use(loan.database)) {
 		platform->Refuse("the way back to the database \"" + loan.database + "\"", "see the statement before");
@@ -752,6 +779,22 @@ bool TdsSession::TakeTurn(TdsWorker &worker, const std::function<bool()> &interr
 		return false;
 	}
 	turn = worker;
+	const auto doomed = to_doom;
+	to_doom = 0;
+	if (doomed != 0 && doomed == shared->state->descriptor) {
+		Doom(*shared);
+	}
+	if (owed) {
+		const auto environment = std::move(owed);
+		const auto database = owed_database;
+		guard.unlock();
+		try {
+			environment->Apply(shared->Context());
+			ReturnTo(database, *shared);
+		} catch (std::exception &) {
+			// the database is gone: what the turn is for says so
+		}
+	}
 	return true;
 }
 

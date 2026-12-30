@@ -1,6 +1,6 @@
 # Spec 017: ATOMIC - a text that runs whole or not at all
 
-- **Status**: accepted
+- **Status**: implemented
 - **Date**: 2026-12-30
 - **Author**: hugr-lab
 
@@ -47,6 +47,7 @@ EXEC ('ATOMIC INSERT INTO a SELECT ... DELETE FROM b WHERE ...') AT srv;
   has the counts of the client's own statements only.
 - An error, a cancel or a lost client rolls back. The client gets that error, without 3997 or 3998 after it.
 - An error of the commit itself is the answer of the text, and nothing is kept.
+- A call within the text that fails ends the text too, although a plain T-SQL text goes on after it.
 - `BEGIN`, `COMMIT`, `ROLLBACK` and `SAVE` within the text are refused before anything runs. In a text that is executed by it
   (`EXEC sp_executesql`) they are refused when it comes to them, and all is rolled back.
 - `SET IMPLICIT_TRANSACTIONS ON` changes nothing for such a text.
@@ -71,6 +72,9 @@ refuses one, all is rolled back. The contract does not change.
 
 ## Testing
 
+**Checked** with linked servers of SQL Server 2019, 2022 and 2025 (MSOLEDBSQL): T-SQL and `QUACK`, parameters, OPENQUERY, and
+`ERROR_NUMBER()` in `CATCH`, which is the error's own.
+
 - sqllogictest: the word's place and case, comments, a column called `atomic`, places of errors, refused transactions,
   `ATOMIC QUACK`, the error without a door.
 - The door's C++ test, with MARS and without: success, an error in each place, an error of the commit, a cancel, a lost client,
@@ -86,4 +90,4 @@ refuses one, all is rolled back. The contract does not change.
 
 ## Follow-ups
 
-- A page for users: recipes of writing through a linked server.
+None.

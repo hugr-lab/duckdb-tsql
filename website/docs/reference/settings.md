@@ -9,6 +9,7 @@ All are global, and a door reads them **when it starts**: set them before `tsql_
 | `tsql_max_logins_per_address` | `0` | clients of one address that may sign in at once, `0` for no limit. Leave it off when a linked server or a proxy opens many connections from one address |
 | `tsql_login_timeout` | `15` | seconds a client has to sign in |
 | `tsql_token_timeout` | `300` | seconds a client has to get a token, when it signs in by one and has none |
+| `tsql_max_token_waits` | `0` | clients that may get a token at once, `0` for half of `tsql_max_connections` |
 | `tsql_certificate_refresh` | `60` | seconds after which a door looks for a [renewed certificate](../serving.md#a-renewed-certificate); 0 for never |
 | `tsql_max_request_size` | `'64MB'` | the largest request a client may send |
 | `tsql_answer_piece_size` | `'1MB'` | rows of an answer are encoded and sent in pieces of about this size |

@@ -1408,7 +1408,7 @@ static vector<unique_ptr<SQLStatement>> ReadQuack(ClientContext &context, const 
 	return result;
 }
 
-vector<unique_ptr<SQLStatement>> TsqlParse(ClientContext &context, const string &batch) {
+static vector<unique_ptr<SQLStatement>> ReadBatch(ClientContext &context, const string &batch) {
 	if (TsqlIsQuack(batch)) {
 		return ReadQuack(context, batch);
 	}
@@ -1445,6 +1445,37 @@ vector<unique_ptr<SQLStatement>> TsqlParse(ClientContext &context, const string 
 		}
 	}
 	return result;
+}
+
+//! The door runs the text between a begin and a commit of its own, and rolls back at an error
+static vector<unique_ptr<SQLStatement>> ReadAtomic(ClientContext &context, const string &text) {
+	if (!door::TdsConnectionState::Get(context)) {
+		throw ParserException("ATOMIC is supported only through a door");
+	}
+	auto statements = ReadBatch(context, text);
+	if (statements.empty()) {
+		return statements;
+	}
+	auto add = [](vector<unique_ptr<SQLStatement>> &list, TransactionType type) {
+		auto statement = make_uniq<TsqlTransactionStatement>(type);
+		statement->of_text = true;
+		list.push_back(std::move(statement));
+	};
+	vector<unique_ptr<SQLStatement>> result;
+	add(result, TransactionType::BEGIN_TRANSACTION);
+	for (auto &statement : statements) {
+		if (statement->type == StatementType::TRANSACTION_STATEMENT) {
+			throw ParserException(TsqlTransactionStatement::REFUSED_IN_ATOMIC);
+		}
+		result.push_back(std::move(statement));
+	}
+	add(result, TransactionType::COMMIT);
+	return result;
+}
+
+vector<unique_ptr<SQLStatement>> TsqlParse(ClientContext &context, const string &batch) {
+	const char *word = "ATOMIC";
+	return TsqlBeginsWith(batch, word) ? ReadAtomic(context, TsqlWithoutWord(batch, word)) : ReadBatch(context, batch);
 }
 
 } // namespace parser

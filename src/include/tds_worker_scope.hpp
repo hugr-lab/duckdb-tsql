@@ -17,6 +17,8 @@ constexpr const char *OPTION_FORMAT_ONLY = "fmtonly";
 uint16_t CommandOf(StatementType type);
 //! Whether the statement begins a transaction after SET IMPLICIT_TRANSACTIONS ON
 bool BeginsImplicitly(const SQLStatement &statement);
+//! The begin or the commit that ATOMIC puts around a text
+bool IsOfText(const SQLStatement &statement);
 //! EXEC of a procedure of the door itself
 bool IsSystemCall(const CallStatement &statement);
 //! An option the dialect recorded

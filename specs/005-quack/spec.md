@@ -65,7 +65,8 @@ error, and `PIVOT` takes one only with its values listed (`ON k IN (...)`), as i
 
 `BEGIN`, `COMMIT` and `ROLLBACK` after `QUACK` are refused: "transactions are begun and ended in T-SQL, not after QUACK". The
 door keeps count of them and tells the client, and a text that ends a transaction must be recognised while another request
-has the turn. Both read the dialect's statements. A `QUACK` text runs inside a transaction that T-SQL or the client's library began.
+has the turn. Both read the dialect's statements. `ATOMIC QUACK ...` makes one transaction of the text
+(spec 017). A `QUACK` text runs inside a transaction that T-SQL or the client's library began.
 
 `USE` and `SET` work and end where they end today: with the call, or at a reset.
 

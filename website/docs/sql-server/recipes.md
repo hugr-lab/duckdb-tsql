@@ -79,6 +79,27 @@ The same source works in a `MERGE`. 100 000 rows of three columns took about a s
 [`tsql_max_request_size`](../reference/settings.md). For more, let DuckDB read SQL Server itself, with the
 [mssql extension](https://hugr-lab.github.io/mssql-extension/).
 
+## All or nothing
+
+Several statements in one text are separate: when the second fails, the first one stays, and a `ROLLBACK` in SQL Server does not reach
+DuckDB. With `ATOMIC` as its first word the text is one transaction:
+
+```sql
+BEGIN TRY
+  EXEC ('ATOMIC QUACK DELETE FROM sales.main.target WHERE id < ?;
+         INSERT INTO sales.main.target FROM sales.main.staging', 10) AT duckdb;
+END TRY
+BEGIN CATCH
+  SELECT ERROR_MESSAGE();   -- DuckDB has undone both
+END CATCH;
+```
+
+- `ATOMIC` stands before T-SQL or before [`QUACK`](../quack.md). Any error, a cancel or a lost connection undoes the text.
+- The text has no `BEGIN`, `COMMIT` or `ROLLBACK` of its own.
+- It writes to one attached database, as every transaction of DuckDB. Files that `COPY` has written and what was sent to other servers
+  stay.
+- If the client has a transaction open already, the text runs inside of it, and an error leaves only `ROLLBACK` for all of it.
+
 ## Write and convert
 
 A value stored without a cast is converted by DuckDB, which rounds where SQL Server cuts. Say it in the statement:

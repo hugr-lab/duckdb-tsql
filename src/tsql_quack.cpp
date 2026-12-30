@@ -14,7 +14,6 @@ namespace parser {
 namespace {
 
 constexpr const char *QUACK = "QUACK";
-constexpr idx_t QUACK_LENGTH = 5;
 
 //! The place after spaces and comments, which T-SQL and DuckDB write alike
 idx_t SkipSpace(const string &text, idx_t pos) {
@@ -44,10 +43,10 @@ idx_t SkipSpace(const string &text, idx_t pos) {
 }
 
 //! Where the word begins, or nothing
-optional_idx FindQuack(const string &text) {
+optional_idx FindWord(const string &text, const string &word) {
 	auto start = SkipSpace(text, 0);
-	auto end = start + QUACK_LENGTH;
-	if (end >= text.size() || !StringUtil::CIEquals(text.substr(start, QUACK_LENGTH), QUACK) ||
+	auto end = start + word.size();
+	if (end >= text.size() || !StringUtil::CIEquals(text.substr(start, word.size()), word) ||
 	    SkipSpace(text, end) == end) {
 		return optional_idx();
 	}
@@ -73,15 +72,23 @@ void MarkVariables(string &text) {
 
 } // namespace
 
+bool TsqlBeginsWith(const string &text, const string &word) {
+	return FindWord(text, word).IsValid();
+}
+
+string TsqlWithoutWord(const string &text, const string &word) {
+	auto result = text;
+	result.replace(FindWord(text, word).GetIndex(), word.size(), word.size(), ' ');
+	return result;
+}
+
 bool TsqlIsQuack(const string &text) {
-	return FindQuack(text).IsValid();
+	return TsqlBeginsWith(text, QUACK);
 }
 
 vector<unique_ptr<SQLStatement>> TsqlParseQuack(ClientContext &context, const shared_ptr<CompiledGrammar> &grammar,
                                                 const string &text) {
-	// the text keeps its length, so an error's place is that in the client's text
-	auto sql = text;
-	sql.replace(FindQuack(text).GetIndex(), QUACK_LENGTH, QUACK_LENGTH, ' ');
+	auto sql = TsqlWithoutWord(text, QUACK);
 	MarkVariables(sql);
 
 	auto options = ParserOptions::Builtin();

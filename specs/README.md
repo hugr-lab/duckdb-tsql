@@ -60,4 +60,4 @@ A fix or a small change needs no spec of its own: it updates the spec whose beha
 | [013](013-platform-runs/spec.md) | the contract with a platform, versions 5 and 6: which request runs where, cancels, a door that may not start | implemented |
 | [014](014-certificates/spec.md) | a door takes a renewed certificate from its files, a secret or the platform | implemented |
 | [015](015-sign-in-refusals/spec.md) | the contract with a platform, version 8: another resource group and a full node, for a front | implemented |
-| [017](017-atomic/spec.md) | ATOMIC: a text that runs whole or not at all | accepted |
+| [017](017-atomic/spec.md) | ATOMIC: a text that runs whole or not at all | implemented |

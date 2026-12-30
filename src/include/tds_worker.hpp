@@ -109,6 +109,7 @@ private:
 	class Place;
 	class Running;
 	class CallScope;
+	class WholeText;
 	class Entered;
 	class Exclusive;
 
@@ -180,6 +181,8 @@ private:
 	              optional_ptr<const SQLStatement> written = nullptr);
 	//! DuckDB's transaction is gone: tells the client's library
 	void Ended(TdsDuckConnection &duck, uint8_t change, TdsAnswer &answer);
+	//! A call has failed: the ATOMIC text around it ends
+	void FailAtomic();
 	TdsDuckConnection &Own();
 	//! Another MARS session ended the transaction of this request
 	bool LostTransaction() const;
@@ -201,6 +204,8 @@ private:
 	idx_t call_depth = 0;
 	//! Of the innermost call
 	optional_ptr<CallScope> scope;
+	//! Of the innermost ATOMIC text
+	optional_ptr<WholeText> whole_text;
 	//! No other request runs until this one ends
 	bool exclusive = false;
 

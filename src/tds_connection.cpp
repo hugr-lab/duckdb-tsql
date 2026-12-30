@@ -12,8 +12,10 @@ namespace door {
 
 namespace {
 
+//! Before the login nobody answers for the memory, so a message has room for what drivers send, tokens too, and no more
 constexpr idx_t MAX_PRELOGIN = 4096;
 constexpr idx_t MAX_LOGIN = 128ULL << 10;
+//! A request that runs has a thread of its own, so this bounds the threads of one client
 constexpr idx_t MAX_MARS_SESSIONS = 32;
 constexpr idx_t DEFAULT_PACKET = 4096;
 constexpr idx_t MIN_PACKET = 512;

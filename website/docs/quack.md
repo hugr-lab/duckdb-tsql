@@ -18,7 +18,7 @@ rules: `^` is a power, `7 / 2` is 3.5, NULL sorts last, a cast rounds.
   SQL are not mixed in one.
 - **Parameters**: a `?` of `EXEC ... AT` works, and so do `@name` and `$name`. In DuckDB `@` is also the absolute value: write `abs(x)`.
 - **Transactions** are begun and ended in T-SQL. `BEGIN`, `COMMIT` and `ROLLBACK` after `QUACK` are refused; the text runs inside of the
-  transaction that is open.
+  transaction that is open. `ATOMIC QUACK ...` makes the text [one transaction](sql-server/recipes.md#all-or-nothing).
 - DuckDB writes to one attached database in a transaction.
 - Names are DuckDB's: `main`, not `dbo`.
 - `QUACK` gives no new rights.
