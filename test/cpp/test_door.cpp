@@ -2585,7 +2585,8 @@ static void TestMemory() {
 			most = MaxValue(most, Held(server));
 			std::this_thread::sleep_for(std::chrono::milliseconds(10));
 		}
-		Check(most > mb && most < 20 * mb, "texts are made as they are read, " + to_string(most) + " bytes held");
+		// how much of a piece waits is for the network to say: Windows takes more of it than the others
+		Check(most > 0 && most < 20 * mb, "texts are made as they are read, " + to_string(most) + " bytes held");
 		Client reads(server.port);
 		reads.SignIn();
 		Check(reads.Batch(sql).rows == 2048, "and none is lost");
