@@ -2,7 +2,7 @@
 
 ## Load the extension
 
-A release is for one version of DuckDB, which its notes name: 2.0.1 for 0.1.0. Install it from hugr lab's extension repository, which DuckDB
+A release is for one version of DuckDB, which its notes name: 2.0.1 for 0.1.2. Install it from hugr lab's extension repository, which DuckDB
 has to be told about once:
 
 ```sql
@@ -29,7 +29,7 @@ Without access to the repository, download the archive for your platform from th
 platform it is. DuckDB has not signed this file, so it takes it only when started with `-unsigned`:
 
 ```sh
-unzip tsql-0.1.0-linux_amd64.zip
+unzip tsql-0.1.2-linux_amd64.zip
 duckdb -unsigned
 ```
 

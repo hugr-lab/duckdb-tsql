@@ -29,8 +29,8 @@ JOIN OPENQUERY(duckdb, 'QUACK SELECT customer_id, sum(amount) AS total
 ```
 
 :::note Status
-The extension is young: 0.1.0, for DuckDB 2.0.1, is its first release. [Getting started](getting-started.md) shows how to install it. What
-does not work yet is listed in [Limitations](reference/limitations.md).
+The extension is young. This version, 0.1.2, is for DuckDB 2.0.1. [Getting started](getting-started.md) shows how to install it. What does
+not work yet is listed in [Limitations](reference/limitations.md).
 :::
 
 ## Where to start

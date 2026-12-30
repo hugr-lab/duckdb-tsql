@@ -53,6 +53,7 @@ Text is UTF-8 and compared by its bytes, so `'A' = 'a'` is false, unless a colla
 ## Schemas
 
 A schema is the one you write. `dbo` is a schema like any other: `dbo.t` works if the database has a schema `dbo`. DuckDB's own files have
-`main`, so there it is `main.t`, or just `t`.
+`main`, so there it is `main.t`, or just `t`. Up to 0.1.1
+`dbo` also stood for the default schema of a database that has no `dbo`: write `main` there.
 
 A nested schema stands as one name with dots: `[a.b].t` is the table `t` in the schema `b` of `a`.

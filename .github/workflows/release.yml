@@ -33,6 +33,7 @@ jobs:
             echo "::error::description.yml says version '$DESC_VERSION' ref '$DESC_REF', the tag is '$TAG'"
             exit 1
           fi
+          python3 scripts/ci/check_docs_version.py
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
   build:
