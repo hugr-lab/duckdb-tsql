@@ -3,7 +3,7 @@
 extension:
   name: tsql
   description: "T-SQL for DuckDB: a T-SQL dialect and a TDS server for SQL Server clients."
-  version: "0.1.0"
+  version: "0.1.1"
   language: "C++"
   build: "cmake"
   licence: "BUSL-1.1"
@@ -19,7 +19,7 @@ extension:
 
 repo:
   github: "hugr-lab/duckdb-tsql"
-  ref: "v0.1.0"
+  ref: "v0.1.1"
 
 docs:
   hello_world: |

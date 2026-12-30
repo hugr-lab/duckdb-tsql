@@ -1,4 +1,5 @@
 #include "tsql_operators.hpp"
+#include "tsql_aggregate.hpp"
 #include "tsql_types.hpp"
 
 #include "duckdb.hpp"
@@ -9,6 +10,9 @@
 #include "duckdb/common/vector_operations/unary_executor.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/function/function_binder.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
+#include "duckdb/function/scalar/string_common.hpp"
 #include "duckdb/function/scalar_function.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
@@ -199,7 +203,22 @@ unique_ptr<FunctionData> BindDivideDecimal(BindScalarFunctionInput &input) {
 	return nullptr;
 }
 
+//! The third argument of tsql_divide, which the dialect writes
+uint8_t WrittenDigits(ClientContext &context, const Expression &expression) {
+	Value value;
+	if (expression.IsFoldable() && ExpressionExecutor::TryEvaluateScalar(context, expression, value) &&
+	    !value.IsNull()) {
+		const auto digits = value.GetValue<int32_t>();
+		if (digits >= 1) {
+			// a hugeint has up to 39
+			return UnsafeNumericCast<uint8_t>(MinValue<int32_t>(digits, MAX_WIDTH));
+		}
+	}
+	throw BinderException("tsql_divide: the digits of a number must be a constant above 0");
+}
+
 unique_ptr<Expression> BindDivide(FunctionBindExpressionInput &input) {
+	const uint8_t digits = input.children.size() == 3 ? WrittenDigits(input.context, *input.children[2]) : 0;
 	arguments_t children;
 	children.push_back(std::move(input.children[0]));
 	children.push_back(std::move(input.children[1]));
@@ -220,8 +239,7 @@ unique_ptr<Expression> BindDivide(FunctionBindExpressionInput &input) {
 			known[i] = known[1 - i];
 		} else if (input.children.size() == 3 && is(1 - i, LogicalTypeId::DECIMAL) && !is(i, LogicalTypeId::DECIMAL)) {
 			// a number as it is written: 100 is a numeric(3, 0), CAST(100 AS int) is not
-			auto digits = ExpressionExecutor::EvaluateScalar(input.context, *input.children[2]).GetValue<int32_t>();
-			sides[i].width = UnsafeNumericCast<uint8_t>(MinValue<int32_t>(digits, MAX_WIDTH));
+			sides[i].width = digits;
 		}
 	}
 	if (!has_decimal || !known[0] || !known[1]) {
@@ -296,7 +314,7 @@ public:
 					never = true;
 					return;
 				}
-				part.ranges.emplace_back(signs[i], signs[i]);
+				Add(part, signs[i], signs[i]);
 			} else if (signs[i] == '%') {
 				part.is_run = true;
 			} else if (signs[i] == '_') {
@@ -307,13 +325,13 @@ public:
 					return;
 				}
 			} else {
-				part.ranges.emplace_back(signs[i], signs[i]);
+				Add(part, signs[i], signs[i]);
 			}
-			parts.push_back(std::move(part));
+			parts.push_back(part);
 		}
 	}
 
-	bool Matches(const string_t &text) const {
+	bool Matches(const string_t &text, optional_ptr<ClientContext> context) const {
 		if (never) {
 			return false;
 		}
@@ -324,6 +342,7 @@ public:
 		// where to try again: a run of % takes one sign more
 		idx_t run_part = DConstants::INVALID_INDEX;
 		idx_t run_position = 0;
+		idx_t compared_in_vain = 0;
 		while (true) {
 			if (part < parts.size() && parts[part].is_run) {
 				run_part = ++part;
@@ -335,7 +354,7 @@ public:
 			}
 			if (part < parts.size() && position < size) {
 				auto next = position;
-				if (parts[part].Matches(NextCodePoint(data, size, next))) {
+				if (Matches(parts[part], NextCodePoint(data, size, next))) {
 					position = next;
 					part++;
 					continue;
@@ -343,6 +362,12 @@ public:
 			}
 			if (run_part == DConstants::INVALID_INDEX || run_position >= size) {
 				return false;
+			}
+			// a long text may take its length squared: a cancel does not wait for that
+			compared_in_vain += position - run_position;
+			if (compared_in_vain >= STANDARD_VECTOR_SIZE && context) {
+				compared_in_vain = 0;
+				context->InterruptCheck();
 			}
 			NextCodePoint(data, size, run_position);
 			position = run_position;
@@ -354,20 +379,42 @@ private:
 	struct Part {
 		bool is_run = false;
 		bool negated = false;
-		vector<pair<int32_t, int32_t>> ranges;
-
-		bool Matches(int32_t sign) const {
-			for (auto &range : ranges) {
-				if (sign >= range.first && sign <= range.second) {
-					return !negated;
-				}
-			}
-			return negated;
-		}
+		//! Nearly always the only range, or none
+		int32_t first = 1;
+		int32_t last = 0;
+		//! The others, in the list all parts share: a long pattern does not take an allocation for every sign
+		idx_t more_begin = 0;
+		idx_t more_end = 0;
 	};
 	vector<Part> parts;
+	vector<pair<int32_t, int32_t>> more;
 	//! An unclosed [ and an escape before nothing
 	bool never = false;
+
+	void Add(Part &part, int32_t first, int32_t last) {
+		if (part.first > part.last) {
+			part.first = first;
+			part.last = last;
+			return;
+		}
+		if (part.more_begin == part.more_end) {
+			part.more_begin = more.size();
+		}
+		more.emplace_back(first, last);
+		part.more_end = more.size();
+	}
+
+	bool Matches(const Part &part, int32_t sign) const {
+		if (sign >= part.first && sign <= part.last) {
+			return !part.negated;
+		}
+		for (idx_t i = part.more_begin; i < part.more_end; i++) {
+			if (sign >= more[i].first && sign <= more[i].second) {
+				return !part.negated;
+			}
+		}
+		return part.negated;
+	}
 
 	static void Read(const string_t &text, vector<int32_t> &result) {
 		for (idx_t position = 0; position < text.GetSize();) {
@@ -376,7 +423,7 @@ private:
 	}
 
 	//! [abc], [a-z], [^a]; i stands at [ and is left at ]. The first ] ends it, so [] matches nothing
-	static bool ReadSet(const vector<int32_t> &signs, int32_t escape_sign, idx_t &i, Part &part) {
+	bool ReadSet(const vector<int32_t> &signs, int32_t escape_sign, idx_t &i, Part &part) {
 		i++;
 		if (i < signs.size() && signs[i] == '^' && signs[i] != escape_sign) {
 			part.negated = true;
@@ -396,7 +443,7 @@ private:
 				i++;
 				read(last);
 			}
-			part.ranges.emplace_back(first, last);
+			Add(part, first, last);
 		}
 		return i < signs.size();
 	}
@@ -420,18 +467,28 @@ private:
 	string escape_text;
 };
 
-void LikeFunction(DataChunk &args, ExpressionState &, Vector &result) {
+optional_ptr<ClientContext> ContextOf(ExpressionState &state) {
+	if (!state.HasContext()) {
+		return nullptr;
+	}
+	return state.GetContext();
+}
+
+void LikeFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+	const auto context = ContextOf(state);
 	LikeCache cache;
 	BinaryExecutor::Execute<string_t, string_t, bool>(
 	    args.data[0], args.data[1], result, args.size(),
-	    [&](string_t text, string_t pattern) { return cache.Get(pattern, nullptr).Matches(text); });
+	    [&](string_t text, string_t pattern) { return cache.Get(pattern, nullptr).Matches(text, context); });
 }
 
-void LikeEscapeFunction(DataChunk &args, ExpressionState &, Vector &result) {
+void LikeEscapeFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+	const auto context = ContextOf(state);
 	LikeCache cache;
 	TernaryExecutor::Execute<string_t, string_t, string_t, bool>(
-	    args.data[0], args.data[1], args.data[2], result,
-	    [&](string_t text, string_t pattern, string_t escape) { return cache.Get(pattern, &escape).Matches(text); });
+	    args.data[0], args.data[1], args.data[2], result, [&](string_t text, string_t pattern, string_t escape) {
+		    return cache.Get(pattern, &escape).Matches(text, context);
+	    });
 }
 
 //! DuckDB's LIKE where the pattern is known by now and has no [. With an escape DuckDB's rules differ
@@ -480,6 +537,78 @@ void SoundexFunction(DataChunk &args, ExpressionState &, Vector &result) {
 }
 
 //===--------------------------------------------------------------------===//
+// CHARINDEX and STUFF
+//===--------------------------------------------------------------------===//
+
+//! Where the text goes on after so many characters; false when it has fewer
+bool Skip(const string_t &text, int64_t characters, idx_t &position) {
+	const auto data = text.GetData();
+	const auto size = text.GetSize();
+	for (; characters > 0 && position < size; characters--) {
+		position++;
+		while (position < size && (data[position] & 0xC0) == 0x80) {
+			position++;
+		}
+	}
+	return characters <= 0;
+}
+
+int64_t Characters(const char *data, idx_t size) {
+	int64_t result = 0;
+	for (idx_t i = 0; i < size; i++) {
+		result += (data[i] & 0xC0) != 0x80;
+	}
+	return result;
+}
+
+//! CHARINDEX(find, text, start)
+void CharindexFunction(DataChunk &args, ExpressionState &, Vector &result) {
+	TernaryExecutor::Execute<string_t, string_t, int64_t, int64_t>(
+	    args.data[0], args.data[1], args.data[2], result, [](string_t find, string_t text, int64_t start) -> int64_t {
+		    start = MaxValue<int64_t>(start, 1);
+		    idx_t from = 0;
+		    if (find.GetSize() == 0 || !Skip(text, start - 1, from)) {
+			    return 0;
+		    }
+		    const auto data = text.GetData() + from;
+		    const auto found = FindStrInStr(const_uchar_ptr_cast(data), text.GetSize() - from,
+		                                    const_uchar_ptr_cast(find.GetData()), find.GetSize());
+		    return found == DConstants::INVALID_INDEX ? 0 : start + Characters(data, found);
+	    });
+}
+
+//! STUFF(text, start, length, insert). NULL where SQL Server has it: a start outside of the text, a negative length
+void StuffFunction(DataChunk &args, ExpressionState &, Vector &result) {
+	auto texts = args.data[0].Values<string_t>();
+	auto starts = args.data[1].Values<int64_t>();
+	auto lengths = args.data[2].Values<int64_t>();
+	auto inserts = args.data[3].Values<string_t>();
+	auto writer = FlatVector::Writer<string_t>(result, args.size());
+	for (idx_t i = 0; i < args.size(); i++) {
+		auto text = texts[i];
+		auto start = starts[i];
+		auto length = lengths[i];
+		idx_t head = 0;
+		if (!text.IsValid() || !start.IsValid() || !length.IsValid() || start.GetValue() < 1 || length.GetValue() < 0 ||
+		    !Skip(text.GetValue(), start.GetValue() - 1, head) || head == text.GetValue().GetSize()) {
+			writer.WriteNull();
+			continue;
+		}
+		auto value = text.GetValue();
+		auto tail = head;
+		Skip(value, length.GetValue(), tail);
+		auto insert = inserts[i];
+		const auto added = insert.IsValid() ? insert.GetValue() : string_t();
+		auto &made = writer.WriteEmptyString(head + added.GetSize() + value.GetSize() - tail);
+		auto target = made.GetDataWriteable();
+		memcpy(target, value.GetData(), head);
+		memcpy(target + head, added.GetData(), added.GetSize());
+		memcpy(target + head + added.GetSize(), value.GetData() + tail, value.GetSize() - tail);
+		made.Finalize();
+	}
+}
+
+//===--------------------------------------------------------------------===//
 // TOP n PERCENT
 //===--------------------------------------------------------------------===//
 
@@ -522,6 +651,7 @@ void RegisterTsqlOperators(ExtensionLoader &loader) {
 	                      {LogicalTypeId::DECIMAL, LogicalTypeId::DECIMAL, LogicalTypeId::DECIMAL},
 	                      LogicalTypeId::DECIMAL, DivideFunction, BindDivideDecimal);
 	divide.SetFallible();
+	divide.SetResolveTypesCallback(TsqlResolveDecimals);
 	loader.RegisterFunction(std::move(divide));
 
 	ScalarFunctionSet like("tsql_like");
@@ -546,6 +676,16 @@ void RegisterTsqlOperators(ExtensionLoader &loader) {
 	TsqlTextInfo code;
 	code.length = 4;
 	loader.RegisterFunction(ScalarFunction("tsql_soundex", {LogicalType::VARCHAR}, TsqlText(code), SoundexFunction));
+
+	ScalarFunction charindex("tsql_charindex", {LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::BIGINT},
+	                         LogicalType::BIGINT, CharindexFunction);
+	charindex.SetCollationHandling(FunctionCollationHandling::PUSH_COMBINABLE_COLLATIONS);
+	loader.RegisterFunction(std::move(charindex));
+	ScalarFunction stuff("tsql_stuff",
+	                     {LogicalType::VARCHAR, LogicalType::BIGINT, LogicalType::BIGINT, LogicalType::VARCHAR},
+	                     LogicalType::VARCHAR, StuffFunction);
+	stuff.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
+	loader.RegisterFunction(std::move(stuff));
 }
 
 } // namespace tsql

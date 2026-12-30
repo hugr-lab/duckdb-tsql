@@ -81,6 +81,7 @@ set(TSQL_SOURCES
     tsql_extension.cpp
     tsql_tokenizer.cpp
     tsql_dialect.cpp
+    tsql_depth.cpp
     tsql_rewriter.cpp
     tsql_number.cpp
     tsql_operators.cpp
@@ -108,6 +109,7 @@ set(TSQL_SOURCES
     tds_login.cpp
     tds_scrypt.cpp
     tds_memory.cpp
+    tds_value_size.cpp
     tds_ticket.cpp
     tds_session.cpp
     tds_socket.cpp

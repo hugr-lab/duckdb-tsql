@@ -21,7 +21,7 @@ the function catalog in `functions/`).
   | duckdb | submodule `duckdb/` | `v2.0.1` (`8d78114e90a`), the v2.0-cyanoptera line |
   | extension-ci-tools | submodule `extension-ci-tools/` | branch `v2.0-cyanoptera` |
   | CI reusable workflows | `.github/workflows/distribution.yml`, `release.yml` | `@v2.0-cyanoptera`, `duckdb_version: v2.0.1` |
-  | mssql-extension (the TDS codecs) | submodule `third_party/mssql-extension/` | `0681c859` on main; it must pin the same DuckDB version |
+  | mssql-extension (the TDS codecs) | submodule `third_party/mssql-extension/` | `2beefcaa` on main; it must pin the same DuckDB version |
 
 - **Dependencies**: `openssl` and `simdutf` through vcpkg, at mssql-extension's overrides (openssl 3.6.0, simdutf 6.1.1):
   since DuckDB v2.0.1 two extensions built together may not override one port differently. A build directory configured
@@ -39,6 +39,7 @@ src/
   tsql_tokenizer.cpp     # lexical rewrites ([name], @v, #t, 0x..) with offsets mapped back to the source
   tsql_statement.cpp     # TSQL <literal> [(a := 1)]: the rule in DuckDB's grammar, on every connection (spec 004)
   tsql_dialect.cpp       # the grammar delta on DuckDB's PEG grammar
+  tsql_depth.cpp         # the depth of chains of tables, joins and set operations, counted by the grammar
   tsql_rewriter.cpp      # the AST rewrites: TOP, variables, collations, function mappings; types go outside of the query (spec 007)
   tsql_quack.cpp         # QUACK <text>: DuckDB's own SQL, read by its built-in grammar (spec 005)
   tsql_dbo.cpp           # which schema dbo is: the platform's answer, the database's own, its default one (spec 006); [a.b] as a path (spec 008)
@@ -66,6 +67,7 @@ src/
   tds_login.cpp          # the tsql_login secret: a scrypt verifier
   tds_scrypt.cpp         # scrypt in DuckDB's memory: OpenSSL's own takes it from malloc
   tds_memory.cpp         # what the door allocates, counted in DuckDB's buffer pool: buffers, rows that wait for the client (spec 010)
+  tds_value_size.cpp     # what a column's values take as a copy or as text, before they are made (spec 010)
   tds_certificate.cpp    # the door's certificate, which changes while it serves; its files or the tsql_certificate secret (spec 014)
   tds_ticket.cpp         # one request for the platform's queue, and what a door counts (spec 010)
   tds_channel.cpp        # TLS, inside PRELOGIN (TDS 7.x) or first (TDS 8)

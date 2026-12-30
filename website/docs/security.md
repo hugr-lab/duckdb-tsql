@@ -29,6 +29,9 @@ Rights for each client come from an extension that decides about the door's clie
 - **Guessing is limited by the price of a check only**: four passwords are checked at a time, some 35 a second for the whole door on a fast
   machine. No login and no address is ever blocked, so nobody can lock a user out. Use long random passwords, and block at the firewall by
   what the log says: a refused login is logged with its address.
+- When all places are taken ([`tsql_max_connections` and `tsql_max_logins`](reference/settings.md)), a client that has connected and sends
+  nothing makes room for the next one.
+  `tsql_max_logins_per_address` limits how many clients of one address may sign in at once; it is off by default.
 
 ## The door's key
 
@@ -41,5 +44,6 @@ Rights for each client come from an extension that decides about the door's clie
 
 - A `tsql_login` secret holds a verifier, not the password.
 - The door never writes a password, a token or its private key to a log or an error message.
+- Control characters in what a client sends, such as its login, are escaped in the log.
 - `tsql_connections()` and `tsql_doors()` show no text of a statement.
 - `tsql_serve`, `tsql_stop`, `tsql_connections` and `tsql_doors` cannot be called by a client of the door.

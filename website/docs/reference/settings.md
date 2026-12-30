@@ -5,6 +5,8 @@ All are global, and a door reads them **when it starts**: set them before `tsql_
 | Setting | Default | What |
 | --- | --- | --- |
 | `tsql_max_connections` | `1000` | clients a door serves at once |
+| `tsql_max_logins` | `100` | clients that may sign in at once; the next ones wait for a place |
+| `tsql_max_logins_per_address` | `0` | clients of one address that may sign in at once, `0` for no limit. Leave it off when a linked server or a proxy opens many connections from one address |
 | `tsql_login_timeout` | `15` | seconds a client has to sign in |
 | `tsql_token_timeout` | `300` | seconds a client has to get a token, when it signs in by one and has none |
 | `tsql_certificate_refresh` | `60` | seconds after which a door looks for a [renewed certificate](../serving.md#a-renewed-certificate); 0 for never |

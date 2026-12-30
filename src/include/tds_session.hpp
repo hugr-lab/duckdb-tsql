@@ -22,6 +22,12 @@ namespace door {
 void MarkDoorThread();
 bool IsDoorThread();
 
+//! A warning in DuckDB's log. One that cannot be written is lost, and nothing else: the threads of a door write them.
+//! Control characters are escaped, since a client chooses much of the text
+void LogWarning(Logger &logger, const string &text) noexcept;
+//! What an exception says, or nothing without the memory for it
+string MessageOf(const std::exception &ex) noexcept;
+
 //! How many strong references to the instance the door itself holds. When there are no others the database was closed
 class TdsReferences {
 public:
@@ -69,6 +75,28 @@ struct TdsWritten {
 
 	StatementType type;
 	bool uses_database;
+	//! SET VARIABLE x = (SELECT ...): a query like any other, unlike the rest of SET
+	bool computes;
+
+	//! The platform is told that it runs, and it is not done twice
+	bool Works() const {
+		return type != StatementType::SET_STATEMENT || computes;
+	}
+};
+
+//! DuckDB refuses trees too deep for its stack by max_expression_depth. The door's threads are made for the default
+//! one, and an overflow takes the whole process: what a client SETs above it, for itself or for all, does not hold
+void LimitDepth(ClientContext &context);
+
+//! Marks a DuckDB connection that something opened while it worked for a door's client, such as
+//! json_execute_serialized_sql: the door's own functions are refused there as on the client's connection
+class TdsInnerConnection : public ClientContextState {
+public:
+	static constexpr const char *NAME = "tsql_door_inner";
+
+	//! Every new connection comes here
+	static void Note(ClientContext &context);
+	static bool Is(ClientContext &context);
 };
 
 //! Marks a DuckDB connection that belongs to a door, and keeps what DuckDB does not know of its transaction
@@ -113,6 +141,9 @@ struct TdsPrepared {
 	string text;
 	TdsCharge charge;
 	vector<parser::TsqlVariable> variables;
+
+	//! What of it is counted
+	idx_t Size() const;
 };
 
 //! A handle's statement as one DuckDB connection prepared it
@@ -121,6 +152,8 @@ struct TdsPlan {
 	//! None when DuckDB cannot prepare the text, such as several statements: it is parsed each time
 	unique_ptr<PreparedStatement> statement;
 	bool begins_implicitly = false;
+	//! TdsWritten::Works of what the client wrote
+	bool works = true;
 };
 
 //! A DuckDB connection counted among the door's references to the database
@@ -184,6 +217,13 @@ string InBrackets(const string &name);
 
 class TdsWorker;
 
+//! What a call within the shared transaction found, and puts back when it ends
+struct TdsLoan {
+	const TdsWorker &worker;
+	TdsEnvironment environment;
+	string database;
+};
+
 //! What the MARS sessions of a client share: its login, its environment and the transaction of its library
 class TdsSession {
 public:
@@ -232,13 +272,28 @@ private:
 	void Renew();
 	//! Drops the temporary objects of the shared connection within its transaction
 	void DropTemporary();
-	//! New temporary objects for all connections. Not within a transaction
+	//! New temporary objects for all connections. DuckDB's transaction has ended, but its descriptor is still there:
+	//! until it goes, no other request uses a connection of its own
 	void RenewTemporary();
 	void DropOwn();
+	//! Another session may drop the worker's connection meanwhile
+	void EndOwnTransaction(TdsWorker &worker);
 	//! Keeps the connection's database for Describe
 	void NoteDatabase(const TdsDuckConnection &duck);
 	//! After the connection's environment was put back: a platform keeps the database of a USE itself
 	void ReturnTo(const string &database, const TdsDuckConnection &duck);
+	//! A call within the shared transaction has begun
+	void Lend(TdsLoan &loan);
+	//! Whether no other call began after it, so that it is the one to put back what it found
+	bool IsLast(const TdsLoan &loan);
+	//! A copy: a call that ends may change it
+	TdsLoan Found(const TdsLoan &loan);
+	//! It is over. One that began after it and still runs now puts back what this one found. `put_back`: its
+	//! transaction is over too, so what it has set is still in the shared connection
+	void TakeBack(const TdsLoan &loan, bool put_back);
+	//! The client's environment for a connection beside the shared one, without what the calls of other sessions have
+	//! set there: a copy is written back, maybe after those calls are over
+	void CopyEnvironment(const TdsWorker &worker, ClientContext &target);
 
 	//! A handle for the client. All its MARS sessions share them
 	int32_t Keep(shared_ptr<const TdsPrepared> prepared);
@@ -282,6 +337,8 @@ private:
 	unique_ptr<TdsEnvironment> login_environment;
 	//! Runs everything of a client without MARS, and with MARS the transaction of the client's library
 	unique_ptr<TdsDuckConnection> shared;
+	//! In the order of the calls. Guarded by the lock
+	vector<reference<TdsLoan>> lent;
 	//! A reset kept the transaction, and a rollback would bring dropped temporary objects back
 	bool renew_after_rollback = false;
 

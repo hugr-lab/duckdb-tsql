@@ -1,4 +1,5 @@
 #include "tds_memory.hpp"
+#include "tds_value_size.hpp"
 
 #include "duckdb/main/config.hpp"
 
@@ -138,10 +139,15 @@ void ReserveCounted(mssql::HookedBuffer &buffer, const shared_ptr<TdsMemory> &me
 		return;
 	}
 	// the whole of it: the old bytes are there until they are copied
+	WithRoom(memory, buffers, new_capacity, [&] { buffer.reserve(new_capacity); });
+}
+
+void WithRoom(const shared_ptr<TdsMemory> &memory, BufferManager &buffers, idx_t bytes,
+              const std::function<void()> &run) {
 	TdsCharge room(memory);
-	room.Reserve(buffers, new_capacity);
+	room.Reserve(buffers, bytes);
 	Prepaid paying(room);
-	buffer.reserve(new_capacity);
+	run();
 }
 
 //===--------------------------------------------------------------------===//
@@ -256,7 +262,11 @@ unique_ptr<ResultFormatLocalState> TdsChunkFormat::InitLocal(ResultFormatGlobalS
 }
 
 void TdsChunkFormat::AppendToUnit(ResultFormatGlobalState &gstate, ResultFormatLocalState &lstate, DataChunk &chunk) {
-	const auto size = chunk.GetDataSize();
+	// not what the chunk takes: a value it holds once and repeats is copied for each row
+	idx_t size = 0;
+	for (auto &column : chunk.data) {
+		size += TdsValueSize::OfCopy(column.GetType()).Sum(column, chunk.size());
+	}
 	// the copy counts itself and uses this up: other threads must not take the same room
 	TdsCharge room(memory);
 	if (gstate.Cast<TdsChunkGlobalState>().bytes.fetch_add(size) + size > granted) {

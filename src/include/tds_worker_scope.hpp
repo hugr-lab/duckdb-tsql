@@ -23,12 +23,25 @@ bool IsSystemCall(const CallStatement &statement);
 bool OptionIsOn(ClientContext &context, const char *name);
 //! Runs what may fail on a place in the text, and shows the place
 void WithText(const string &text, const std::function<void()> &run);
-//! Error 137 for a variable nobody declared
-void CheckDeclared(const SQLStatement &statement, const vector<parser::TsqlVariable> &variables);
-//! NULLs of the declared types in the place of the variables: what DuckDB says of the columns must not depend on the
-//! types it would guess for the parameters. An unknown variable stays and is added to `undeclared` each time
-void DescribeVariables(SQLStatement &statement, const vector<parser::TsqlVariable> &variables,
-                       optional_ptr<vector<string>> undeclared = nullptr);
+//! The variables of a text for each of its statements, which pays only for those it names
+class DeclaredVariables {
+public:
+	//! They have to outlive this
+	explicit DeclaredVariables(const vector<parser::TsqlVariable> &variables_p) : variables(variables_p) {
+	}
+
+	//! Error 137 for a variable nobody declared
+	void Check(const SQLStatement &statement);
+	//! NULLs of the declared types in the place of the variables: what DuckDB says of the columns must not depend on
+	//! the types it would guess for the parameters. An unknown variable stays and is added to `undeclared` each time
+	void Describe(SQLStatement &statement, optional_ptr<vector<string>> undeclared = nullptr);
+
+private:
+	const vector<parser::TsqlVariable> &variables;
+	//! Read when they are first needed
+	identifier_set_t names;
+	parser::TsqlArguments nulls;
+};
 //! DuckDB refuses values that its statement does not use
 TdsValues UsedValues(const identifier_map_t<idx_t> &parameters, const TdsValues &values);
 
@@ -42,15 +55,16 @@ public:
 	    : session(worker.session) {
 		if (!worker.mars) {
 			duck = session.shared.get();
-			return;
-		}
-		if (worker.descriptor == 0) {
+		} else if (worker.descriptor == 0) {
 			duck = &worker.Own();
-			return;
+		} else {
+			has_turn = session.TakeTurn(worker, interrupts, [&] { return answer.Cancelled(); });
+			if (has_turn && !worker.LostTransaction()) {
+				duck = session.shared.get();
+			}
 		}
-		has_turn = session.TakeTurn(worker, interrupts, [&] { return answer.Cancelled(); });
-		if (has_turn && !worker.LostTransaction()) {
-			duck = session.shared.get();
+		if (duck) {
+			LimitDepth(duck->Context());
 		}
 	}
 	~Place() {

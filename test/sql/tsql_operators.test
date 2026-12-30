@@ -207,3 +207,99 @@ statement error
 TSQL 'SELECT * FROM a WITH (NOLOCK) x'
 ----
 syntax error
+
+# CHARINDEX and STUFF: DuckDB's functions where the text is short, else one of ours with every argument once
+query I
+SELECT tsql_transpile('SELECT 1 AS x FROM t WHERE CHARINDEX(''a'', s, 2) > 0 AND CHARINDEX(@f, s, n) > 0 AND CHARINDEX(''a'', s, CHARINDEX(''b'', s) + 1) > 0')
+----
+SELECT 1 AS x FROM t WHERE ((CASE  WHEN ((instr(substr(s, 2), 'a') = 0)) THEN (0) ELSE ((instr(substr(s, 2), 'a') + 2) - 1) END > 0) AND (tsql_charindex($f, s, n) > 0) AND (tsql_charindex('a', s, tsql_add(instr(s, 'b'), 1)) > 0))
+
+query I
+SELECT tsql_transpile('SELECT 1 AS x FROM t WHERE STUFF(s, 2, 1, ''-'') = ''a'' AND STUFF(s, n, 1, ''-'') = ''a'' AND STUFF(UPPER(s), 2, 1, ''-'') = ''a''')
+----
+SELECT 1 AS x FROM t WHERE ((CASE  WHEN ((length(s) >= 2)) THEN (concat(substr(s, 1, 1), '-', substr(s, 3))) ELSE NULL END = 'a') AND (tsql_stuff(s, n, 1, '-') = 'a') AND (tsql_stuff(tsql_text(upper(s)), 2, 1, '-') = 'a'))
+
+# the values are SQL Server 2025's; both ways to write each
+foreach text s 'banana' LOWER(s)
+
+query IIIIIIIII
+TSQL $$SELECT CHARINDEX('a', {text}, 0), CHARINDEX('a', {text}, -3), CHARINDEX('a', {text}, 3), CHARINDEX('a', {text}, 6), CHARINDEX('a', {text}, 7), CHARINDEX('a', {text}, 99), CHARINDEX('', {text}, 3), CHARINDEX('', {text}), CHARINDEX('nan', {text}, 2) FROM (SELECT 'banana' AS s) q$$
+----
+2	2	4	6	0	0	0	0	3
+
+query TTTTT
+TSQL $$SELECT STUFF({text}, 2, 3, 'XY'), STUFF({text}, 1, 0, 'XY'), STUFF({text}, 6, 1, 'XY'), STUFF({text}, 2, 2147483647, 'XY'), STUFF({text}, 2, 3, NULL) FROM (SELECT 'banana' AS s) q$$
+----
+bXYna	XYbanana	bananXY	bXY	bna
+
+query TTTTTT
+TSQL $$SELECT STUFF({text}, 0, 3, 'XY'), STUFF({text}, -1, 3, 'XY'), STUFF({text}, 7, 1, 'XY'), STUFF({text}, 2, -1, 'XY'), STUFF({text}, NULL, 3, 'XY'), STUFF({text}, 2, NULL, 'XY') FROM (SELECT 'banana' AS s) q$$
+----
+NULL	NULL	NULL	NULL	NULL	NULL
+
+endloop
+
+# characters, not bytes; NULL and an empty text; more than one vector
+query ITTT
+TSQL $$SELECT CHARINDEX(N'ж', s, CHARINDEX(N'ж', s) + 1), STUFF(s, 2, 1, N'Ы'), STUFF(s, LEN(s), 1, N'🦆'), STUFF(s, LEN(s) - 2, 2, N'') FROM (SELECT N'ёжик🦆жук' AS s) q$$
+----
+6	ёЫик🦆жук	ёжик🦆жу🦆	ёжик🦆к
+
+query IITTT
+TSQL $$SELECT CHARINDEX('a', NULL, n), CHARINDEX(NULL, 'a', n), STUFF(NULL, n, 1, 'x'), STUFF(NULL, 1, 1, 'x'), STUFF('', n, 0, 'x') FROM (SELECT 1 AS n) q$$
+----
+NULL	NULL	NULL	NULL	NULL
+
+query IIIIII
+TSQL $$SELECT COUNT(*), COUNT(a), SUM(a), COUNT(b), SUM(LEN(b)), MAX(b) FROM (SELECT CHARINDEX('7', s, n) AS a, STUFF(s, n, 2, '--') AS b FROM (SELECT CASE WHEN range % 5 > 0 THEN CAST(range AS varchar(10)) END AS s, range % 4 AS n FROM range(10000)) q) r$$
+----
+10000	8000	6625	5978	23494	99--
+
+statement ok
+CREATE TABLE nocase (s VARCHAR COLLATE NOCASE);
+
+statement ok
+INSERT INTO nocase VALUES ('BANANA');
+
+query I
+TSQL $$SELECT CHARINDEX('a', s, CHARINDEX('n', s)) FROM nocase$$
+----
+4
+
+# a level more is not twice or three times the query
+query I
+SELECT length(tsql_transpile('SELECT ' || repeat('CHARINDEX(''a'', s, ', 400) || '1' || repeat(')', 400) || ' AS x FROM t')) < 20000
+----
+true
+
+query I
+SELECT length(tsql_transpile('SELECT ' || repeat('STUFF(', 400) || 's' || repeat(', 1, 1, ''b'')', 400) || ' AS x FROM t')) < 20000
+----
+true
+
+# the digits that the dialect writes are a constant, whoever else calls it
+foreach digits 0 -5 i random()::INTEGER
+
+statement error
+SELECT tsql_divide(1.5, i, ${digits}) FROM (SELECT 2 AS i) q
+----
+Binder Error: tsql_divide: the digits of a number must be a constant above 0
+
+endloop
+
+# 39 digits fit in a hugeint and in no decimal
+statement error
+TSQL 'SELECT CAST(1.5 AS decimal(9,2)) / 100000000000000000000000000000000000000 AS x'
+----
+Conversion Error: Could not cast value
+
+# what is no decimal is taken for one without a scale
+query II
+SELECT tsql_divide_decimal(7, 2, 0.0), tsql_average_decimal(7, 2, 1000000)
+----
+3.5	3.500000
+
+statement error
+TSQL 'SELECT x FROM (SELECT 1 AS x) q ORDER BY tsql_text()'
+----
+Binder Error

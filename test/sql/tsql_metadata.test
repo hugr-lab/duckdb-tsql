@@ -201,9 +201,26 @@ TSQL 'EXEC sys.sp_getschemalock NULL, NULL, N''not a name'''
 syntax error
 
 statement error
-TSQL 'EXEC sys.sp_getschemalock NULL, NULL, 1 + 1'
+TSQL 'EXEC sys.sp_getschemalock NULL, NULL, @t' (t := 'x')
 ----
 as a literal
+
+# as in SQL Server, an argument is a constant or a variable: no query runs for it
+foreach argument (SELECT('t')) lower('T') 1+1 -@t a.b
+
+statement error
+TSQL $$EXEC sys.sp_columns_100_rowset {argument}$$ (t := 1)
+----
+Incorrect syntax near
+
+endloop
+
+foreach argument NULL N't' 't' -1 1.5 0x41 @t [t] @@VERSION
+
+statement ok
+SELECT tsql_transpile($$EXEC sys.sp_columns_100_rowset {argument}$$)
+
+endloop
 
 query I
 TSQL 'EXEC sys.sp_releaseschemalock 1'
@@ -324,3 +341,12 @@ query TTT
 TSQL 'SELECT collationname(0x0904002600), collationname(0x01), COLLATIONNAME(NULL)'
 ----
 Latin1_General_100_BIN2_UTF8	NULL	NULL
+
+# a type of a fixed length, in any case: told as the one that varies, and the database lives on
+query III
+SELECT name, tsql_wire_type(name).data_type, tsql_wire_type(name).bytes
+FROM (VALUES ('tsql_char(5)'), ('Tsql_nchar(5)'), ('tsql_binary(5)')) t(name)
+----
+tsql_char(5)	129	5
+Tsql_nchar(5)	130	10
+tsql_binary(5)	128	5

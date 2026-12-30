@@ -204,6 +204,17 @@ void Failing(ExtensionLoader &loader, ScalarFunction function) {
 
 } // namespace
 
+void TsqlResolveDecimals(ResolveScalarFunctionTypesInput &input) {
+	auto &arguments = input.GetBoundFunction().GetArguments();
+	for (idx_t i = 0; i < arguments.size(); i++) {
+		if (arguments[i].id() == LogicalTypeId::DECIMAL) {
+			auto &given = input.GetArgumentType(i);
+			arguments[i] = LogicalType::DECIMAL(
+			    DECIMAL_WIDTH, given.id() == LogicalTypeId::DECIMAL ? DecimalType::GetScale(given) : uint8_t(0));
+		}
+	}
+}
+
 void RegisterTsqlAggregates(ExtensionLoader &loader) {
 	Failing(loader, ScalarFunction("tsql_count", {LogicalType::BIGINT}, LogicalType::INTEGER,
 	                               NarrowFunction<int64_t, int32_t>));
@@ -215,9 +226,10 @@ void RegisterTsqlAggregates(ExtensionLoader &loader) {
 	                               LogicalType::INTEGER, AverageFunction<int32_t>));
 	Failing(loader, ScalarFunction("tsql_average_bigint", {LogicalType::HUGEINT, LogicalType::BIGINT},
 	                               LogicalType::BIGINT, AverageFunction<int64_t>));
-	Failing(loader,
-	        ScalarFunction("tsql_average_decimal", {LogicalTypeId::DECIMAL, LogicalType::BIGINT, LogicalType::HUGEINT},
-	                       LogicalTypeId::DECIMAL, DecimalAverageFunction, BindDecimalAverage));
+	ScalarFunction average("tsql_average_decimal", {LogicalTypeId::DECIMAL, LogicalType::BIGINT, LogicalType::HUGEINT},
+	                       LogicalTypeId::DECIMAL, DecimalAverageFunction, BindDecimalAverage);
+	average.SetResolveTypesCallback(TsqlResolveDecimals);
+	Failing(loader, std::move(average));
 	Replaced(loader, "tsql_sum", 2, BindSum);
 	Replaced(loader, "tsql_avg", 3, BindAverage);
 	Replaced(loader, "tsql_order", 1, BindOrder);

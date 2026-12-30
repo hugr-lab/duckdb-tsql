@@ -324,6 +324,11 @@ void TdsChannel::Read(data_ptr_t buffer, idx_t size) {
 			if (count <= 0) {
 				error = SSL_get_error(tls.get(), count);
 			}
+			// what TLS answered by itself goes with the next answer. A client that never waits for one would let it
+			// grow
+			if (outgoing.Size() > HANDSHAKE_PAYLOAD) {
+				throw TdsDisconnect("the client asks TLS for too much");
+			}
 		}
 		if (count > 0) {
 			buffer += count;

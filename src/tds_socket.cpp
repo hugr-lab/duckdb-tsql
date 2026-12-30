@@ -40,6 +40,13 @@ namespace {
 //! How long a wait lasts before it looks whether it is still wanted
 constexpr int POLL_MILLISECONDS = 1000;
 
+//! The other side's end, also behind bytes that nobody has read. Elsewhere POLLHUP says so
+#ifdef POLLRDHUP
+constexpr decltype(pollfd::events) POLL_LEFT = POLLRDHUP;
+#else
+constexpr decltype(pollfd::events) POLL_LEFT = 0;
+#endif
+
 #ifdef _WIN32
 using native_t = SOCKET;
 using length_t = int;
@@ -216,6 +223,27 @@ uint8_t TdsSocket::Peek() {
 	}
 }
 
+bool TdsSocket::HasNews() const {
+	pollfd descriptor {};
+	descriptor.fd = Native(handle);
+	descriptor.events = POLLIN;
+	return Poll(descriptor, 0) != 0;
+}
+
+bool TdsSocket::Left() const {
+	pollfd descriptor {};
+	descriptor.fd = Native(handle);
+	descriptor.events = POLLIN | POLL_LEFT;
+	if (Poll(descriptor, 0) <= 0) {
+		return false;
+	}
+	if (descriptor.revents & (POLLHUP | POLLERR | POLL_LEFT)) {
+		return true;
+	}
+	char byte;
+	return recv(Native(handle), &byte, 1, MSG_PEEK) == 0;
+}
+
 int64_t TdsReading::Now() {
 	return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch())
 	    .count();
@@ -320,6 +348,13 @@ TdsListener::TdsListener(const string &host, uint16_t port_p) : handle(0), port(
 
 TdsListener::~TdsListener() {
 	CloseNative(Native(handle));
+}
+
+bool TdsListener::HasNext() const {
+	pollfd descriptor {};
+	descriptor.fd = Native(handle);
+	descriptor.events = POLLIN;
+	return Poll(descriptor, 0) > 0;
 }
 
 unique_ptr<TdsSocket> TdsListener::Accept(idx_t milliseconds) {

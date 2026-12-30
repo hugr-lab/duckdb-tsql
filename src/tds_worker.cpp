@@ -76,6 +76,10 @@ SqlServerError MapError(const ErrorData &error, StatementType statement) {
 		if (extra("error_subtype") == "COLUMN_NOT_FOUND") {
 			return {207, 16};
 		}
+		if (StringUtil::StartsWith(error.RawMessage(), "Cannot perform an aggregate function on an expression") ||
+		    StringUtil::StartsWith(error.RawMessage(), "aggregate function calls cannot be nested")) {
+			return {130, 15};
+		}
 		break;
 	case ExceptionType::CATALOG:
 		if (statement == StatementType::SET_STATEMENT) {
@@ -392,9 +396,7 @@ public:
 	explicit Entered(TdsWorker &worker_p) : worker(worker_p) {
 	}
 	~Entered() {
-		if (worker.own && worker.own->InTransaction()) {
-			worker.own.reset();
-		}
+		worker.session.EndOwnTransaction(worker);
 		worker.session.Leave(worker);
 	}
 
@@ -411,8 +413,7 @@ TdsDuckConnection &TdsWorker::Own() {
 		if (!own) {
 			own = session.ConnectBeside();
 		}
-		lock_guard<mutex> guard(session.lock);
-		TdsEnvironment(session.shared->Context()).Apply(own->Context());
+		session.CopyEnvironment(*this, own->Context());
 		own_ready = true;
 	}
 	return *own;
@@ -488,7 +489,12 @@ TdsWorker::Done TdsWorker::RunInSession(TdsRequest &request, TdsAnswer &answer) 
 	// a linked server appends it to the call before
 	bool calls_reset = false;
 	for (auto &call : request.calls) {
-		call.ReadName(session.grammars);
+		if (!answer.Cancelled()) {
+			call.ReadName(session.grammars);
+		} else {
+			// nothing runs any more, but for a reset
+			call.system_procedure = TdsCall::SystemProcedure(call.procedure);
+		}
 		calls_reset = calls_reset || call.system_procedure == RESET_PROCEDURE;
 	}
 	const bool resets = request.reset || calls_reset;
@@ -504,6 +510,7 @@ TdsWorker::Done TdsWorker::RunInSession(TdsRequest &request, TdsAnswer &answer) 
 	Exclusive only_this(*this, calls_reset);
 	own_ready = false;
 	descriptor = 0;
+	scope = nullptr;
 	TdsPlatformUse use(session.platform, used);
 	Place place {*this, answer.ticket};
 	Done done;
@@ -769,41 +776,40 @@ class TdsWorker::CallScope {
 public:
 	CallScope(TdsWorker &worker_p, TdsAnswer &answer_p, bool sets)
 	    : worker(worker_p), answer(answer_p), outer(worker_p.scope) {
+		if (sets) {
+			Place place(worker, answer);
+			if (place.duck) {
+				loan = unique_ptr<TdsLoan>(
+				    new TdsLoan {worker, TdsEnvironment(place.duck->Context()), worker.session.Database()});
+				if (place.IsShared()) {
+					worker.session.Lend(*loan);
+					is_lent = true;
+				}
+			}
+		}
+		// last: a constructor that throws has no destructor to take it back
 		worker.scope = this;
-		if (!sets) {
-			return;
-		}
-		Place place(worker, answer);
-		if (place.duck) {
-			environment = make_uniq<TdsEnvironment>(place.duck->Context());
-			database = worker.session.Database();
-		}
 	}
 	~CallScope() {
 		worker.scope = outer;
-		if (tables.empty() && !environment) {
+		if (tables.empty() && !loan) {
 			return;
 		}
 		// a cancelled call ends too
 		const bool shares = worker.mars && worker.descriptor != 0;
-		if (shares && !worker.session.TakeTurn(
-		                  worker, [] { return false; }, [&] { return answer.Over(); })) {
-			return;
+		const bool ends = !shares || worker.session.TakeTurn(
+		                                 worker, [] { return false; }, [&] { return answer.Over(); });
+		if (ends) {
+			End(shares);
 		}
-		try {
-			auto &duck = worker.mars && !shares ? worker.Own() : *worker.session.shared;
-			for (idx_t i = tables.size(); i > 0 && !duck.Doomed(); i--) {
-				TdsInternal internal(duck);
-				duck.connection->Query("DROP TABLE IF EXISTS " + tables[i - 1]);
+		if (is_lent) {
+			try {
+				worker.session.TakeBack(*loan, !shares || worker.LostTransaction());
+			} catch (std::exception &) {
+				// the database is gone
 			}
-			if (environment) {
-				environment->Apply(duck.Context());
-				worker.session.ReturnTo(database, duck);
-			}
-		} catch (std::exception &) {
-			// the database is gone
 		}
-		if (shares) {
+		if (ends && shares) {
 			worker.session.EndTurn();
 		}
 	}
@@ -812,11 +818,33 @@ public:
 	vector<string> tables;
 
 private:
+	void End(bool shares) {
+		if (shares && worker.LostTransaction()) {
+			// the tables went with it, and the environment goes back to a connection that is nobody's now
+			return;
+		}
+		try {
+			auto &duck = worker.mars && !shares ? worker.Own() : *worker.session.shared;
+			for (idx_t i = tables.size(); i > 0 && !duck.Doomed(); i--) {
+				TdsInternal internal(duck);
+				duck.connection->Query("DROP TABLE IF EXISTS " + tables[i - 1]);
+			}
+			if (loan && (!shares || !is_lent || worker.session.IsLast(*loan))) {
+				const auto found = worker.session.Found(*loan);
+				found.environment.Apply(duck.Context());
+				worker.session.ReturnTo(found.database, duck);
+			}
+		} catch (std::exception &) {
+			// the database is gone
+		}
+	}
+
+private:
 	TdsWorker &worker;
 	TdsAnswer &answer;
 	const optional_ptr<CallScope> outer;
-	unique_ptr<TdsEnvironment> environment;
-	string database;
+	unique_ptr<TdsLoan> loan;
+	bool is_lent = false;
 };
 
 TdsWorker::Done TdsWorker::Statements(const string &text, const vector<parser::TsqlVariable> &variables,
@@ -839,8 +867,9 @@ TdsWorker::Done TdsWorker::Statements(const string &text, const vector<parser::T
 		                            written.size());
 	}
 	bool sets = false;
+	DeclaredVariables declared(variables);
 	for (idx_t i = 0; i < statements.size(); i++) {
-		CheckDeclared(*statements[i], variables);
+		declared.Check(*statements[i]);
 		sets = sets || written[i].type == StatementType::SET_STATEMENT;
 	}
 	unique_ptr<CallScope> scope_of_text;
@@ -864,8 +893,7 @@ TdsWorker::Done TdsWorker::Statements(const string &text, const vector<parser::T
 			WithText(text, [&] { done = Statement(std::move(statements[i]), written[i], values, answer); });
 			done.token = token;
 		}
-		// SET and USE may be done twice
-		answer.ticket->worked = answer.ticket->worked || written[i].type != StatementType::SET_STATEMENT;
+		answer.ticket->worked = answer.ticket->worked || written[i].Works();
 		if (LostTransaction()) {
 			break;
 		}
@@ -896,17 +924,17 @@ TdsWorker::Done TdsWorker::Statement(unique_ptr<SQLStatement> statement, const T
 			return Done {0, CommandOf(type), 0};
 		}
 		vector<parser::TsqlVariable> variables;
-		for (auto &value : values) {
+		for (auto &value : UsedValues(statement->named_param_map, values)) {
 			variables.push_back({value.first.GetIdentifierName(), value.second.GetValue().type(), {}});
 		}
-		DescribeVariables(*statement, variables);
+		DeclaredVariables(variables).Describe(*statement);
 		return FormatOnly(duck, std::move(statement), answer);
 	}
 	auto database_before = !uses ? string() : session.platform ? session.Database() : duck.Database();
 	const bool begins_implicitly = BeginsImplicitly(*statement);
 	auto table = scope ? TemporaryTable(*statement) : string();
 	auto done = Execute(
-	    place, type, begins_implicitly,
+	    place, type, begins_implicitly, written.Works(),
 	    [&](Connection &connection) {
 		    auto used = UsedValues(statement->named_param_map, values);
 		    const QueryParameters parameters(duck.format);
@@ -930,16 +958,16 @@ TdsWorker::Done TdsWorker::Statement(unique_ptr<SQLStatement> statement, const T
 	return done;
 }
 
-TdsWorker::Done TdsWorker::Execute(Place &place, StatementType type, bool begins_implicitly, const submit_t &submit,
-                                   TdsAnswer &answer) {
+TdsWorker::Done TdsWorker::Execute(Place &place, StatementType type, bool begins_implicitly, bool works,
+                                   const submit_t &submit, TdsAnswer &answer) {
 	auto &duck = *place.duck;
 	CheckDoomed(duck);
 	if (begins_implicitly && !duck.InTransaction() && OptionIsOn(duck.Context(), "implicit_transactions")) {
 		Begin(duck, string(), 1, answer);
 	}
 	Running query(*this, *duck.connection);
-	// SET and USE wait for nobody. A request without a place has no ticket here
-	TdsPlatformRun run(session.platform, duck.Context(), type == StatementType::SET_STATEMENT ? nullptr : Queued());
+	// SET and USE wait for nobody, unless SET runs a query. A request without a place has no ticket here
+	TdsPlatformRun run(session.platform, duck.Context(), works ? Queued() : nullptr);
 	auto result = submit(*duck.connection);
 	// an interrupt before the query began was forgotten when it began
 	if (answer.Cancelled()) {
@@ -998,33 +1026,72 @@ TdsWorker::Done TdsWorker::Rows(Place &place, Running &query, TdsPlatformRun &ru
 	answer.ticket->HoldsRowsIn(place_memory);
 	TdsRowStream encoder(reader.types, reader.names, utf8);
 	encoder.WriteHeader(answer.tokens.bytes);
+	// the chunk itself, or a part of it
+	auto rows_of = [](DataChunk &chunk, idx_t from, idx_t count, DataChunk &part) -> DataChunk & {
+		if (count == chunk.size()) {
+			return chunk;
+		}
+		part.InitializeEmpty(chunk.GetTypes());
+		SelectionVector rows(count);
+		for (idx_t i = 0; i < count; i++) {
+			rows.set_index(i, from + i);
+		}
+		part.Slice(chunk, rows, count);
+		return part;
+	};
+	//! `known`: what all of it takes, when it is one piece
+	auto write = [&](DataChunk &converted, optional_idx known) {
+		TdsRowPiece rows;
+		rows.count = converted.size();
+		rows.bytes = known.IsValid() ? known.GetIndex() : 0;
+		if (!known.IsValid()) {
+			encoder.Measure(converted);
+		}
+		for (idx_t from = 0; from < converted.size() && !answer.Cancelled();) {
+			if (!known.IsValid()) {
+				rows = encoder.RowsThatFit(from, answer.PieceSize());
+			}
+			answer.Reserve(buffers, rows.bytes, rows.oversized);
+			DataChunk part;
+			encoder.WriteConverted(rows_of(converted, from, rows.count, part), answer.tokens.bytes);
+			from += rows.count;
+			done.rows += rows.count;
+			answer.ticket->CountRows(rows.count);
+			answer.Flush();
+		}
+	};
 	while (!answer.Cancelled()) {
 		auto chunk = reader.Fetch();
 		if (!chunk || chunk->size() == 0) {
 			break;
 		}
-		auto size = chunk->size();
-		encoder.Measure(*chunk);
-		for (idx_t from = 0; from < size && !answer.Cancelled();) {
-			const auto rows = encoder.RowsThatFit(from, answer.PieceSize());
-			const auto count = rows.count;
-			answer.Reserve(buffers, rows.bytes, rows.oversized);
-			if (count == size) {
-				encoder.WriteRows(*chunk, answer.tokens.bytes, place_memory->counted);
-			} else {
-				DataChunk piece;
-				piece.InitializeEmpty(reader.types);
-				SelectionVector rows_of_piece(count);
-				for (idx_t i = 0; i < count; i++) {
-					rows_of_piece.set_index(i, from + i);
-				}
-				piece.Slice(*chunk, rows_of_piece, count);
-				encoder.WriteRows(piece, answer.tokens.bytes, place_memory->counted);
+		if (!encoder.Converts()) {
+			write(*chunk, optional_idx());
+			continue;
+		}
+		encoder.MeasureTexts(*chunk);
+		for (idx_t from = 0; from < chunk->size() && !answer.Cancelled();) {
+			TdsRowPiece rows;
+			rows.count = chunk->size();
+			if (encoder.MakesText()) {
+				rows = encoder.TextsThatFit(from, answer.PieceSize());
 			}
-			from += count;
-			done.rows += count;
-			answer.ticket->CountRows(count);
-			answer.Flush();
+			DataChunk part;
+			DataChunk converted;
+			auto convert = [&] {
+				encoder.Convert(rows_of(*chunk, from, rows.count, part), converted, place_memory->counted);
+			};
+			if (rows.oversized) {
+				WithRoom(place_memory, buffers, rows.bytes, convert);
+			} else {
+				convert();
+			}
+			auto known = encoder.EncodedTexts(rows);
+			if (known.IsValid() && known.GetIndex() > answer.PieceSize()) {
+				known = optional_idx();
+			}
+			write(converted, known);
+			from += rows.count;
 		}
 	}
 	reader.Close();
@@ -1056,18 +1123,29 @@ void TdsWorker::Begin(TdsDuckConnection &duck, const string &name, idx_t levels,
 void TdsWorker::Ended(TdsDuckConnection &duck, uint8_t change, TdsAnswer &answer) {
 	auto &state = *duck.state;
 	uint64_t ended = state.descriptor;
-	state.transactions = 0;
-	state.descriptor = 0;
-	state.transaction_name.clear();
+	auto forget = [&] {
+		state.transactions = 0;
+		state.descriptor = 0;
+		state.transaction_name.clear();
+	};
 	if (&duck != session.shared.get()) {
+		forget();
 		return;
 	}
 	descriptor = 0;
 	answer.tokens.WriteEnvironmentChange(change, TdsBytes(), DescriptorBytes(ended));
-	if (session.renew_after_rollback && change == ENVIRONMENT_ROLLBACK) {
-		session.RenewTemporary();
+	const bool renews = session.renew_after_rollback && change == ENVIRONMENT_ROLLBACK;
+	if (renews) {
+		try {
+			// before the descriptor goes: from then on other sessions use connections of their own again
+			session.RenewTemporary();
+		} catch (std::exception &) {
+			forget();
+			throw;
+		}
 	}
 	session.renew_after_rollback = false;
+	forget();
 }
 
 void TdsWorker::Commit(TdsDuckConnection &duck, TdsAnswer &answer, optional_ptr<const SQLStatement> written) {
@@ -1102,7 +1180,7 @@ void TdsWorker::Commit(TdsDuckConnection &duck, TdsAnswer &answer, optional_ptr<
 			throw;
 		}
 		// a checkpoint after it failed. A client told of an error would run the transaction again
-		DUCKDB_LOG_WARNING(duck.Context(), string("tsql door: ") + ErrorData(ex).Message());
+		LogWarning(Logger::Get(duck.Context()), MessageOf(ex));
 	}
 	Ended(duck, ENVIRONMENT_COMMIT, answer);
 }

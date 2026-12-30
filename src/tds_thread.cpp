@@ -13,6 +13,7 @@
 
 #include "tds_thread.hpp"
 
+#include <exception>
 #include <system_error>
 
 #if defined(__MINGW32__) && defined(__GLIBCXX__)
@@ -123,6 +124,21 @@ void TdsThread::Join() {
 	(void)error;
 #endif
 	handle.reset();
+}
+
+void TdsThread::Run(const Work &work) {
+	std::exception_ptr error;
+	TdsThread thread([&] {
+		try {
+			work();
+		} catch (...) { // NOLINT: thrown again by the thread that waits
+			error = std::current_exception();
+		}
+	});
+	thread.Join();
+	if (error) {
+		std::rethrow_exception(error);
+	}
 }
 
 } // namespace door

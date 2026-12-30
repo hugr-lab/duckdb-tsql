@@ -37,6 +37,8 @@ constexpr const char *BYTE_ORDER_MARK = "\xEF\xBB\xBF";
 constexpr uint8_t TYPE_BIGVARBINARY = 0xA5;
 constexpr uint8_t TYPE_BIGVARCHAR = 0xA7;
 constexpr uint8_t TYPE_NVARCHAR = 0xE7;
+//! The sign and a number of 38 digits
+constexpr idx_t MAX_DECIMAL_SIZE = 17;
 //! The longest description of a type the door accepts: a collation, a length and the type itself take 8
 constexpr idx_t MAX_TYPE_SIZE = 16;
 
@@ -103,7 +105,52 @@ tds::ColumnMetadata ReadType(TdsReader &reader) {
 	ThrowDamaged("a parameter of an unknown type");
 }
 
-Value ReadValue(TdsReader &reader) {
+//! A client says a length twice, for the type and for the value. The decoders go by the value's, and the type gives it
+//! its place in memory
+bool HasLengthOfType(const tds::ColumnMetadata &column, idx_t size) {
+	switch (column.type_id) {
+	case tds::TDS_TYPE_INTN:
+	case tds::TDS_TYPE_BITN:
+	case tds::TDS_TYPE_FLOATN:
+	case tds::TDS_TYPE_MONEYN:
+	case tds::TDS_TYPE_DATETIMEN:
+		return size == column.max_length;
+	case tds::TDS_TYPE_UNIQUEIDENTIFIER:
+		return size == sizeof(hugeint_t);
+	case tds::TDS_TYPE_DECIMAL:
+	case tds::TDS_TYPE_NUMERIC:
+		// the sign, then as many bytes as the number needs: SQL Server takes fewer than the type has
+		return size > 1 && size <= MinValue<idx_t>(column.max_length, MAX_DECIMAL_SIZE);
+	default:
+		return true;
+	}
+}
+
+//! A client writes a time as a number, which may go beyond the day, or a date beyond the calendar of SQL Server. DuckDB
+//! ends the whole database when it writes such a time as text
+bool IsInCalendar(const Value &value) {
+	switch (value.type().id()) {
+	case LogicalTypeId::TIME: {
+		auto time = value.GetValueUnsafe<dtime_t>();
+		return time.value >= 0 && time.value < Interval::MICROS_PER_DAY;
+	}
+	case LogicalTypeId::DATE: {
+		auto date = value.GetValueUnsafe<date_t>();
+		return date >= Date::FromDate(1, 1, 1) && date <= Date::FromDate(9999, 12, 31);
+	}
+	case LogicalTypeId::TIMESTAMP:
+	case LogicalTypeId::TIMESTAMP_TZ: {
+		// an offset moves the first and the last day
+		auto time = value.GetValueUnsafe<timestamp_t>();
+		return time >= Timestamp::FromDatetime(Date::FromDate(0, 12, 31), dtime_t(0)) &&
+		       time < Timestamp::FromDatetime(Date::FromDate(10000, 1, 2), dtime_t(0));
+	}
+	default:
+		return true;
+	}
+}
+
+Value ReadValue(TdsReader &reader, const string &name, idx_t position) {
 	if (reader.Remaining() == 0) {
 		throw TdsDisconnect("a parameter without a type");
 	}
@@ -134,6 +181,14 @@ Value ReadValue(TdsReader &reader) {
 			throw TdsDisconnect("a value that ends too early");
 		}
 		reader.Skip(size);
+		if (!is_null && !HasLengthOfType(column, bytes.size())) {
+			throw TdsError(
+			    8016,
+			    StringUtil::Format("The incoming tabular data stream (TDS) remote procedure call (RPC) protocol stream "
+			                       "is incorrect. Parameter %llu (\"%s\"): Data type 0x%02X has an invalid data length "
+			                       "or metadata length.",
+			                       position, name, column.type_id));
+		}
 	}
 	column.code_page = mssql::codec::code_page::WireCodePage(column);
 	auto result_type = tds::encoding::TypeConverter::GetDuckDBType(column);
@@ -144,6 +199,13 @@ Value ReadValue(TdsReader &reader) {
 	FlatVector::SetSize(result, count_t(1));
 	tds::encoding::TypeConverter::ConvertValue(bytes, false, column, result, 0, nullptr, nullptr);
 	auto value = result.GetValue(0);
+	if (!IsInCalendar(value)) {
+		throw TdsError(8023, StringUtil::Format(
+		                         "The incoming tabular data stream (TDS) remote procedure call (RPC) protocol stream "
+		                         "is incorrect. Parameter %llu (\"%s\"): The supplied value is not a valid instance "
+		                         "of its data type. Check the source data for invalid values.",
+		                         position, name));
+	}
 	if (type == TYPE_XML && value.type().id() == LogicalTypeId::VARCHAR &&
 	    StringUtil::StartsWith(StringValue::Get(value), BYTE_ORDER_MARK)) {
 		return Value(StringValue::Get(value).substr(strlen(BYTE_ORDER_MARK)));
@@ -151,9 +213,10 @@ Value ReadValue(TdsReader &reader) {
 	return value;
 }
 
-TdsArgument ReadArgument(TdsReader &reader) {
+TdsArgument ReadArgument(TdsReader &reader, idx_t position) {
 	TdsArgument result;
 	result.name = reader.ReadText(reader.ReadByte());
+	const auto written = result.name;
 	if (StringUtil::StartsWith(result.name, "@")) {
 		result.name = result.name.substr(1);
 	}
@@ -163,11 +226,36 @@ TdsArgument ReadArgument(TdsReader &reader) {
 	}
 	result.output = status & ARGUMENT_OUTPUT;
 	result.is_default = status & ARGUMENT_DEFAULT;
-	result.value = ReadValue(reader);
+	result.value = ReadValue(reader, written, position);
 	return result;
 }
 
-TdsCall ReadCall(TdsReader &reader) {
+//! Counts what the calls of a message take while they are read
+class CallMeter {
+public:
+	CallMeter(TdsReader &reader_p, const std::function<void(idx_t bytes)> &reserve_p)
+	    : reader(reader_p), reserve(reserve_p), reserved(reader_p.Remaining()) {
+		reserve(reserved);
+	}
+
+	//! `size` bytes in a list, which grows to twice what is in it, and `more` beside it
+	void Add(idx_t size, idx_t more) {
+		used += size * 2 + more;
+		if (used > reserved) {
+			// in few steps: the pool has a lock
+			reserved = used + MaxValue(reader.Remaining(), used / 4);
+			reserve(reserved);
+		}
+	}
+
+private:
+	TdsReader &reader;
+	const std::function<void(idx_t bytes)> &reserve;
+	idx_t used = 0;
+	idx_t reserved;
+};
+
+TdsCall ReadCall(TdsReader &reader, CallMeter &meter) {
 	TdsCall result;
 	auto size = reader.ReadUInt16();
 	if (size == PROCEDURE_NUMBER) {
@@ -182,12 +270,15 @@ TdsCall ReadCall(TdsReader &reader) {
 		result.procedure = reader.ReadText(size);
 	}
 	reader.Skip(sizeof(uint16_t)); // options: recompile, no metadata
+	meter.Add(sizeof(TdsCall), result.procedure.capacity());
 	while (reader.Remaining() > 0) {
 		if (*reader.Rest() >= FIRST_SEPARATOR) {
 			reader.Skip(1);
 			break;
 		}
-		result.arguments.push_back(ReadArgument(reader));
+		result.arguments.push_back(ReadArgument(reader, result.arguments.size() + 1));
+		auto &argument = result.arguments.back();
+		meter.Add(sizeof(TdsArgument), argument.name.capacity() + TdsTextSize(argument.value));
 		if (result.arguments.size() > MAX_ARGUMENTS) {
 			throw TdsError(8003, "The incoming request has too many parameters. The server supports a maximum of 2100 "
 			                     "parameters.");
@@ -198,13 +289,23 @@ TdsCall ReadCall(TdsReader &reader) {
 
 } // namespace
 
-vector<TdsCall> TdsCall::Parse(TdsReader &reader) {
+idx_t TdsTextSize(const Value &value) {
+	if (value.IsNull() || value.type().InternalType() != PhysicalType::VARCHAR) {
+		return 0;
+	}
+	return StringValue::Get(value).capacity();
+}
+
+vector<TdsCall> TdsCall::Parse(TdsReader &reader, const std::function<void(idx_t bytes)> &reserve) {
 	vector<TdsCall> result;
 	try {
+		CallMeter meter(reader, reserve);
 		do {
-			result.push_back(ReadCall(reader));
+			result.push_back(ReadCall(reader, meter));
 		} while (reader.Remaining() > 0);
 	} catch (TdsError &) {
+		throw;
+	} catch (OutOfMemoryException &) {
 		throw;
 	} catch (TdsDisconnect &) {
 		// the packets said where the message ends, so a damaged one does not cost the connection
@@ -248,14 +349,25 @@ TdsValues BindTdsArguments(const vector<parser::TsqlVariable> &variables, const 
                            idx_t first) {
 	vector<optional_ptr<const TdsArgument>> found(variables.size());
 	bool too_many = false;
+	// most clients send the values in the order of the declarations
+	identifier_map_t<idx_t> places;
+	auto place_of = [&](const string &name, idx_t expected) {
+		if (expected < variables.size() && StringUtil::CIEquals(variables[expected].name, name)) {
+			return expected;
+		}
+		if (places.empty()) {
+			for (idx_t i = 0; i < variables.size(); i++) {
+				places.emplace(Identifier(variables[i].name), i);
+			}
+		}
+		auto entry = places.find(Identifier(name));
+		return entry == places.end() ? variables.size() : entry->second;
+	};
 	for (idx_t i = first; i < arguments.size(); i++) {
 		auto &argument = arguments[i];
 		idx_t index = i - first;
 		if (!argument.name.empty()) {
-			index = 0;
-			while (index < variables.size() && !StringUtil::CIEquals(variables[index].name, argument.name)) {
-				index++;
-			}
+			index = place_of(argument.name, index);
 		}
 		if (index >= variables.size() || found[index]) {
 			too_many = true;

@@ -33,7 +33,8 @@
 // - A platform that queues by the memory a query needs lets it wait once more, when DuckDB has planned it: in the hook
 //   ClientConfig::get_result_collector, on the thread that submits the statement. BeginRun and EndRun say which request
 //   runs on a connection. Without a run the hook must not wait: a COMMIT, SET, USE and the door's own statements have
-//   none. The hook goes by the context it is given: the door copies ClientConfig between the connections of a session.
+//   none. SET VARIABLE has one when its value is computed: anything but a constant or a parameter. The hook goes by the
+//   context it is given: the door copies ClientConfig between the connections of a session.
 // - A wait in a run looks at TdsTicket::Cancelled and ClientContext::IsInterrupted from time to time, for nothing wakes
 //   it. When either is true it ends, and the statement with it. Beside another request (BesideAnother) it does not
 //   wait, as in Admit. It holds a thread of the door and what the statement holds.
@@ -48,8 +49,10 @@
 // - Nothing here may keep the database or a ClientContext alive: the door notices by the references that a database was
 //   closed. The platform itself may be destroyed after the database, on a thread of the door.
 // - The door copies ClientConfig and the search path between the connections of one session.
+// - A connection that is opened on a thread of the door, by the platform too, cannot call tsql_serve, tsql_stop,
+//   tsql_connections or tsql_doors: they could wait for that very thread.
 //
-// Header-only. Bump the version on any change to what stands here.
+// Header-only. Bump the version on any change to the names and types here, or to what a platform has to do.
 //===----------------------------------------------------------------------===//
 
 #pragma once
@@ -197,7 +200,7 @@ public:
 	//! The queue has no place for the planned statement, which must fail now: what the hook throws counts only as that.
 	//! It ends the request, as REFUSED of Admit does, and the client gets `why`. The error is the one after which
 	//! libraries try again (40501), unless that would do something twice: after a statement of the request other than
-	//! SET, or when the transaction is lost. Only between BeginRun and EndRun, on their thread
+	//! USE and a SET without a run, or when the transaction is lost. Only between BeginRun and EndRun, on their thread
 	virtual void Refuse(const string &why) = 0;
 
 	//! What the door holds in memory for the request now

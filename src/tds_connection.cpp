@@ -51,14 +51,18 @@ string OtherGroupText(const vector<string> &groups, idx_t &told) {
 
 } // namespace
 
-TdsDoorServices::TdsDoorServices(shared_ptr<TdsReferences> references_p, shared_ptr<TdsCertificate> certificate_p)
-    : references(std::move(references_p)), certificate(std::move(certificate_p)),
+TdsDoorServices::TdsDoorServices(shared_ptr<TdsReferences> references_p, shared_ptr<TdsCertificate> certificate_p,
+                                 idx_t cores)
+    : references(std::move(references_p)), certificate(std::move(certificate_p)), password_checks(cores),
       meters(make_shared_ptr<TdsDoorMeters>(references->Memory(), certificate)) {
 }
 
-void TdsDoorServices::Log(const string &text) const {
-	if (auto instance = references->Lock()) {
-		DUCKDB_LOG_WARNING(*instance, "tsql door: " + text);
+void TdsDoorServices::Log(const string &who, const string &text) const noexcept {
+	try {
+		if (auto instance = references->Lock()) {
+			LogWarning(Logger::Get(*instance), who + ": " + text);
+		}
+	} catch (...) { // NOLINT: an entry that cannot be written is lost
 	}
 }
 
@@ -82,7 +86,7 @@ TdsConnection::TdsConnection(TdsDoorServices &services_p, unique_ptr<TdsSocket> 
       packet(services.meters->memory) {
 	address = channel.Socket().PeerAddress();
 	lane_context.log = [this](const string &text) {
-		services.Log(address + ": " + text);
+		services.Log(address, text);
 	};
 }
 
@@ -133,14 +137,24 @@ void TdsConnection::Refuse(TdsWriter &errors, const string &reason) {
 	throw TdsDisconnect(reason);
 }
 
+TdsPasswordChecks::TdsPasswordChecks(idx_t cores) : at_once(cores < 3 ? 1 : MinValue<idx_t>(cores - 1, MAX_AT_ONCE)) {
+}
+
 void TdsPasswordChecks::Begin(const TdsSocket &socket) {
 	std::unique_lock<mutex> guard(lock);
 	const auto ticket = next_ticket++;
 	waiting.insert(ticket);
 	try {
 		// without an order the first to come could wait until its deadline while later ones pass
-		while (running >= MAX_AT_ONCE || *waiting.begin() != ticket) {
-			ended.wait_for(guard, std::chrono::milliseconds(socket.NextWait()));
+		while (true) {
+			auto wait = std::chrono::milliseconds(socket.NextWait());
+			if (socket.Left()) {
+				throw TdsDisconnect("the client left");
+			}
+			if (running < at_once && *waiting.begin() == ticket) {
+				break;
+			}
+			ended.wait_for(guard, wait);
 		}
 	} catch (...) {
 		waiting.erase(ticket);
@@ -184,9 +198,9 @@ void TdsPasswordChecks::Run(const std::function<void()> &work) {
 }
 
 bool TdsPasswordChecks::HasThread() {
-	if (!stopping && threads.size() < MinValue<idx_t>(running, MAX_AT_ONCE)) {
+	if (!stopping && threads.size() < MinValue<idx_t>(running, at_once)) {
 		// before there is a thread: one that has no place in the list could not be joined
-		threads.reserve(MAX_AT_ONCE);
+		threads.reserve(at_once);
 		try {
 			threads.push_back(TdsThread([this] {
 				MarkDoorThread();
@@ -357,6 +371,7 @@ void TdsConnection::SignIn() {
 	channel.Socket().SetDeadline(services.login_timeout);
 	auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(services.login_timeout);
 	bool strict = channel.StartsWithTls();
+	silent = false;
 	if (strict) {
 		AcceptTls(false);
 	}
@@ -479,10 +494,10 @@ void TdsConnection::Serve() {
 		ReadRequests();
 	} catch (TdsDisconnect &ex) {
 		if (!signed_in && !lane_context.dead) {
-			services.Log(address + ": " + ex.what());
+			services.Log(address, ex.what());
 		}
 	} catch (std::exception &ex) {
-		services.Log(address + ": " + ErrorData(ex).Message());
+		services.Log(address, MessageOf(ex));
 	}
 	if (!signed_in) {
 		services.before_login--;
@@ -493,6 +508,10 @@ void TdsConnection::Serve() {
 			services.meters->connections--;
 		}
 		info.reset();
+	}
+	if (signed_in) {
+		// nobody reads the client any more, so nobody would end an answer that waits for it
+		channel.Socket().Kill();
 	}
 	EndLanes();
 	session.Close(stopped ? TdsSessionEnd::STOPPED : signed_in ? TdsSessionEnd::CLIENT : TdsSessionEnd::LOGIN);

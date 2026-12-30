@@ -40,20 +40,15 @@ idx_t TextOffset(PEGTransformer &transformer, const ParseResult &literal) {
 }
 
 // TsqlArgument <- TypeFuncName NamedParameterAssignment Expression
-vector<TsqlArgument> Arguments(PEGTransformer &transformer, ParseResult &parse_result) {
-	vector<TsqlArgument> result;
-	identifier_set_t names;
+TsqlArguments Arguments(PEGTransformer &transformer, ParseResult &parse_result) {
+	TsqlArguments result;
 	auto &list = PEGTransformerFactory::ExtractResultFromParens(parse_result);
 	for (auto &item : PEGTransformerFactory::ExtractParseResultsFromList(list)) {
 		auto &parts = item.get().Cast<ListParseResult>();
-		TsqlArgument argument;
-		argument.name = transformer.Transform<Identifier>(parts.GetChild(0));
-		argument.value = transformer.Transform<unique_ptr<ParsedExpression>>(parts.GetChild(2));
-		if (!names.insert(argument.name).second) {
-			throw ParserException("The variable name '@%s' has already been declared",
-			                      argument.name.GetIdentifierName());
+		auto name = transformer.Transform<Identifier>(parts.GetChild(0));
+		if (!result.emplace(name, transformer.Transform<unique_ptr<ParsedExpression>>(parts.GetChild(2))).second) {
+			throw ParserException("The variable name '@%s' has already been declared", name.GetIdentifierName());
 		}
-		result.push_back(std::move(argument));
 	}
 	return result;
 }
@@ -157,17 +152,31 @@ class GrammarCallback : public ExtensionCallback {
 public:
 	void OnConnectionOpened(ClientContext &context) override {
 		ActivateGrammar(context);
+		door::TdsInnerConnection::Note(context);
 	}
 };
 
 } // namespace
 
 string TsqlStatementOf(const string &text) {
-	string tag = "$tsql$";
-	// the end of the text may be the beginning of the tag
-	for (idx_t i = 0; (text + tag).find(tag) != text.size(); i++) {
-		tag = "$tsql" + to_string(i) + "$";
+	const string word = "$tsql";
+	// what may not stand between $tsql and $. The end of the text may be the beginning of the tag: its $ ends one too
+	unordered_set<string> taken;
+	for (auto at = text.find(word); at != string::npos; at = text.find(word, at)) {
+		at += word.size();
+		auto end = at;
+		while (end < text.size() && StringUtil::CharacterIsDigit(text[end])) {
+			end++;
+		}
+		if (end == text.size() || text[end] == '$') {
+			taken.insert(text.substr(at, end - at));
+		}
 	}
+	string number;
+	for (idx_t i = 0; taken.count(number); i++) {
+		number = to_string(i);
+	}
+	const auto tag = word + number + "$";
 	return "TSQL " + tag + text + tag;
 }
 

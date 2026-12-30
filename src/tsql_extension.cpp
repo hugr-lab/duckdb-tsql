@@ -1,7 +1,9 @@
 #include "tds_door.hpp"
 #include "tds_session.hpp"
+#include "tds_thread.hpp"
 #include "tsql_aggregate.hpp"
 #include "tsql_convert.hpp"
+#include "tsql_depth.hpp"
 #include "tsql_dialect.hpp"
 #include "tsql_embedding.hpp"
 #ifndef TSQL_EMBEDDED
@@ -26,6 +28,8 @@
 #include "duckdb/main/extension_callback_manager.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
 
+#include <openssl/crypto.h>
+
 namespace duckdb {
 namespace tsql {
 
@@ -38,18 +42,21 @@ namespace {
 //! tsql_transpile(batch): the DuckDB SQL a T-SQL batch parses into
 void TsqlTranspileFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	auto &context = state.GetContext();
-	UnaryExecutor::Execute<string_t, string_t>(args.data[0], result, args.size(), [&](string_t batch) {
-		auto statements = parser::TsqlParse(context, batch.GetString());
-		string text;
-		for (auto &statement : statements) {
-			if (!text.empty()) {
-				// SET and CALL bring their own
-				StringUtil::RTrim(text, ";");
-				text += ";\n";
+	// DuckDB's own threads have a small stack on macOS: TSQL <literal> is never read on one of them, and this may be
+	door::TdsThread::Run([&] {
+		UnaryExecutor::Execute<string_t, string_t>(args.data[0], result, args.size(), [&](string_t batch) {
+			auto statements = parser::TsqlParse(context, batch.GetString());
+			string text;
+			for (auto &statement : statements) {
+				if (!text.empty()) {
+					// SET and CALL bring their own
+					StringUtil::RTrim(text, ";");
+					text += ";\n";
+				}
+				text += statement->ToString();
 			}
-			text += statement->ToString();
-		}
-		return StringVector::AddString(result, text);
+			return StringVector::AddString(result, text);
+		});
 	});
 }
 
@@ -147,13 +154,23 @@ void CheckNotLoaded(DatabaseInstance &db) {
 	}
 }
 
+//! The configuration file of OpenSSL is a path of the machine that built it, or OPENSSL_CONF: it could load a library
+//! into the process or take algorithms away. Nothing to do where another user of the same OpenSSL was first
+void IgnoreOpensslConfiguration() {
+	if (OPENSSL_init_crypto(OPENSSL_INIT_NO_LOAD_CONFIG, nullptr) != 1) {
+		throw IOException("tsql: OpenSSL does not start");
+	}
+}
+
 void Register(ExtensionLoader &loader) {
+	IgnoreOpensslConfiguration();
 	auto &config = DBConfig::GetConfig(loader.GetDatabaseInstance());
 	UseAllocatorOf(config);
 	DialectExtension::Register(config, make_shared_ptr<parser::TsqlDialect>());
 	DialectExtension::Register(
 	    config, make_shared_ptr<parser::TsqlDialect>(parser::TsqlDialect::NAME_QUOTED_IDENTIFIER_OFF, false));
 	DialectExtension::Register(config, make_shared_ptr<parser::TsqlDeclarationsDialect>());
+	DialectExtension::Register(config, make_shared_ptr<parser::TsqlQuackDialect>());
 
 	parser::RegisterTsqlStatement(loader);
 

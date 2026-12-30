@@ -416,7 +416,7 @@ void TdsLane::Work() {
 	} catch (TdsDisconnect &) {
 		context.channel.Socket().Kill();
 	} catch (std::exception &ex) {
-		context.log(ErrorData(ex).Message());
+		context.log(MessageOf(ex));
 		context.channel.Socket().Kill();
 	}
 	lock_guard<mutex> guard(lock);
@@ -505,10 +505,9 @@ TdsRequest TdsLane::ParseRequest(Message &message) {
 		request.transaction = TdsTransactionRequest::Parse(reader);
 		break;
 	default:
-		// their values, which are copies
-		references.Reserve(request.charge, reader.Remaining(), context.packet_size);
 		try {
-			request.calls = TdsCall::Parse(reader);
+			request.calls = TdsCall::Parse(
+			    reader, [&](idx_t bytes) { references.Reserve(request.charge, bytes, context.packet_size); });
 			request.kind = TdsRequest::Kind::CALLS;
 		} catch (TdsError &ex) {
 			request.error = ex.number;

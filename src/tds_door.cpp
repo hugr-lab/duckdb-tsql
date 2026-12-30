@@ -11,6 +11,7 @@
 #include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/main/extension_helper.hpp"
 #include "duckdb/main/settings.hpp"
+#include "duckdb/parser/parser_options.hpp"
 #include "duckdb/storage/object_cache.hpp"
 
 #include <algorithm>
@@ -28,12 +29,14 @@ namespace {
 
 const char *const MAX_CONNECTIONS_SETTING = "tsql_max_connections";
 const char *const LOGIN_TIMEOUT_SETTING = "tsql_login_timeout";
+const char *const MAX_LOGINS_SETTING = "tsql_max_logins";
+const char *const ADDRESS_LOGINS_SETTING = "tsql_max_logins_per_address";
 const char *const TOKEN_TIMEOUT_SETTING = "tsql_token_timeout";
 const char *const ANSWER_PIECE_SETTING = "tsql_answer_piece_size";
 const char *const SEND_BUFFER_SETTING = "tsql_send_buffer_size";
 const char *const CERTIFICATE_REFRESH_SETTING = "tsql_certificate_refresh";
 const char *const MAX_REQUEST_SETTING = "tsql_max_request_size";
-constexpr idx_t MAX_BEFORE_LOGIN = 100;
+//! How soon it looks again whether there is a place for a client to sign in
 constexpr idx_t BUSY_MILLISECONDS = 5;
 //! How often a door looks whether it should stop
 constexpr idx_t ACCEPT_MILLISECONDS = 200;
@@ -47,9 +50,11 @@ class TdsDoor : public enable_shared_from_this<TdsDoor> {
 public:
 	TdsDoor(shared_ptr<TdsReferences> references, shared_ptr<TdsCertificate> certificate,
 	        shared_ptr<TdsPlatform> platform, const string &host, uint16_t port, idx_t max_connections_p,
-	        idx_t login_timeout, idx_t token_timeout, const TdsSizes &sizes)
-	    : services(std::move(references), std::move(certificate)), listener(make_uniq<TdsListener>(host, port)),
-	      port(listener->Port()), max_connections(max_connections_p) {
+	        idx_t max_logins_p, idx_t max_logins_per_address_p, idx_t login_timeout, idx_t token_timeout,
+	        const TdsSizes &sizes, idx_t cores)
+	    : services(std::move(references), std::move(certificate), cores), listener(make_uniq<TdsListener>(host, port)),
+	      port(listener->Port()), max_connections(max_connections_p), max_logins(max_logins_p),
+	      max_logins_per_address(max_logins_per_address_p) {
 		services.login_timeout = login_timeout;
 		services.token_timeout = token_timeout;
 		services.max_without_token = MaxValue<idx_t>(max_connections / 2, 1);
@@ -67,8 +72,8 @@ public:
 	void Follow(TdsCertificateFollower::source_t source, const TdsPemPair &served, std::chrono::seconds interval) {
 		// the door joins the thread, so it outlives what this holds
 		auto report = [this](TdsPairFault fault) {
-			services.Log(services.meters->address +
-			             ": the renewed certificate is not taken, the old one stays: " + TdsFaultWord(fault));
+			services.Log(services.meters->address,
+			             string("the renewed certificate is not taken, the old one stays: ") + TdsFaultWord(fault));
 		};
 		follower = make_uniq<TdsCertificateFollower>(services.certificate, std::move(source), std::move(report), served,
 		                                             interval);
@@ -146,12 +151,12 @@ private:
 			}
 			RemoveLeft();
 			CheckPlatform();
-			if (services.before_login >= MAX_BEFORE_LOGIN) {
-				// the next ones wait in the listener's queue: a pool that opens again is no attack
-				std::this_thread::sleep_for(std::chrono::milliseconds(BUSY_MILLISECONDS));
-				continue;
-			}
 			try {
+				if (services.before_login >= max_logins && !(listener->HasNext() && MakeRoom())) {
+					// the next ones wait in the listener's queue: a pool that opens again is no attack
+					std::this_thread::sleep_for(std::chrono::milliseconds(BUSY_MILLISECONDS));
+					continue;
+				}
 				if (auto socket = listener->Accept(ACCEPT_MILLISECONDS)) {
 					Admit(std::move(socket));
 				}
@@ -212,14 +217,54 @@ private:
 		}
 	}
 
+	//! Sends away the one that has said nothing for the longest time, of this address if there is one. A client begins
+	//! at once, so one that has just come is left alone. False when there is none
+	bool MakeRoom(const string &address = string()) {
+		auto moment = std::chrono::steady_clock::now() - std::chrono::milliseconds(ACCEPT_MILLISECONDS);
+		// in the order they came
+		for (auto entry = clients.begin(); entry != clients.end(); ++entry) {
+			auto &client = **entry;
+			if (client.left || !client.connection->SilentSince(moment) ||
+			    (!address.empty() && client.connection->Address() != address)) {
+				continue;
+			}
+			client.connection->Kill();
+			// it only waits for a byte, so this is quick; its place is free then
+			client.thread.Join();
+			const auto who = client.connection->Address();
+			{
+				lock_guard<mutex> guard(clients_lock);
+				clients.erase(entry);
+			}
+			services.Log(who, "sent nothing and made room for another client");
+			return true;
+		}
+		return false;
+	}
+
+	//! Whether one more client of the address may sign in
+	bool HasShare(const string &address) {
+		idx_t count = 0;
+		for (auto &client : clients) {
+			auto &connection = *client->connection;
+			count += !client->left && !connection.SignedIn() && connection.Address() == address;
+		}
+		return count < max_logins_per_address;
+	}
+
 	void Admit(unique_ptr<TdsSocket> socket) {
 		// somebody may have left while the door waited for this one
 		RemoveLeft();
-		if (clients.size() >= max_connections) {
+		if (clients.size() >= max_connections && !MakeRoom()) {
 			return;
 		}
 		auto client = make_uniq<Client>();
 		client->connection = make_uniq<TdsConnection>(services, std::move(socket));
+		auto &address = client->connection->Address();
+		if (max_logins_per_address > 0 && !HasShare(address) && !MakeRoom(address)) {
+			services.Log(address, "too many clients of this address sign in at once");
+			return;
+		}
 		auto &entry = *client;
 		services.before_login++;
 		try {
@@ -245,6 +290,10 @@ private:
 	bool platform_knows = false;
 	const uint16_t port;
 	const idx_t max_connections;
+	//! How many may be before their login
+	const idx_t max_logins;
+	//! 0: as many as there are places
+	const idx_t max_logins_per_address;
 	//! For the listening thread to change the list and for others to read it
 	mutex clients_lock;
 	//! Changed by the listening thread alone
@@ -280,7 +329,12 @@ struct ProcessDoors {
 		doors.push_back(door);
 #ifndef _WIN32
 		// after OpenSSL's own handler, so this one runs before it. On Windows the other threads are gone by then
-		static const int REGISTERED = std::atexit([] { Get().StopAll(); });
+		static const int REGISTERED = [] {
+			// DuckDB keeps its grammar in a static object, made when it is first needed: now, not by a request of the
+			// door, or it would be destroyed before the door stops
+			ParserOptions::Builtin();
+			return std::atexit([] { Get().StopAll(); });
+		}();
 		(void)REGISTERED;
 #endif
 	}
@@ -410,7 +464,7 @@ string FixedPath(ClientContext &context, const string &path) {
 
 void CheckOutsideDoor(ClientContext &context, const char *function) {
 	// a door that waits for its own request to end would wait for ever
-	if (TdsConnectionState::Get(context)) {
+	if (TdsConnectionState::Get(context) || TdsInnerConnection::Is(context)) {
 		throw PermissionException("%s cannot be called through a door", function);
 	}
 }
@@ -552,8 +606,10 @@ void ServeFunction(ClientContext &context, TableFunctionInput &input, DataChunk 
 	sizes.max_request = DoorSize(context, MAX_REQUEST_SETTING);
 	auto door = make_shared_ptr<TdsDoor>(
 	    doors->references, make_shared_ptr<TdsCertificate>(std::move(tls)), std::move(platform), address.host,
-	    address.port, DoorSetting(context, MAX_CONNECTIONS_SETTING), DoorSetting(context, LOGIN_TIMEOUT_SETTING),
-	    DoorSetting(context, TOKEN_TIMEOUT_SETTING), sizes);
+	    address.port, DoorSetting(context, MAX_CONNECTIONS_SETTING), DoorSetting(context, MAX_LOGINS_SETTING),
+	    DoorSetting(context, ADDRESS_LOGINS_SETTING), DoorSetting(context, LOGIN_TIMEOUT_SETTING),
+	    DoorSetting(context, TOKEN_TIMEOUT_SETTING), sizes,
+	    DBConfig::GetSystemMaxThreads(FileSystem::GetFileSystem(context)));
 	address.port = door->Port();
 	door->Describe(address.ToString(), data.certificate, data.key);
 	const std::chrono::seconds interval(DoorSetting(context, CERTIFICATE_REFRESH_SETTING));
@@ -751,7 +807,8 @@ void CheckDoorSetting(ClientContext &, SetScope scope, Value &value) {
 	}
 }
 
-void CheckRefresh(ClientContext &, SetScope scope, Value &value) {
+//! 0 switches it off
+void CheckOptionalSetting(ClientContext &, SetScope scope, Value &value) {
 	CheckDoorScope(scope);
 	if (value.IsNull() || value.GetValue<uint64_t>() > 1000000) {
 		throw InvalidInputException("the setting must be between 0 and 1000000");
@@ -768,6 +825,14 @@ void RegisterTsqlDoor(ExtensionLoader &loader) {
 	config.AddExtensionOption(MAX_CONNECTIONS_SETTING,
 	                          "Clients a TDS door serves at once. A door reads it when it starts", LogicalType::UBIGINT,
 	                          Value::UBIGINT(1000), CheckDoorSetting, SetScope::GLOBAL);
+	config.AddExtensionOption(MAX_LOGINS_SETTING,
+	                          "Clients that may sign in to a TDS door at once, others wait. A door reads it when it "
+	                          "starts",
+	                          LogicalType::UBIGINT, Value::UBIGINT(100), CheckDoorSetting, SetScope::GLOBAL);
+	config.AddExtensionOption(ADDRESS_LOGINS_SETTING,
+	                          "Clients of one address that may sign in to a TDS door at once, 0 for no limit. "
+	                          "A door reads it when it starts",
+	                          LogicalType::UBIGINT, Value::UBIGINT(0), CheckOptionalSetting, SetScope::GLOBAL);
 	config.AddExtensionOption(LOGIN_TIMEOUT_SETTING,
 	                          "Seconds a client of a TDS door has to sign in. A door reads it when it starts",
 	                          LogicalType::UBIGINT, Value::UBIGINT(15), CheckDoorSetting, SetScope::GLOBAL);
@@ -780,7 +845,7 @@ void RegisterTsqlDoor(ExtensionLoader &loader) {
 	config.AddExtensionOption(CERTIFICATE_REFRESH_SETTING,
 	                          "Seconds after which a TDS door looks again for a renewed certificate, 0 for never. "
 	                          "A door reads it when it starts",
-	                          LogicalType::UBIGINT, Value::UBIGINT(60), CheckRefresh, SetScope::GLOBAL);
+	                          LogicalType::UBIGINT, Value::UBIGINT(60), CheckOptionalSetting, SetScope::GLOBAL);
 
 	auto add_size = [&](const char *name, const char *description, const char *value) {
 		config.AddExtensionOption(name, string(description) + ". A door reads it when it starts", LogicalType::VARCHAR,

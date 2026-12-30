@@ -43,6 +43,8 @@ EXEC [db].[sys].sp_columns_100_rowset @a, @b, @c
 
 - Each template is a SELECT in our source; the database and the arguments are put into its tree. Reading one takes 1 ms.
   **Nothing is created in a database**: no macros, no schema `sys`.
+- An argument of these procedures, and of those the door answers itself such as `sp_executesql`, is a constant, a number with a minus or a
+  variable, as in SQL Server. An expression is error 102: no query runs for an argument.
 - The set of names is closed. Another procedure of `sys` stays a `CALL`, and is error 2812 unless a database has it.
 - **The door knows no table and no column of an answer.** Names, types and lengths come from the SELECT.
 - A missing database is `current_database()`, which a platform answers with its own. Names are compared without case, a NULL argument matches all, as in SQL Server.

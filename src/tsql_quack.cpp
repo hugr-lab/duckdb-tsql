@@ -77,7 +77,8 @@ bool TsqlIsQuack(const string &text) {
 	return FindQuack(text).IsValid();
 }
 
-vector<unique_ptr<SQLStatement>> TsqlParseQuack(ClientContext &context, const string &text) {
+vector<unique_ptr<SQLStatement>> TsqlParseQuack(ClientContext &context, const shared_ptr<CompiledGrammar> &grammar,
+                                                const string &text) {
 	// the text keeps its length, so an error's place is that in the client's text
 	auto sql = text;
 	sql.replace(FindQuack(text).GetIndex(), QUACK_LENGTH, QUACK_LENGTH, ' ');
@@ -88,6 +89,7 @@ vector<unique_ptr<SQLStatement>> TsqlParseQuack(ClientContext &context, const st
 	options.integer_division = Settings::Get<IntegerDivisionSetting>(context);
 	options.regex_match_operator_semantics = Settings::Get<RegexMatchOperatorSemanticsSetting>(context);
 	options.max_expression_depth = Settings::Get<MaxExpressionDepthSetting>(context);
+	options.compiled_grammar = grammar;
 	Parser parser(options);
 	parser.ParseQuery(sql);
 	return std::move(parser.statements);

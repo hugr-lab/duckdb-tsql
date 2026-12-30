@@ -5,10 +5,14 @@
 #include "tsql_statement.hpp"
 
 #include "duckdb/common/sql_identifier.hpp"
+#include "duckdb/logging/log_type.hpp"
+#include "duckdb/logging/logger.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/database_manager.hpp"
+#include "duckdb/main/settings.hpp"
 #include "duckdb/main/valid_checker.hpp"
+#include "duckdb/parser/parser_options.hpp"
 #include "duckdb/parser/statement/multi_statement.hpp"
 #include "duckdb/parser/statement/set_statement.hpp"
 #include "duckdb/transaction/meta_transaction.hpp"
@@ -34,6 +38,50 @@ void MarkDoorThread() {
 
 bool IsDoorThread() {
 	return DoorThreadFlag();
+}
+
+namespace {
+
+string Escaped(const string &text) {
+	string result;
+	for (idx_t i = 0; i < text.size(); i++) {
+		const auto byte = static_cast<uint8_t>(text[i]);
+		// U+0080 to U+009F too: terminals obey them
+		const bool is_c1 = byte == 0xC2 && i + 1 < text.size() && static_cast<uint8_t>(text[i + 1]) < 0xA0;
+		if (byte >= 0x20 && byte != 0x7F && byte != '\\' && !is_c1) {
+			result += text[i];
+		} else if (byte == '\\') {
+			result += "\\\\";
+		} else if (byte == '\n') {
+			result += "\\n";
+		} else {
+			result += StringUtil::Format("\\x%02X", int(byte));
+			if (is_c1) {
+				i++;
+				result += StringUtil::Format("\\x%02X", int(static_cast<uint8_t>(text[i])));
+			}
+		}
+	}
+	return result;
+}
+
+} // namespace
+
+void LogWarning(Logger &logger, const string &text) noexcept {
+	try {
+		if (logger.ShouldLog(DefaultLogType::NAME, LogLevel::LOG_WARNING)) {
+			logger.WriteLog(DefaultLogType::NAME, LogLevel::LOG_WARNING, "tsql door: " + Escaped(text));
+		}
+	} catch (...) { // NOLINT: there is nobody to tell
+	}
+}
+
+string MessageOf(const std::exception &ex) noexcept {
+	try {
+		return ErrorData(ex).Message();
+	} catch (...) { // NOLINT: see above
+		return string();
+	}
 }
 
 //===--------------------------------------------------------------------===//
@@ -63,11 +111,12 @@ bool TdsReferences::OnlyOurs() {
 bool TdsReferences::WithDatabase(const std::function<void(DatabaseInstance &)> &run) {
 	struct Counted {
 		explicit Counted(TdsReferences &references_p) : references(references_p) {
-			references.Add();
+			// held first and counted after, and the other way round at the end: more counted than held would look like
+			// a database that only the door uses
 			database = references.Lock();
+			references.Add();
 		}
 		~Counted() {
-			database.reset();
 			references.Remove();
 		}
 
@@ -113,9 +162,41 @@ uint16_t TsqlSpid(ClientContext &context) {
 	return UnsafeNumericCast<uint16_t>(id == 0 ? largest : id);
 }
 
+static bool IsComputed(const SQLStatement &statement) {
+	if (statement.type != StatementType::SET_STATEMENT) {
+		return false;
+	}
+	auto &set = statement.Cast<SetStatement>();
+	if (set.set_type != SetType::SET || set.scope != SetScope::VARIABLE) {
+		return false;
+	}
+	auto &value = set.Cast<SetVariableStatement>().value;
+	return value->GetExpressionClass() != ExpressionClass::CONSTANT &&
+	       value->GetExpressionClass() != ExpressionClass::PARAMETER;
+}
+
 TdsWritten::TdsWritten(const SQLStatement &statement)
     : type(statement.type),
-      uses_database(type == StatementType::SET_STATEMENT && statement.Cast<SetStatement>().name == "schema") {
+      uses_database(type == StatementType::SET_STATEMENT && statement.Cast<SetStatement>().name == "schema"),
+      computes(IsComputed(statement)) {
+}
+
+void LimitDepth(ClientContext &context) {
+	const auto limit = ParserOptions::Builtin().max_expression_depth;
+	if (Settings::Get<MaxExpressionDepthSetting>(context) > limit) {
+		context.config.user_settings.SetUserSetting(MaxExpressionDepthSetting::SettingIndex, Value::UBIGINT(limit));
+	}
+}
+
+void TdsInnerConnection::Note(ClientContext &context) {
+	if (IsDoorThread()) {
+		LimitDepth(context);
+		context.registered_state->Insert(NAME, make_shared_ptr<TdsInnerConnection>());
+	}
+}
+
+bool TdsInnerConnection::Is(ClientContext &context) {
+	return context.registered_state->Get<TdsInnerConnection>(NAME) != nullptr;
 }
 
 string InBrackets(const string &name) {
@@ -349,6 +430,66 @@ void TdsSession::ReturnTo(const string &database, const TdsDuckConnection &duck)
 	NoteDatabase(duck);
 }
 
+void TdsSession::Lend(TdsLoan &loan) {
+	lock_guard<mutex> guard(lock);
+	lent.push_back(loan);
+}
+
+bool TdsSession::IsLast(const TdsLoan &loan) {
+	lock_guard<mutex> guard(lock);
+	return !lent.empty() && &lent.back().get() == &loan;
+}
+
+TdsLoan TdsSession::Found(const TdsLoan &loan) {
+	lock_guard<mutex> guard(lock);
+	return loan;
+}
+
+void TdsSession::TakeBack(const TdsLoan &loan, bool put_back) {
+	lock_guard<mutex> guard(lock);
+	for (idx_t i = 0; i < lent.size(); i++) {
+		if (&lent[i].get() != &loan) {
+			continue;
+		}
+		if (i + 1 < lent.size()) {
+			auto &next = lent[i + 1].get();
+			next.environment = loan.environment;
+			next.database = loan.database;
+			put_back = false;
+		}
+		lent.erase_at(i);
+		break;
+	}
+	if (!put_back) {
+		return;
+	}
+	loan.environment.Apply(shared->Context());
+	if (platform && !StringUtil::CIEquals(noted_database, loan.database) && !shared->Use(loan.database)) {
+		platform->Refuse("the way back to the database \"" + loan.database + "\"", "see the statement before");
+	}
+	auto current = shared->Database();
+	if (!current.empty()) {
+		noted_database = std::move(current);
+	}
+}
+
+void TdsSession::CopyEnvironment(const TdsWorker &worker, ClientContext &target) {
+	lock_guard<mutex> guard(lock);
+	for (auto &loan : lent) {
+		if (&loan.get().worker == &worker) {
+			// a call that ended the transaction itself keeps what it has set until it is over
+			TdsEnvironment(shared->Context()).Apply(target);
+			return;
+		}
+	}
+	if (lent.empty()) {
+		TdsEnvironment(shared->Context()).Apply(target);
+	} else {
+		// the later ones found what the first had set
+		lent[0].get().environment.Apply(target);
+	}
+}
+
 void TdsSession::Describe(string &database, bool &runs) {
 	lock_guard<mutex> guard(lock);
 	database = noted_database;
@@ -371,6 +512,13 @@ void TdsSession::DropOwn() {
 	lock_guard<mutex> guard(lock);
 	for (auto &worker : workers) {
 		worker.get().own.reset();
+	}
+}
+
+void TdsSession::EndOwnTransaction(TdsWorker &worker) {
+	lock_guard<mutex> guard(lock);
+	if (worker.own && worker.own->InTransaction()) {
+		worker.own.reset();
 	}
 }
 
@@ -430,6 +578,17 @@ bool TdsSession::Wait(std::unique_lock<mutex> &guard, const stop_t &stop, const 
 		}
 	}
 	return true;
+}
+
+idx_t TdsPrepared::Size() const {
+	auto result = sizeof(TdsPrepared) + text.capacity() + variables.capacity() * sizeof(parser::TsqlVariable);
+	for (auto &variable : variables) {
+		result += variable.name.capacity();
+		if (variable.default_value) {
+			result += TdsTextSize(*variable.default_value);
+		}
+	}
+	return result;
 }
 
 int32_t TdsSession::Keep(shared_ptr<const TdsPrepared> statement) {

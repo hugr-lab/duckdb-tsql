@@ -1,0 +1,78 @@
+# name: test/sql/tsql_depth.test
+# description: a chain of tables, joins or set operations is a deep tree: refused before it is made
+# group: [sql]
+
+require tsql
+
+statement ok
+CREATE TABLE t AS SELECT 1 AS a
+
+# the condition of a JOIN counts in it, so 1000 of them would be too many
+foreach chain ,t SPACE_CROSS_JOIN_t SPACE_JOIN_t_ON_1=1
+
+statement ok
+SELECT tsql_transpile('SELECT 1 AS a FROM t' || repeat(replace(replace('{chain}', 'SPACE', ''), '_', ' '), 990))
+
+foreach count 1001 20000
+
+statement error
+SELECT tsql_transpile('SELECT 1 AS a FROM t' || repeat(replace(replace('{chain}', 'SPACE', ''), '_', ' '), {count}))
+----
+Max expression depth limit of 1000 exceeded
+
+endloop
+
+endloop
+
+foreach operation EXCEPT INTERSECT UNION_SELECT_1_UNION_ALL
+
+statement ok
+SELECT tsql_transpile('SELECT 1' || repeat(replace(' {operation} SELECT 1', '_', ' '), 490))
+
+foreach count 1001 20000
+
+statement error
+SELECT tsql_transpile('SELECT 1' || repeat(replace(' {operation} SELECT 1', '_', ' '), {count}))
+----
+Max expression depth limit of 1000 exceeded
+
+statement error
+SELECT tsql_transpile('QUACK SELECT 1' || repeat(replace(' {operation} SELECT 1', '_', ' '), {count}))
+----
+Max expression depth limit of 1000 exceeded
+
+endloop
+
+endloop
+
+# UNIONs of one kind stand side by side, however many
+query I
+SELECT length(tsql_transpile('SELECT 1' || repeat(' UNION ALL SELECT 1', 20000))) > 400000
+----
+true
+
+# parentheses count as well, and what is in one chain adds to it
+statement error
+SELECT tsql_transpile(repeat('(', 1100) || 'SELECT 1' || repeat(')', 1100))
+----
+Max expression depth limit of 1000 exceeded
+
+statement error
+SELECT tsql_transpile('SELECT 1 AS a FROM (SELECT 1 AS a FROM t' || repeat(',t', 600) || ') q' || repeat(',t', 600))
+----
+Max expression depth limit of 1000 exceeded
+
+# side by side they do not
+statement ok
+SELECT tsql_transpile('SELECT 1 AS a FROM t' || repeat(',t', 600) || ' EXCEPT SELECT 1 AS a FROM t' || repeat(',t', 600))
+
+# as deep as is let through, on whatever thread it is read
+query I
+SELECT count(tsql_transpile('SELECT ' || repeat('CAST(', 900) || range || repeat(' AS int)', 900) || ' AS x')) FROM range(100)
+----
+100
+
+query I
+TSQL $$QUACK SELECT 1 AS a FROM t EXCEPT SELECT 2 UNION SELECT 1 INTERSECT SELECT 1 FROM t, t u JOIN t v ON true$$
+----
+1

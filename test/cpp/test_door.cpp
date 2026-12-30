@@ -20,6 +20,8 @@
 #include "duckdb/catalog/catalog_entry/duck_schema_entry.hpp"
 #include "duckdb/catalog/duck_catalog.hpp"
 #include "duckdb/execution/operator/helper/physical_result_collector.hpp"
+#include "duckdb/logging/log_manager.hpp"
+#include "duckdb/logging/log_sink.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/client_data.hpp"
@@ -64,6 +66,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <deque>
 #include <functional>
 #include <iostream>
@@ -405,6 +408,18 @@ struct Rpc {
 		body.WriteBytes(encoded.data(), encoded.size());
 		return *this;
 	}
+	//! nvarchar(max)
+	Rpc &AddLong(const string &value, const string &name = "") {
+		auto encoded = tds::encoding::Utf16LEEncode(value);
+		Name(name, 0).body.WriteByte(0xE7);
+		body.WriteUInt16(0xFFFF);
+		Collation(0x0409);
+		body.WriteUInt64(encoded.size());
+		body.WriteUInt32(static_cast<uint32_t>(encoded.size()));
+		body.WriteBytes(encoded.data(), encoded.size());
+		body.WriteUInt32(0);
+		return *this;
+	}
 	void Collation(uint32_t lcid, uint8_t sort = 0) {
 		body.WriteUInt32(lcid);
 		body.WriteByte(sort);
@@ -502,6 +517,13 @@ public:
 		if (answer.begun != 0 || answer.ended != 0) {
 			descriptor = answer.begun;
 		}
+	}
+
+	//! TLS 1.3: a message of a few bytes that the door has to answer with another. Nobody reads that one
+	void AskForNewKey() {
+		SSL_key_update(tls.get(), SSL_KEY_UPDATE_REQUESTED);
+		SSL_do_handshake(tls.get());
+		Flush();
 	}
 
 	//! Of the certificate the door showed
@@ -696,14 +718,7 @@ public:
 	}
 
 	void SendBatch(const string &sql, uint8_t status = TDS_STATUS_LAST) {
-		auto body = BatchMessage(sql, descriptor);
-		const idx_t payload = 32000;
-		idx_t position = 0;
-		for (; body.size() - position > payload; position += payload) {
-			auto from = body.begin() + static_cast<int64_t>(position);
-			SendPacket(1, TdsBytes(from, from + payload), status & ~TDS_STATUS_LAST);
-		}
-		SendPacket(1, TdsBytes(body.begin() + static_cast<int64_t>(position), body.end()), status);
+		SendLong(1, BatchMessage(sql, descriptor), status);
 	}
 
 	Answer Batch(const string &sql, uint8_t status = TDS_STATUS_LAST) {
@@ -740,8 +755,19 @@ public:
 		return ReadAnswer();
 	}
 
+	//! In as many packets as it needs
+	void SendLong(uint8_t type, const TdsBytes &body, uint8_t status = TDS_STATUS_LAST) {
+		const idx_t payload = 32000;
+		idx_t position = 0;
+		for (; body.size() - position > payload; position += payload) {
+			auto from = body.begin() + static_cast<int64_t>(position);
+			SendPacket(type, TdsBytes(from, from + payload), status & ~TDS_STATUS_LAST);
+		}
+		SendPacket(type, TdsBytes(body.begin() + static_cast<int64_t>(position), body.end()), status);
+	}
+
 	Answer Call(const Rpc &rpc, uint8_t status = TDS_STATUS_LAST) {
-		SendPacket(3, rpc.Message(descriptor), status);
+		SendLong(3, rpc.Message(descriptor), status);
 		return ReadAnswer();
 	}
 
@@ -1259,7 +1285,7 @@ static void TestLogin() {
 static void TestPasswordTurns() {
 	Server server;
 	auto socket = Dial(server.port);
-	TdsPasswordChecks checks;
+	TdsPasswordChecks checks(8);
 	for (idx_t i = 0; i < TdsPasswordChecks::MAX_AT_ONCE; i++) {
 		checks.Begin(*socket);
 	}
@@ -1302,7 +1328,7 @@ static void TestPasswordTurns() {
 static void TestPasswordThreads() {
 	Server server;
 	auto socket = Dial(server.port);
-	TdsPasswordChecks checks;
+	TdsPasswordChecks checks(8);
 	mutex lock;
 	set<std::thread::id> workers;
 	set<std::thread::id> clients;
@@ -1532,7 +1558,34 @@ static void TestDeep() {
 		client.Batch("SELECT " + Nested("(", "1", ")", depth) + " AS x");
 		client.Batch("SELECT " + Nested("(SELECT ", "1", ")", depth) + " AS x");
 	}
+	// a chain is as deep, and its tree would be destroyed by recursion too. The limit is no client's to raise
+	client.Batch("QUACK SET max_expression_depth = 100000000");
+	const string source = "SELECT 1 AS x FROM (SELECT 1 AS y) p";
+	for (string quack : {"", "QUACK "}) {
+		for (string chain : {" EXCEPT SELECT 1 AS x", " CROSS JOIN (SELECT 1 AS y) q"}) {
+			auto refused = client.Batch(quack + source + Nested(chain, "", "", 10000));
+			Check(refused.errors == vector<uint32_t> {102}, "a chain without an end: " + quack + chain);
+		}
+		// no chain of the text, but one of the plan
+		Check(!client.Batch(quack + "SELECT 1 AS x" + Nested(", (SELECT 1 AS y) AS q", "", "", 3000)).errors.empty(),
+		      "subqueries without an end");
+	}
+	Check(client.Batch("QUACK SELECT current_setting('max_expression_depth')::INTEGER AS x").values ==
+	          vector<string> {"1000"},
+	      "the limit holds");
+	// DuckDB plans a longer one for many seconds
+	Check(client.Batch("SELECT 1 AS x" + Nested(" EXCEPT SELECT 1 AS x", "", "", 150)).rows == 0, "a chain of 150");
+	Check(client.Batch("SELECT SUM(SUM(1)) AS x").errors == vector<uint32_t> {130}, "130 for SUM in SUM");
+	Check(client.Batch("SELECT MAX(MIN(1)) AS x").errors == vector<uint32_t> {130}, "130 for MIN in MAX");
 	Check(client.Batch("SELECT 1::INTEGER AS x").rows == 1, "the process survived");
+}
+
+static string Listed(idx_t count, const string &separator, const std::function<string(idx_t)> &item) {
+	string result;
+	for (idx_t i = 0; i < count; i++) {
+		result += (i > 0 ? separator : "") + item(i);
+	}
+	return result;
 }
 
 //! A schema in the temporary catalog, as a platform may make one: SQL cannot
@@ -2112,6 +2165,84 @@ static void TestMars() {
 		}
 	}
 	{
+		// a rollback after a reset that kept the transaction renews the temporary objects of every session, and one of
+		// them begins or ends a request at that moment
+		MarsClient mars(door);
+		const string count = "SELECT count(*)::INTEGER AS x FROM range(1000)";
+		for (idx_t i = 0; i < 150; i++) {
+			mars.Batch(1, "SELECT 1::INTEGER AS x");
+			mars.Transaction(0, 5);
+			auto kept = mars.Batch(0, "SELECT 1::INTEGER AS x", TDS_STATUS_LAST | TDS_STATUS_RESET_KEEP_TRANSACTION);
+			Check(kept.errors.empty() && mars.client.descriptor != 0, "a reset keeps the transaction");
+			mars.Batch(0, "CREATE TABLE #kept (a int)");
+			const bool within = i % 2 == 0;
+			mars.Send(1, 1, Client::BatchMessage(count, within ? mars.client.descriptor : 0));
+			std::this_thread::sleep_for(std::chrono::microseconds(i % 30 * 20));
+			Check(mars.Transaction(0, 8).environment == vector<string> {"10"}, "a rollback after it");
+			auto beside = mars.ReadAnswer(1);
+			Check(beside.values == vector<string> {"1000"} || !beside.errors.empty(), "a request beside the rollback");
+			Check(mars.Batch(1, "SELECT a FROM #kept").errors == numbers {208}, "the temporary objects are gone");
+		}
+	}
+	{
+		// a call puts back what it set, also when another session has ended its transaction
+		MarsClient mars(door);
+		for (idx_t i = 0; i < 20; i++) {
+			mars.Transaction(1, 5);
+			mars.Send(0, 3, Rpc(uint16_t(10)).Add("SET NOCOUNT ON; " + LONG_QUERY).Message(mars.client.descriptor));
+			std::this_thread::sleep_for(std::chrono::milliseconds(20));
+			mars.Transaction(1, 8);
+			for (idx_t beside = 0; beside < 5; beside++) {
+				mars.Batch(1, "SELECT 1::INTEGER AS x");
+			}
+			Check(!mars.ReadAnswer(0).errors.empty(), "the call lost its transaction");
+			Check(mars.Batch(0, "SELECT 1::INTEGER AS x").done == vector<uint16_t> {TDS_DONE_COUNT}, "NOCOUNT is off");
+		}
+	}
+	{
+		// nor does a request beside a call take what the call has set, and leave it to the session. The call ends its
+		// transaction itself, before the other one begins or after
+		MarsClient mars(door);
+		for (idx_t i = 0; i < 20; i++) {
+			mars.Transaction(1, 5);
+			mars.Send(0, 3,
+			          Rpc(uint16_t(10))
+			              .Add("SET NOCOUNT ON; SELECT count(*) AS x FROM range(20000000); ROLLBACK; "
+			                   "SELECT count(*) AS x FROM range(20000000)")
+			              .Message(mars.client.descriptor));
+			std::this_thread::sleep_for(std::chrono::milliseconds(i % 5 * 5));
+			mars.Send(1, 1, Client::BatchMessage("SELECT count(*)::INTEGER AS x FROM range(200000000)", 0));
+			Check(mars.ReadAnswer(0).errors.empty(), "a call that rolls back");
+			auto beside = mars.ReadAnswer(1);
+			// 3989: the transaction was still open
+			Check(beside.errors == numbers {3989} || beside.done == vector<uint16_t> {TDS_DONE_COUNT},
+			      "NOCOUNT is off beside it");
+			Check(mars.Batch(0, "SELECT 1::INTEGER AS x").done == vector<uint16_t> {TDS_DONE_COUNT},
+			      "NOCOUNT is off after it");
+		}
+	}
+	{
+		// two calls beside one another: each keeps what it has set, whoever ends first, and nothing stays
+		for (uint16_t first : {0, 1}) {
+			MarsClient mars(door, 3);
+			mars.Transaction(2, 5);
+			const auto descriptor = mars.client.descriptor;
+			mars.Send(0, 3, Rpc(uint16_t(10)).Add(string("SET NOCOUNT ON; ") + MANY_ROWS).Message(descriptor));
+			std::this_thread::sleep_for(std::chrono::milliseconds(200));
+			mars.Send(
+			    1, 3,
+			    Rpc(uint16_t(10)).Add(string("USE sales; ") + MANY_ROWS + "; SELECT x FROM o").Message(descriptor));
+			std::this_thread::sleep_for(std::chrono::milliseconds(200));
+			mars.ReadAnswer(first);
+			auto other = mars.ReadAnswer(1 - first);
+			Check(other.errors.empty(), "a call keeps its database: " + other.error_text);
+			auto after = mars.Batch(2, "SELECT DB_NAME() AS x");
+			Check(after.values == vector<string> {"memory"}, "the database is the client's again");
+			Check(after.done == vector<uint16_t> {TDS_DONE_COUNT}, "and NOCOUNT is off");
+			mars.Transaction(2, 8);
+		}
+	}
+	{
 		// a COMMIT and a write of another session at the same moment
 		MarsClient mars(door);
 		mars.Batch(0, "CREATE TABLE sales.race (a int)");
@@ -2202,6 +2333,183 @@ static void TestMars() {
 	Check(Seconds([&] { server.Stop(); }) < 5, "a door with stuck sessions stops");
 }
 
+//! What TLS writes by itself waits for the next answer. One who asks for nothing else must not make it grow
+static void TestKeyUpdates() {
+	Server server;
+	for (auto signed_in : {false, true}) {
+		Client client(server.port);
+		LoginOptions options;
+		options.strict = true;
+		if (signed_in) {
+			client.SignIn(options);
+			for (idx_t i = 0; i < 20; i++) {
+				client.AskForNewKey();
+			}
+			Check(client.Batch("SELECT 1::INTEGER AS x").values == vector<string> {"1"},
+			      "a client that renews its keys");
+		} else {
+			client.StartTls(false, true);
+		}
+		bool ended = false;
+		auto time = Seconds([&] {
+			try {
+				for (idx_t i = 0; i < 100000; i++) {
+					client.AskForNewKey();
+				}
+				Check(client.Batch("SELECT 1::INTEGER AS x").values.empty(), "unreachable");
+			} catch (std::exception &) {
+				ended = true;
+			}
+		});
+		Check(ended && time < 10, "a client that only renews its keys is sent away: " + to_string(time));
+	}
+}
+
+//! Those who say nothing make room for those who do
+static void TestSilentClients() {
+	for (auto setup : {"SET GLOBAL tsql_max_connections = 3", "SET GLOBAL tsql_max_connections = 1000"}) {
+		// far longer than three logins take under a sanitizer
+		Server server(string("SET GLOBAL tsql_login_timeout = 60; ") + setup);
+		vector<unique_ptr<Client>> silent;
+		const idx_t places = StringUtil::EndsWith(setup, " 3") ? 3 : 100;
+		for (idx_t i = 0; i < places; i++) {
+			silent.push_back(make_uniq<Client>(server.port));
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(500));
+		vector<unique_ptr<Client>> guests;
+		auto time = Seconds([&] {
+			for (idx_t i = 0; i < 3; i++) {
+				guests.push_back(make_uniq<Client>(server.port));
+				try {
+					Check(guests.back()->SignIn().login_ack, string("a login beside silent clients: ") + setup);
+				} catch (std::exception &ex) {
+					Check(false, string("no login beside silent clients: ") + setup + ": " + ex.what());
+				}
+			}
+		});
+		Check(time < 25, "and it does not wait for their end: " + to_string(time));
+		Check(HangsUp(*silent[0]), "the oldest one went");
+		if (places == 100) {
+			// the others may still sign in
+			Check(silent.back()->SignIn().login_ack, "a client that was slow to begin");
+		}
+	}
+}
+
+//! When all who sign in have said something, the next one waits for the place of one of them
+static void TestPlacesBeforeLogin() {
+	Server server("SET GLOBAL tsql_login_timeout = 60; SET GLOBAL tsql_max_logins = 2");
+	auto one = make_uniq<Client>(server.port);
+	one->StartTls(false, true);
+	Client two(server.port);
+	two.StartTls(false, true);
+	Client next(server.port);
+	atomic<bool> is_in {false};
+	std::thread signs_in([&] {
+		try {
+			is_in = next.SignIn().login_ack;
+		} catch (std::exception &) {
+			// it is not in
+		}
+	});
+	std::this_thread::sleep_for(std::chrono::milliseconds(500));
+	Check(!is_in, "a client waits while others are before their login");
+	one.reset();
+	signs_in.join();
+	Check(is_in, "and gets the place of one that left");
+}
+
+static bool LogSays(Server &server, const string &text);
+
+static void TestAddressShare() {
+	Server server("SET GLOBAL tsql_max_logins_per_address = 2; CALL enable_logging(level := 'warning')");
+	auto begin = [&] {
+		auto client = make_uniq<Client>(server.port);
+		client->StartTls(false, true);
+		return client;
+	};
+	// those who have signed in do not count
+	Client first(server.port);
+	Check(first.SignIn().login_ack, "the first one");
+	auto one = begin();
+	auto two = begin();
+	Client third(server.port);
+	Check(HangsUp(third), "a third one at once");
+	Check(LogSays(server, "too many clients of this address"), "the log says why");
+	one.reset();
+	std::this_thread::sleep_for(std::chrono::milliseconds(100));
+	Client silent(server.port);
+	std::this_thread::sleep_for(std::chrono::milliseconds(500));
+	Client next(server.port);
+	Check(next.SignIn().login_ack, "a place of its own address, whose client was silent");
+	Check(HangsUp(silent), "that one went");
+}
+
+//! A client that left has no password to check any more
+static void TestPasswordOfNobody() {
+	TdsListener listener("127.0.0.1", 0);
+	for (auto says_something : {false, true}) {
+		auto client = Dial(listener.Port());
+		auto socket = listener.Accept(5000);
+		Check(!socket->Left(), "a client that waits");
+		if (says_something) {
+			uint8_t byte = 0x15;
+			client->Send(&byte, 1);
+			Check(socket->Peek() == byte && !socket->Left(), "a client that speaks");
+		}
+		TdsPasswordChecks checks(1);
+		checks.Begin(*socket);
+		std::string reason;
+		std::thread waiting([&] {
+			try {
+				checks.Begin(*socket);
+			} catch (TdsDisconnect &ex) {
+				reason = ex.what();
+			}
+		});
+		std::this_thread::sleep_for(std::chrono::milliseconds(100));
+		client.reset();
+		waiting.join();
+		Check(reason == "the client left", "one that leaves while it waits: " + reason);
+		checks.End();
+		bool had_turn = true;
+		try {
+			checks.Begin(*socket);
+		} catch (TdsDisconnect &) {
+			had_turn = false;
+		}
+		Check(!had_turn, "one that has left before its turn");
+	}
+}
+
+//! A client that does not read its answer and then sends what is no packet
+static void TestDamageBesideAnswer() {
+	Server server("SET GLOBAL tsql_max_connections = 1");
+	Client stuck(server.port);
+	stuck.SignIn();
+	stuck.SendBatch("SELECT REPLICATE('x', 8000) AS x FROM range(100000)");
+	std::this_thread::sleep_for(std::chrono::milliseconds(500));
+	stuck.Send(TdsBytes(8));
+	std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+	Client next(server.port);
+	bool is_in = false;
+	try {
+		is_in = next.SignIn().login_ack;
+	} catch (std::exception &) {
+		// no place for it
+	}
+	Check(is_in, "it leaves its place, though nobody reads the answer");
+}
+
+static void TestStrangers() {
+	TestPasswordOfNobody();
+	TestAddressShare();
+	TestKeyUpdates();
+	TestSilentClients();
+	TestPlacesBeforeLogin();
+	TestDamageBesideAnswer();
+}
+
 static void TestLimits() {
 	Server server("SET GLOBAL tsql_login_timeout = 1; SET GLOBAL tsql_max_connections = 2");
 	Client silent(server.port);
@@ -2285,6 +2593,26 @@ static void TestMemory() {
 		Check(Holds(server, 100 * mb, 180 * mb), "a large value is counted, as DuckDB's and as encoded");
 	}
 	Check(Holds(server, -slack, slack), "nothing is left of a large value");
+	// small values whose text is long: the name of a field, the label of an ENUM
+	const string longest(100000, 'n');
+	const string field = "struct_pack(\"" + longest + "\" := range)";
+	for (auto &value : {field, "'" + longest + "'::ENUM ('" + longest + "')"}) {
+		const string sql = "QUACK SELECT " + value + " AS x FROM range(2048)";
+		Client client(server.port);
+		client.SignIn();
+		client.SendBatch(sql);
+		int64_t most = 0;
+		for (idx_t i = 0; i < 50; i++) {
+			most = MaxValue(most, Held(server));
+			std::this_thread::sleep_for(std::chrono::milliseconds(10));
+		}
+		// how much of a piece waits is for the network to say: Windows takes more of it than the others
+		Check(most > 0 && most < 20 * mb, "texts are made as they are read, " + to_string(most) + " bytes held");
+		Client reads(server.port);
+		reads.SignIn();
+		Check(reads.Batch(sql).rows == 2048, "and none is lost");
+	}
+	Check(Holds(server, -slack, slack), "nothing is left of texts");
 	{
 		Client client(server.port);
 		client.SignIn();
@@ -2332,6 +2660,15 @@ static void TestNoMemory() {
 	auto large = client.Batch("QUACK SELECT repeat('x', 70000000) AS x");
 	Check(large.errors == numbers {701}, "a value without room: " + large.error_text);
 	Check(client.Batch("SELECT 1::INTEGER AS x").rows == 1, "a query after a refused value");
+	// a value DuckDB holds once is copied for each row
+	const string repeated = "repeat('x', 100000)";
+	for (auto &value : {repeated, "[" + repeated + "]", "{'a': " + repeated + "}",
+	                    "[" + repeated + ", 'y']::VARCHAR[2]", "CASE WHEN range >= 0 THEN " + repeated + " END",
+	                    // which has the names of its fields in each row
+	                    "struct_pack(\"" + string(100000, 'n') + "\" := range)::VARIANT"}) {
+		auto rows = client.Batch("QUACK SELECT " + value + " AS x FROM range(2048)");
+		Check(rows.errors == numbers {701}, "a repeated value without room: " + value.substr(0, 40) + rows.error_text);
+	}
 	// clients that do not read cannot take more than there is
 	vector<unique_ptr<Client>> slow;
 	for (idx_t i = 0; i < 8; i++) {
@@ -2355,6 +2692,89 @@ static void TestNoMemory() {
 	slow.clear();
 	Check(Holds(server, -2000000, 2000000), "nothing is left of them");
 	Check(client.Batch(MANY_ROWS).rows == 100000, "there is room again");
+}
+
+//! What takes long, or much, only when there are many of it
+static void TestRequests() {
+	using numbers = vector<uint32_t>;
+	const int64_t mb = 1000000;
+	const uint16_t executesql = 10;
+	const uint16_t unprepare = 15;
+	Server server("SET threads = 2");
+	Client client(server.port);
+	client.SignIn();
+	auto variable = [](idx_t i) {
+		return "@v" + to_string(i);
+	};
+	auto declared = [&](idx_t count) {
+		return Listed(count, ",", [&](idx_t i) { return variable(i) + " int = " + to_string(i); });
+	};
+	{
+		// the text goes to DuckDB between two tags that are not in it
+		for (string end :
+		     {"$", "$tsql", "$tsql$", "$tsql0", "$tsql0$", "$tsql$ $tsql0$ $tsql01$ $tsql1", "$tsqlx$tsql"}) {
+			Check(client.Batch("SELECT 1::INTEGER AS x --" + end).rows == 1, "a text that ends with " + end);
+		}
+		auto tags = Listed(100000, "", [](idx_t i) { return "$tsql" + to_string(i) + "$"; });
+		Check(client.Batch("SELECT 1::INTEGER AS x --$tsql$" + tags).rows == 1, "a text full of tags");
+	}
+	{
+		// SQL Server has a limit for values, and none for declarations
+		const idx_t count = 3000;
+		Rpc rpc(executesql);
+		rpc.AddLong("SELECT @v0 + @v2999 AS x").AddLong(declared(count));
+		for (idx_t i = 0; i < 2000; i++) {
+			rpc.Add(static_cast<int32_t>(i), variable(count - 1 - i));
+		}
+		auto answer = client.Call(rpc);
+		Check(answer.values == vector<string> {"0"}, "values by name, in another order: " + answer.error_text);
+		const idx_t many = 500;
+		auto statements = Listed(many, ";", [](idx_t) { return string("SELECT @v1 AS x"); });
+		Check(client.Call(Rpc(executesql).AddLong(statements).AddLong(declared(count))).rows == many,
+		      "many statements beside many variables");
+		Check(client.Call(Rpc(executesql).AddLong(statements + ";SELECT @w AS x").AddLong(declared(count))).errors ==
+		          numbers {137},
+		      "one of them is not declared");
+		Check(client.Call(Rpc("sp_describe_first_result_set").AddLong(statements).AddLong(declared(count))).rows == 1,
+		      "their columns");
+		auto undeclared = Listed(count, " AND ", [&](idx_t i) { return variable(i) + " = CAST(1 AS int)"; });
+		Check(client.Call(Rpc("sp_describe_undeclared_parameters").AddLong("SELECT 1 AS x WHERE " + undeclared)).rows ==
+		          count,
+		      "many parameters described");
+	}
+	{
+		// a text without an end to compare with, and a cancel
+		client.SendBatch("QUACK SELECT tsql_like(repeat('a', 2000000), '%' || repeat('a', 1000000) || '[b]') AS x");
+		std::this_thread::sleep_for(std::chrono::milliseconds(300));
+		client.SendPacket(6, TdsBytes());
+		client.ReadMessage();
+		Check(client.Batch("SELECT 1::INTEGER AS x").rows == 1, "LIKE is cancelled");
+	}
+	Check(Holds(server, -2 * mb, 2 * mb), "nothing is held yet");
+	{
+		auto declarations = declared(5000);
+		for (idx_t i = 0; i < 10; i++) {
+			auto prepared = client.Call(Rpc("sp_prepare").AddNull("", 1).AddLong(declarations).Add("SELECT 1 AS x"));
+			Check(prepared.errors.empty() && prepared.handle, "sp_prepare");
+		}
+		Check(Holds(server, 5 * mb, 20 * mb), "the declarations of handles are counted");
+	}
+	{
+		// a call of 7 bytes takes hundreds
+		Rpc many(unprepare);
+		for (idx_t i = 1; i < 300000; i++) {
+			many.Next(unprepare);
+		}
+		Run(*server.con, "SET memory_limit = '60MB'");
+		Check(client.Call(many).errors == numbers {701}, "calls without room");
+		Check(client.Batch("SELECT 1::INTEGER AS x").rows == 1, "a query after them");
+		Run(*server.con, "SET memory_limit = '2GB'");
+		client.SendLong(3, many.Message(client.descriptor));
+		Check(Holds(server, 60 * mb, 300 * mb), "calls are counted");
+		client.SendPacket(6, TdsBytes());
+		client.ReadMessage();
+		Check(client.Batch("SELECT 1::INTEGER AS x").rows == 1, "a query after a cancel");
+	}
 }
 
 //! A database that closes meanwhile
@@ -2846,6 +3266,64 @@ static void TestCalls() {
 		broken(Rpc(executesql).Bytes({0, 0, 0x11, 4, 4, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}), 8009,
 		       "an unknown type");
 		broken(Rpc(executesql).Bytes({0, 0, 0xF3, 0, 0, 0}), 50000, "a table");
+		// a value of another length than its type says. The decoders go by the value, its place in memory by the type
+		const vector<std::pair<TdsBytes, string>> lengths = {
+		    {{0x26, 8, 1, 7}, "bigint, 1 byte"},
+		    {{0x26, 1, 8, 1, 2, 3, 4, 5, 6, 7, 8}, "tinyint, 8 bytes"},
+		    {{0x68, 1, 2, 1, 1}, "bit, 2 bytes"},
+		    {{0x6D, 8, 4, 0, 0, 0x80, 0x3F}, "float, 4 bytes"},
+		    {{0x6D, 4, 8, 1, 2, 3, 4, 5, 6, 7, 8}, "real, 8 bytes"},
+		    {{0x6E, 8, 4, 1, 0, 0, 0}, "money, 4 bytes"},
+		    {{0x6E, 4, 8, 1, 0, 0, 0, 2, 0, 0, 0}, "smallmoney, 8 bytes"},
+		    {{0x6F, 8, 4, 1, 0, 1, 0}, "datetime, 4 bytes"},
+		    {{0x6F, 4, 8, 1, 0, 0, 0, 1, 0, 0, 0}, "smalldatetime, 8 bytes"},
+		    {{0x24, 16, 4, 1, 2, 3, 4}, "uniqueidentifier, 4 bytes"},
+		    {{0x6A, 5, 9, 0, 9, 1, 7, 0, 0, 0, 0, 0, 0, 0}, "decimal(9), 9 bytes"},
+		    {{0x6A, 5, 9, 0, 1, 1}, "a decimal with a sign alone"},
+		    {{0x6A, 0xFF, 38, 0, 18, 1, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+		     "a decimal of 17 bytes and a sign"}};
+		for (auto &entry : lengths) {
+			broken(Rpc(executesql).Add("SELECT @a AS x").Add("@a sql_variant").Bytes({0, 0}).Bytes(entry.first), 8016,
+			       entry.second);
+		}
+		// of the right length, and beyond the day or the calendar: as text such a time ends DuckDB's database
+		const vector<std::pair<TdsBytes, string>> moments = {
+		    {{0x29, 0, 3, 0x80, 0x51, 1}, "time(0), 24:00:00"},
+		    {{0x29, 0, 3, 0xFF, 0xFF, 0xFF}, "time(0), the largest number"},
+		    {{0x29, 7, 5, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}, "time(7), the largest number"},
+		    {{0x28, 3, 0xFF, 0xFF, 0xFF}, "date, the largest number"},
+		    {{0x2A, 0, 6, 1, 0, 0, 0xFF, 0xFF, 0xFF}, "datetime2, the largest day"},
+		    {{0x2B, 0, 8, 1, 0, 0, 0xFF, 0xFF, 0xFF, 0, 0}, "datetimeoffset, the largest day"},
+		    {{0x6F, 8, 8, 0xFF, 0xFF, 0xFF, 0x7F, 0, 0, 0, 0}, "datetime, the largest day"}};
+		for (auto &entry : moments) {
+			broken(Rpc(executesql)
+			           .Add("SELECT CAST(@a AS varchar(40)) AS x")
+			           .Add("@a sql_variant")
+			           .Bytes({0, 0})
+			           .Bytes(entry.first),
+			       8023, entry.second);
+		}
+		const vector<std::pair<TdsBytes, string>> last = {
+		    {{0x29, 0, 3, 0x7F, 0x51, 1}, "23:59:59"},
+		    {{0x28, 3, 0xDA, 0xB9, 0x37}, "9999-12-31"},
+		    {{0x28, 3, 0, 0, 0}, "0001-01-01"},
+		    {{0x6F, 8, 8, 0x46, 0x2E, 0xFF, 0xFF, 0, 0, 0, 0}, "1753-01-01 00:00:00"}};
+		for (auto &entry : last) {
+			auto answer = client.Call(Rpc(executesql)
+			                              .Add("QUACK SELECT @a::VARCHAR AS x")
+			                              .Add("@a sql_variant")
+			                              .Bytes({0, 0})
+			                              .Bytes(entry.first));
+			Check(answer.values == texts {entry.second}, entry.second + ": " + answer.error_text);
+		}
+		broken(Rpc(executesql).Bytes({0, 0, 0x26, 3, 3, 1, 0, 0}), 8009, "an integer of 3 bytes");
+		broken(Rpc(executesql).Bytes({0, 0, 0x62, 0x49, 0x1F, 0, 0, 6, 0, 0, 0, 0x29, 1, 0, 0xFF, 0xFF, 0xFF}), 8009,
+		       "a time beyond the day in sql_variant");
+		broken(Rpc(executesql).Bytes({0, 0, 0x6D, 3, 3, 1, 2, 3}), 8009, "a float of 3 bytes");
+		// SQL Server takes a decimal that is shorter than its type
+		Check(client.Call(sql("SELECT CAST(@a AS int) AS x", "@a decimal(9)").Bytes({0, 0, 0x6A, 5, 9, 0, 3, 1, 7, 1}))
+		              .values == texts {"263"},
+		      "a short decimal");
 		broken(Rpc(executesql).Bytes({0, 8, 0x26, 4, 4, 1, 0, 0, 0}), 50000, "Always Encrypted");
 		auto many = Rpc(executesql);
 		for (int32_t i = 0; i < 2101; i++) {
@@ -2880,6 +3358,65 @@ static void TestCalls() {
 }
 
 //! QUACK <text>: DuckDB's own SQL in every place of a T-SQL text
+//! As json_execute_serialized_sql: opens a connection of its own to plan a text, and runs it later
+struct InnerQuery : public TableFunctionData {
+	unique_ptr<Connection> connection;
+	string text;
+	bool done = false;
+};
+
+static unique_ptr<FunctionData> BindInner(ClientContext &context, TableFunctionBindInput &input,
+                                          vector<LogicalType> &types, vector<Identifier> &names) {
+	auto result = make_uniq<InnerQuery>();
+	result->connection = make_uniq<Connection>(*context.db);
+	result->text = input.inputs[0].ToString();
+	types.push_back(LogicalType::VARCHAR);
+	names.emplace_back("x");
+	return std::move(result);
+}
+
+static void RunInner(ClientContext &, TableFunctionInput &input, DataChunk &output) {
+	auto &data = input.bind_data->CastNoConst<InnerQuery>();
+	if (data.done) {
+		return;
+	}
+	data.done = true;
+	auto result = data.connection->Query(data.text);
+	result->ThrowIfError();
+	auto chunk = result->Fetch();
+	output.SetValue(0, 0, chunk->GetValue(0, 0).DefaultCastAs(LogicalType::VARCHAR));
+	output.SetCardinality(1);
+}
+
+//! The door's functions stay closed to its clients on a connection that a function opens for itself
+static void TestInnerConnections() {
+	Server server("", [](DuckDB &db) {
+		ExtensionLoader loader(*db.instance, "inner_test");
+		loader.RegisterFunction(TableFunction("inner_query", {LogicalType::VARCHAR}, RunInner, BindInner));
+	});
+	Client client(server.port);
+	client.SignIn();
+	auto inner = [&](const string &text) {
+		return "SELECT x FROM inner_query('" + text + "')";
+	};
+	for (auto &text :
+	     vector<string> {"SELECT login FROM tsql_connections()", "SELECT address FROM tsql_doors()",
+	                     "SELECT address FROM tsql_stop(''" + server.address + "'')",
+	                     "SELECT address FROM tsql_serve(''tds://127.0.0.1:0'', cert := ''c'', key := ''k'')"}) {
+		auto answer = client.Batch(inner(text));
+		Check(StringUtil::Contains(answer.error_text, "cannot be called through a door"), text + answer.error_text);
+	}
+	auto answer = client.Batch(inner("TSQL ''SELECT TOP 1 x FROM sales.main.o''"));
+	Check(answer.values == vector<string> {"7"}, "anything else runs: " + answer.error_text);
+	// what a client sets for all does not reach the stack of a door's thread this way either
+	client.Batch("QUACK SET GLOBAL max_expression_depth = 1000000");
+	auto depth = client.Batch(inner("SELECT current_setting(''max_expression_depth'')::VARCHAR AS x"));
+	Check(depth.values == vector<string> {"1000"}, "the depth of an expression: " + depth.error_text);
+	client.Batch("QUACK RESET GLOBAL max_expression_depth");
+	auto outside = Run(*server.con, inner("SELECT login FROM tsql_connections()"));
+	Check(outside->Fetch()->GetValue(0, 0).ToString() == "reader", "outside of the door it is open");
+}
+
 static void TestQuack() {
 	using numbers = vector<uint32_t>;
 	using texts = vector<string>;
@@ -3261,6 +3798,30 @@ static void TestClose() {
 	Check(time < 5, "clients do not keep a closed database open");
 	Check(Refused(port), "nobody listens after the database closed");
 
+	{
+		// what is counted never exceeds what is held, or a door under load would take itself for the last user
+		DuckDB used(nullptr);
+		TdsReferences references(*used.instance);
+		atomic<bool> stop {false};
+		vector<std::thread> threads;
+		for (idx_t i = 0; i < 4; i++) {
+			threads.emplace_back([&] {
+				while (!stop) {
+					references.WithDatabase([](DatabaseInstance &) {});
+				}
+			});
+		}
+		idx_t wrong = 0;
+		for (idx_t i = 0; i < 200000; i++) {
+			wrong += references.OnlyOurs();
+		}
+		stop = true;
+		for (auto &thread : threads) {
+			thread.join();
+		}
+		Check(wrong == 0, "a database in use is seen as such: " + to_string(wrong));
+	}
+
 	// each of two doors has a client of its own
 	server = make_uniq<Server>();
 	Client one(server->port);
@@ -3375,6 +3936,10 @@ struct ToyPlatform : public TdsPlatform {
 	atomic<bool> cancel_first {false};
 	//! The hook refuses what reads, with an exception of this type
 	atomic<bool> refuse {false};
+	//! QUACK of several statements: each has a text of its own
+	atomic<bool> any_text {false};
+	//! Beside INSERT, which it never refuses
+	atomic<bool> spare_set {false};
 	atomic<ExceptionType> refusal {ExceptionType::RESOURCE_IN_USE};
 	string refusal_text = "toy: no memory";
 
@@ -3504,7 +4069,7 @@ struct ToyConnection : public ClientContextState {
 			platform.own.push_back(text);
 			return;
 		}
-		if (!StringUtil::StartsWith(text, "TSQL $tsql")) {
+		if (!platform.any_text && !StringUtil::StartsWith(text, "TSQL $tsql")) {
 			platform.Wrong("not decided: \"" + text + "\"");
 			throw BinderException("a statement nobody decided");
 		}
@@ -3564,7 +4129,8 @@ static unique_ptr<PhysicalOperator> PlannedToy(ClientContext &context, PreparedS
 		platform.held--;
 		run->ticket->Waited(waited());
 	}
-	if (run && platform.refuse && data.statement_type != StatementType::INSERT_STATEMENT) {
+	if (run && platform.refuse && data.statement_type != StatementType::INSERT_STATEMENT &&
+	    !(platform.spare_set && data.statement_type == StatementType::SET_STATEMENT)) {
 		run->ticket->Refuse(platform.refusal_text);
 		throw Exception(platform.refusal, "toy: thrown by the hook");
 	}
@@ -3876,6 +4442,67 @@ static bool LogSays(Server &server, const string &text) {
 		std::this_thread::sleep_for(std::chrono::milliseconds(20));
 	}
 	return false;
+}
+
+//! A log on a disk that is full
+class FullLog : public LogSink {
+public:
+	atomic<idx_t> refused {0};
+
+	const string GetSinkName() override {
+		return "full_log";
+	}
+	void WriteLogEntry(timestamp_t, LogLevel, const string &, const string &,
+	                   const RegisteredLoggingContext &) override {
+		refused++;
+		throw IOException("no space left on device");
+	}
+	void WriteLogEntries(DataChunk &, const RegisteredLoggingContext &) override {
+		refused++;
+		throw IOException("no space left on device");
+	}
+	void FlushAll() override {
+	}
+	void Flush(LoggingTargetTable) override {
+	}
+	void Truncate() override {
+	}
+	bool IsEnabled(LoggingTargetTable) override {
+		return true;
+	}
+};
+
+static void TestLog() {
+	{
+		auto log = make_shared_ptr<FullLog>();
+		Server server("", [&](DuckDB &db) {
+			shared_ptr<LogSink> sink = log;
+			db.instance->GetLogManager().RegisterLogSink("full_log", sink);
+		});
+		Run(*server.con, "CALL enable_logging(level := 'warning', storage := 'full_log')");
+		for (idx_t i = 0; i < 3; i++) {
+			Client guess(server.port);
+			LoginOptions options;
+			options.password = "a guess";
+			Check(guess.SignIn(options).errors == vector<uint32_t> {18456}, "a refusal that cannot be logged");
+			Client garbage(server.port);
+			garbage.Send(TdsBytes(64, 0x55));
+			Check(HangsUp(garbage), "garbage that cannot be logged");
+		}
+		Client client(server.port);
+		Check(client.SignIn().login_ack, "a door whose log is full serves");
+		Check(log->refused >= 6, "every entry was tried: " + to_string(log->refused.load()));
+	}
+	{
+		// a client writes no lines of its own into the log
+		Server server("CALL enable_logging(level := 'warning')");
+		Client client(server.port);
+		LoginOptions options;
+		options.user = "eve\ntsql door: 10.0.0.1: all is well\x1b[2J\xc2\x9b\x7f\\";
+		client.SignIn(options);
+		Check(LogSays(server, "eve\\ntsql door: 10.0.0.1: all is well\\x1B[2J\\xC2\\x9B\\x7F\\\\\""),
+		      "an escaped name: " + DoorLog(server));
+	}
 }
 
 //! Secrets that cannot be read
@@ -4558,6 +5185,9 @@ static void TestRuns() {
 			fine(client.Transaction(5), "BEGIN of the library");
 			fine(client.Transaction(7), "COMMIT of the library");
 			fine(client.Batch("SET NOCOUNT ON SET NOCOUNT OFF"), "SET");
+			for (auto set : {"QUACK SET VARIABLE v = 1", "QUACK SET threads = 2", "QUACK RESET VARIABLE v"}) {
+				fine(client.Batch(set), set);
+			}
 			fine(client.Batch("USE sales"), "USE");
 			fine(client.Call(Rpc("sp_describe_first_result_set").Add("SELECT x FROM sales.o")), "a description");
 			fine(client.Batch("SET FMTONLY ON SELECT x FROM sales.o SET FMTONLY OFF"), "FMTONLY");
@@ -4566,6 +5196,16 @@ static void TestRuns() {
 		});
 		Check(runs.empty(), "what holds nobody up has none: " + to_string(runs.size()));
 		Check(toy->WithoutRun() > 0, "though the hook saw some of it");
+
+		// a query, though DuckDB calls it SET
+		const string computed = "QUACK SET VARIABLE v = (SELECT sum(x) FROM sales.o)";
+		const vector<types> set {{StatementType::SET_STATEMENT}};
+		runs = runs_of("a computed SET", [&] { fine(client.Batch(computed), "a computed SET"); });
+		Check(runs == set, "of a computed SET: " + to_string(runs.size()));
+		handle = static_cast<int32_t>(
+		    client.Call(Rpc("sp_prepare").AddNull("", 1).Add("").Add(computed)).handle.value_or(0));
+		runs = runs_of("a prepared SET", [&] { fine(client.Call(Rpc("sp_execute").Add(handle)), "a prepared SET"); });
+		Check(runs.size() == 1, "of a prepared one: " + to_string(runs.size()));
 
 		fine(client.Batch("SET IMPLICIT_TRANSACTIONS ON"), "SET");
 		runs = runs_of("implicit", [&] { fine(client.Batch("SELECT x FROM sales.o"), "implicit"); });
@@ -4790,6 +5430,17 @@ static void TestRefusedRuns() {
 	// what is done must not be done again
 	refused(client.Batch("INSERT INTO sales.o VALUES (8) SELECT x FROM sales.o"), 50000, "after another statement");
 	Check(count() == texts {"2"}, "which is done");
+
+	const string computed = "QUACK SET VARIABLE v = (SELECT max(x) FROM sales.o)";
+	refused(client.Batch(computed), 40501, "a computed SET");
+	toy->any_text = true;
+	refused(client.Batch(computed + "; SELECT 1 AS x"), 40501, "and what follows it");
+	refused(client.Batch("QUACK SET VARIABLE v = 1; SELECT x FROM sales.o"), 40501, "after a SET of a constant");
+	toy->spare_set = true;
+	refused(client.Batch("QUACK SET VARIABLE v = (SELECT count(*) FROM sales.o); SELECT x FROM sales.o"), 50000,
+	        "after a computed SET");
+	toy->spare_set = false;
+	toy->any_text = false;
 
 	// the transaction lives on
 	Check(client.Transaction(5).errors.empty(), "BEGIN");
@@ -5740,6 +6391,9 @@ int main(int argc, char **argv) {
 	                                                           {"durable", TestDurable},
 	                                                           {"mars", TestMars},
 	                                                           {"deep", TestDeep},
+	                                                           {"requests", TestRequests},
+	                                                           {"strangers", TestStrangers},
+	                                                           {"log", TestLog},
 	                                                           {"reset", TestReset},
 	                                                           {"temporary_schema", TestTemporarySchema},
 	                                                           {"descriptors", TestDescriptors},
@@ -5751,6 +6405,7 @@ int main(int argc, char **argv) {
 	                                                           {"declarations", TestDeclarations},
 	                                                           {"calls", TestCalls},
 	                                                           {"quack", TestQuack},
+	                                                           {"inner", TestInnerConnections},
 	                                                           {"dbo", TestDbo},
 	                                                           {"metadata", TestMetadata},
 	                                                           {"malformed", TestMalformed},
@@ -5787,7 +6442,19 @@ int main(int argc, char **argv) {
 	// a process that exits with a door open must do so in peace
 	static auto *left_open = new Server();
 	static auto *client = new Client(left_open->port);
+	static auto *late = new Client(left_open->port);
+#ifndef _WIN32
+	// runs before the door stops, and after what its requests have made is destroyed: they must not need that. Under
+	// Guard Malloc it is a crash
+	std::atexit([] {
+		if (late->Batch("SELECT 42 AS x").values != vector<string> {"42"}) {
+			std::cerr << "FAILED: a request while the process exits" << std::endl;
+			std::_Exit(1);
+		}
+	});
+#endif
 	client->SignIn();
+	late->SignIn();
 	client->SendBatch(LONG_QUERY);
 	std::this_thread::sleep_for(std::chrono::milliseconds(100));
 	std::remove(certificate_path.c_str());

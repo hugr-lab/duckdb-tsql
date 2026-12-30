@@ -3,6 +3,7 @@
 namespace duckdb {
 
 class ExtensionLoader;
+class ResolveScalarFunctionTypesInput;
 
 namespace tsql {
 
@@ -15,6 +16,9 @@ namespace tsql {
 //! tsql_order(x): a uniqueidentifier as a value that DuckDB sorts as SQL Server does. Anything else is x itself once
 //! bound
 void RegisterTsqlAggregates(ExtensionLoader &loader);
+
+//! The decimals among a function's arguments take 38 digits and the scale of what is given
+void TsqlResolveDecimals(ResolveScalarFunctionTypesInput &input);
 
 } // namespace tsql
 } // namespace duckdb
