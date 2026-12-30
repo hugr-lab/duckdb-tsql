@@ -1,4 +1,5 @@
 #include "tsql_dialect.hpp"
+#include "tsql_depth.hpp"
 #include "tsql_types.hpp"
 #include "tds_session.hpp"
 #include "tsql_convert.hpp"
@@ -1262,6 +1263,8 @@ void TsqlDialect::ApplyGrammarChanges(GrammarChangesInput &input) {
 	grammar.ReplaceRule("MergeIntoStatement <- WithClause? 'MERGE' 'INTO'? TargetOptAlias MergeIntoUsingClause "
 	                    "JoinQualifier MergeMatch+ ReturningClause?",
 	                    original("MergeIntoStatement"));
+
+	TsqlCountChains(grammar);
 }
 
 void TsqlDeclarationsDialect::ApplyGrammarChanges(GrammarChangesInput &input) {
@@ -1354,7 +1357,7 @@ QualifiedName TsqlTableName(ClientContext &context, const string &written) {
 //! The door counts transactions and tells the client of them by the dialect's own statements
 static vector<unique_ptr<SQLStatement>> ReadQuack(ClientContext &context, const string &text) {
 	vector<unique_ptr<SQLStatement>> result;
-	for (auto &statement : TsqlParseQuack(context, text)) {
+	for (auto &statement : TsqlParseQuack(context, Compiled(context, TsqlQuackDialect::NAME), text)) {
 		Flatten(std::move(statement), result);
 	}
 	for (auto &statement : result) {

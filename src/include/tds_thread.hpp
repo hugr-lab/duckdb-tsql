@@ -25,6 +25,8 @@ public:
 		return handle != nullptr;
 	}
 	void Join();
+	//! Does the work on such a thread and waits for it; what the work throws is thrown here
+	static void Run(const std::function<void()> &work);
 
 private:
 	struct Handle;

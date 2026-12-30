@@ -147,6 +147,9 @@ struct TdsDuckConnection {
 	void KeepText(SQLStatement &statement, const SQLStatement &written) const;
 	//! After an error a transaction can only be rolled back
 	bool Doomed() const;
+	//! DuckDB refuses trees too deep for its stack by max_expression_depth. The door's threads are made for the default
+	//! one, and an overflow takes the whole process: what a client SETs above it does not hold
+	void LimitDepth() const;
 	string Database() const;
 	//! USE, as the client's own statement: with a platform it decides. False when there is no such database
 	bool Use(const string &database) const;

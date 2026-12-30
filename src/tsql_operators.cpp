@@ -9,6 +9,9 @@
 #include "duckdb/common/vector_operations/unary_executor.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/function/function_binder.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
+#include "duckdb/function/scalar/string_common.hpp"
 #include "duckdb/function/scalar_function.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
@@ -480,6 +483,78 @@ void SoundexFunction(DataChunk &args, ExpressionState &, Vector &result) {
 }
 
 //===--------------------------------------------------------------------===//
+// CHARINDEX and STUFF
+//===--------------------------------------------------------------------===//
+
+//! Where the text goes on after so many characters; false when it has fewer
+bool Skip(const string_t &text, int64_t characters, idx_t &position) {
+	const auto data = text.GetData();
+	const auto size = text.GetSize();
+	for (; characters > 0 && position < size; characters--) {
+		position++;
+		while (position < size && (data[position] & 0xC0) == 0x80) {
+			position++;
+		}
+	}
+	return characters <= 0;
+}
+
+int64_t Characters(const char *data, idx_t size) {
+	int64_t result = 0;
+	for (idx_t i = 0; i < size; i++) {
+		result += (data[i] & 0xC0) != 0x80;
+	}
+	return result;
+}
+
+//! CHARINDEX(find, text, start)
+void CharindexFunction(DataChunk &args, ExpressionState &, Vector &result) {
+	TernaryExecutor::Execute<string_t, string_t, int64_t, int64_t>(
+	    args.data[0], args.data[1], args.data[2], result, [](string_t find, string_t text, int64_t start) -> int64_t {
+		    start = MaxValue<int64_t>(start, 1);
+		    idx_t from = 0;
+		    if (find.GetSize() == 0 || !Skip(text, start - 1, from)) {
+			    return 0;
+		    }
+		    const auto data = text.GetData() + from;
+		    const auto found = FindStrInStr(const_uchar_ptr_cast(data), text.GetSize() - from,
+		                                    const_uchar_ptr_cast(find.GetData()), find.GetSize());
+		    return found == DConstants::INVALID_INDEX ? 0 : start + Characters(data, found);
+	    });
+}
+
+//! STUFF(text, start, length, insert). NULL where SQL Server has it: a start outside of the text, a negative length
+void StuffFunction(DataChunk &args, ExpressionState &, Vector &result) {
+	auto texts = args.data[0].Values<string_t>();
+	auto starts = args.data[1].Values<int64_t>();
+	auto lengths = args.data[2].Values<int64_t>();
+	auto inserts = args.data[3].Values<string_t>();
+	auto writer = FlatVector::Writer<string_t>(result, args.size());
+	for (idx_t i = 0; i < args.size(); i++) {
+		auto text = texts[i];
+		auto start = starts[i];
+		auto length = lengths[i];
+		idx_t head = 0;
+		if (!text.IsValid() || !start.IsValid() || !length.IsValid() || start.GetValue() < 1 || length.GetValue() < 0 ||
+		    !Skip(text.GetValue(), start.GetValue() - 1, head) || head == text.GetValue().GetSize()) {
+			writer.WriteNull();
+			continue;
+		}
+		auto value = text.GetValue();
+		auto tail = head;
+		Skip(value, length.GetValue(), tail);
+		auto insert = inserts[i];
+		const auto added = insert.IsValid() ? insert.GetValue() : string_t();
+		auto &made = writer.WriteEmptyString(head + added.GetSize() + value.GetSize() - tail);
+		auto target = made.GetDataWriteable();
+		memcpy(target, value.GetData(), head);
+		memcpy(target + head, added.GetData(), added.GetSize());
+		memcpy(target + head + added.GetSize(), value.GetData() + tail, value.GetSize() - tail);
+		made.Finalize();
+	}
+}
+
+//===--------------------------------------------------------------------===//
 // TOP n PERCENT
 //===--------------------------------------------------------------------===//
 
@@ -546,6 +621,16 @@ void RegisterTsqlOperators(ExtensionLoader &loader) {
 	TsqlTextInfo code;
 	code.length = 4;
 	loader.RegisterFunction(ScalarFunction("tsql_soundex", {LogicalType::VARCHAR}, TsqlText(code), SoundexFunction));
+
+	ScalarFunction charindex("tsql_charindex", {LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::BIGINT},
+	                         LogicalType::BIGINT, CharindexFunction);
+	charindex.SetCollationHandling(FunctionCollationHandling::PUSH_COMBINABLE_COLLATIONS);
+	loader.RegisterFunction(std::move(charindex));
+	ScalarFunction stuff("tsql_stuff",
+	                     {LogicalType::VARCHAR, LogicalType::BIGINT, LogicalType::BIGINT, LogicalType::VARCHAR},
+	                     LogicalType::VARCHAR, StuffFunction);
+	stuff.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
+	loader.RegisterFunction(std::move(stuff));
 }
 
 } // namespace tsql

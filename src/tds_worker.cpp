@@ -76,6 +76,10 @@ SqlServerError MapError(const ErrorData &error, StatementType statement) {
 		if (extra("error_subtype") == "COLUMN_NOT_FOUND") {
 			return {207, 16};
 		}
+		if (StringUtil::StartsWith(error.RawMessage(), "Cannot perform an aggregate function on an expression") ||
+		    StringUtil::StartsWith(error.RawMessage(), "aggregate function calls cannot be nested")) {
+			return {130, 15};
+		}
 		break;
 	case ExceptionType::CATALOG:
 		if (statement == StatementType::SET_STATEMENT) {

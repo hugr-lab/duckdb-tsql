@@ -234,3 +234,24 @@ query T
 SELECT string_agg(column_name, ', ' ORDER BY column_index) FROM duckdb_columns() WHERE table_name = 'names'
 ----
 length(rtrim(s)), k, u
+
+# SUM and AVG are written two and three times: one in another is refused, as SQL Server does, at any depth
+foreach expression SUM(SUM(i)) AVG(1+SUM(i)) SUM((SELECT(SUM(i)))) SUM(MAX(AVG(i))) SUM(SUM(i)OVER()) SUM(SUM(i)OVER())OVER() SUM(SUM(SUM(i)))OVER()
+
+statement error
+SELECT tsql_transpile('SELECT {expression} AS x FROM t')
+----
+Cannot perform an aggregate function on an expression containing an aggregate or a subquery.
+
+endloop
+
+query II
+TSQL $$SELECT k, SUM(SUM(x)) OVER () AS s FROM (SELECT 1 AS k, 2 AS x UNION ALL SELECT 2, 3 UNION ALL SELECT 2, 4) q GROUP BY k ORDER BY k$$
+----
+1	9
+2	9
+
+query II
+TSQL $$SELECT SUM(x), (SELECT SUM(y) FROM (SELECT 5 AS y) r) FROM (SELECT 2 AS x) q$$
+----
+2	5

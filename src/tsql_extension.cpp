@@ -1,7 +1,9 @@
 #include "tds_door.hpp"
 #include "tds_session.hpp"
+#include "tds_thread.hpp"
 #include "tsql_aggregate.hpp"
 #include "tsql_convert.hpp"
+#include "tsql_depth.hpp"
 #include "tsql_dialect.hpp"
 #include "tsql_embedding.hpp"
 #ifndef TSQL_EMBEDDED
@@ -38,18 +40,21 @@ namespace {
 //! tsql_transpile(batch): the DuckDB SQL a T-SQL batch parses into
 void TsqlTranspileFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	auto &context = state.GetContext();
-	UnaryExecutor::Execute<string_t, string_t>(args.data[0], result, args.size(), [&](string_t batch) {
-		auto statements = parser::TsqlParse(context, batch.GetString());
-		string text;
-		for (auto &statement : statements) {
-			if (!text.empty()) {
-				// SET and CALL bring their own
-				StringUtil::RTrim(text, ";");
-				text += ";\n";
+	// DuckDB's own threads have a small stack on macOS: TSQL <literal> is never read on one of them, and this may be
+	door::TdsThread::Run([&] {
+		UnaryExecutor::Execute<string_t, string_t>(args.data[0], result, args.size(), [&](string_t batch) {
+			auto statements = parser::TsqlParse(context, batch.GetString());
+			string text;
+			for (auto &statement : statements) {
+				if (!text.empty()) {
+					// SET and CALL bring their own
+					StringUtil::RTrim(text, ";");
+					text += ";\n";
+				}
+				text += statement->ToString();
 			}
-			text += statement->ToString();
-		}
-		return StringVector::AddString(result, text);
+			return StringVector::AddString(result, text);
+		});
 	});
 }
 
@@ -154,6 +159,7 @@ void Register(ExtensionLoader &loader) {
 	DialectExtension::Register(
 	    config, make_shared_ptr<parser::TsqlDialect>(parser::TsqlDialect::NAME_QUOTED_IDENTIFIER_OFF, false));
 	DialectExtension::Register(config, make_shared_ptr<parser::TsqlDeclarationsDialect>());
+	DialectExtension::Register(config, make_shared_ptr<parser::TsqlQuackDialect>());
 
 	parser::RegisterTsqlStatement(loader);
 

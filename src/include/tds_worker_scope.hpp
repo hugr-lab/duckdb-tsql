@@ -42,15 +42,16 @@ public:
 	    : session(worker.session) {
 		if (!worker.mars) {
 			duck = session.shared.get();
-			return;
-		}
-		if (worker.descriptor == 0) {
+		} else if (worker.descriptor == 0) {
 			duck = &worker.Own();
-			return;
+		} else {
+			has_turn = session.TakeTurn(worker, interrupts, [&] { return answer.Cancelled(); });
+			if (has_turn && !worker.LostTransaction()) {
+				duck = session.shared.get();
+			}
 		}
-		has_turn = session.TakeTurn(worker, interrupts, [&] { return answer.Cancelled(); });
-		if (has_turn && !worker.LostTransaction()) {
-			duck = session.shared.get();
+		if (duck) {
+			duck->LimitDepth();
 		}
 	}
 	~Place() {

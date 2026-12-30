@@ -8,7 +8,9 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/database_manager.hpp"
+#include "duckdb/main/settings.hpp"
 #include "duckdb/main/valid_checker.hpp"
+#include "duckdb/parser/parser_options.hpp"
 #include "duckdb/parser/statement/multi_statement.hpp"
 #include "duckdb/parser/statement/set_statement.hpp"
 #include "duckdb/transaction/meta_transaction.hpp"
@@ -199,6 +201,14 @@ bool TdsDuckConnection::Doomed() const {
 	auto &transaction = Context().transaction;
 	return InTransaction() && transaction.HasActiveTransaction() &&
 	       ValidChecker::IsInvalidated(transaction.ActiveTransaction());
+}
+
+void TdsDuckConnection::LimitDepth() const {
+	auto &context = Context();
+	const auto limit = ParserOptions::Builtin().max_expression_depth;
+	if (Settings::Get<MaxExpressionDepthSetting>(context) > limit) {
+		context.config.user_settings.SetUserSetting(MaxExpressionDepthSetting::SettingIndex, Value::UBIGINT(limit));
+	}
 }
 
 string TdsDuckConnection::Database() const {

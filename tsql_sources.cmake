@@ -81,6 +81,7 @@ set(TSQL_SOURCES
     tsql_extension.cpp
     tsql_tokenizer.cpp
     tsql_dialect.cpp
+    tsql_depth.cpp
     tsql_rewriter.cpp
     tsql_number.cpp
     tsql_operators.cpp

@@ -805,6 +805,87 @@ private:
 	}
 };
 
+//! May be written twice: a query that nests such calls does not grow with every level
+bool IsShort(const ParsedExpression &expr) {
+	switch (expr.GetExpressionClass()) {
+	case ExpressionClass::COLUMN_REF:
+	case ExpressionClass::CONSTANT:
+	case ExpressionClass::PARAMETER:
+		return true;
+	default:
+		return false;
+	}
+}
+
+//! A whole number written as such, not below the least one
+bool TryGetNumber(const ParsedExpression &expr, int64_t least, int64_t &number) {
+	return expr.GetExpressionClass() == ExpressionClass::CONSTANT &&
+	       expr.Cast<ConstantExpression>().GetLiteral().TryGetInt64(number) && number >= least &&
+	       number <= NumericLimits<int32_t>::Maximum();
+}
+
+expr_ptr When(expr_ptr condition, expr_ptr value, expr_ptr otherwise) {
+	auto result = make_uniq<CaseExpression>();
+	CaseCheck check;
+	check.when_expr = std::move(condition);
+	check.then_expr = std::move(value);
+	result->CaseChecksMutable().push_back(std::move(check));
+	result->ElseMutable() = std::move(otherwise);
+	return std::move(result);
+}
+
+// CHARINDEX and STUFF are made of DuckDB's functions, which a source of the rows knows too, where that is short and
+// right; otherwise of our own, with every argument once
+
+//! CHARINDEX(find, text[, start]): the position in the whole text, 0 when absent
+expr_ptr Charindex(expr_list args) {
+	// an empty text is found nowhere in T-SQL, and at once in DuckDB
+	const auto find = args[0]->GetExpressionClass() == ExpressionClass::CONSTANT
+	                      ? args[0]->Cast<ConstantExpression>().GetLiteral().ToValue()
+	                      : Value();
+	const bool finds_nothing = !find.IsNull() && find.ToString().empty();
+	if (args.size() == 2) {
+		if (!finds_nothing) {
+			return Function("instr", std::move(args[1]), std::move(args[0]));
+		}
+		args.push_back(Constant(Value::INTEGER(1)));
+	}
+	int64_t first;
+	if (finds_nothing || !IsShort(*args[0]) || !IsShort(*args[1]) || !TryGetNumber(*args[2], 1, first)) {
+		return Function("tsql_charindex", std::move(args));
+	}
+	auto start = std::move(args[2]);
+	auto found = Function("instr", Function("substr", std::move(args[1]), start->Copy()), std::move(args[0]));
+	auto absent =
+	    make_uniq<ComparisonExpression>(ExpressionType::COMPARE_EQUAL, found->Copy(), Constant(Value::INTEGER(0)));
+	auto position = Operator("-", Operator("+", std::move(found), std::move(start)), Constant(Value::INTEGER(1)));
+	return When(std::move(absent), Constant(Value::INTEGER(0)), std::move(position));
+}
+
+//! STUFF(text, start, length, insert): NULL when it starts behind the text, and a NULL to insert is an empty text
+expr_ptr Stuff(expr_list args) {
+	int64_t start;
+	int64_t length;
+	if (!IsShort(*args[0]) || !TryGetNumber(*args[1], 1, start) || !TryGetNumber(*args[2], 0, length) ||
+	    start + length > NumericLimits<int32_t>::Maximum()) {
+		return Function("tsql_stuff", std::move(args));
+	}
+	auto &text = args[0];
+	auto within = make_uniq<ComparisonExpression>(ExpressionType::COMPARE_GREATERTHANOREQUALTO,
+	                                              Function("length", text->Copy()), std::move(args[1]));
+	expr_list head;
+	head.push_back(text->Copy());
+	head.push_back(Constant(Value::INTEGER(1)));
+	head.push_back(Constant(Value::INTEGER(UnsafeNumericCast<int32_t>(start - 1))));
+	auto tail =
+	    Function("substr", std::move(text), Constant(Value::INTEGER(UnsafeNumericCast<int32_t>(start + length))));
+	expr_list parts;
+	parts.push_back(Function("substr", std::move(head)));
+	parts.push_back(std::move(args[3]));
+	parts.push_back(std::move(tail));
+	return When(std::move(within), Function("concat", std::move(parts)), Constant(Value()));
+}
+
 //! The DuckDB expression for a T-SQL builtin function, or nullptr when the call stays as it is
 expr_ptr MapFunction(FunctionExpression &function) {
 	auto &qualified = function.GetQualifiedName();
@@ -835,13 +916,7 @@ expr_ptr MapFunction(FunctionExpression &function) {
 	}
 	if (name == "iif") {
 		CheckArity(name, args, 3, 3);
-		auto result = make_uniq<CaseExpression>();
-		CaseCheck check;
-		check.when_expr = std::move(args[0]);
-		check.then_expr = std::move(args[1]);
-		result->CaseChecksMutable().push_back(std::move(check));
-		result->ElseMutable() = std::move(args[2]);
-		return std::move(result);
+		return When(std::move(args[0]), std::move(args[1]), std::move(args[2]));
 	}
 	if (name == "soundex") {
 		CheckArity(name, args, 1, 1);
@@ -874,21 +949,7 @@ expr_ptr MapFunction(FunctionExpression &function) {
 	}
 	if (name == "charindex") {
 		CheckArity(name, args, 2, 3);
-		if (args.size() == 2) {
-			return Function("instr", std::move(args[1]), std::move(args[0]));
-		}
-		// CHARINDEX(find, s, start): 1-based position in s, 0 when absent
-		auto start = std::move(args[2]);
-		auto found = Function("instr", Function("substr", std::move(args[1]), start->Copy()), std::move(args[0]));
-		auto result = make_uniq<CaseExpression>();
-		CaseCheck check;
-		check.when_expr =
-		    make_uniq<ComparisonExpression>(ExpressionType::COMPARE_EQUAL, found->Copy(), Constant(Value::INTEGER(0)));
-		check.then_expr = Constant(Value::INTEGER(0));
-		result->CaseChecksMutable().push_back(std::move(check));
-		result->ElseMutable() =
-		    Operator("-", Operator("+", std::move(found), std::move(start)), Constant(Value::INTEGER(1)));
-		return std::move(result);
+		return Charindex(std::move(args));
 	}
 	if (name == "replicate") {
 		CheckArity(name, args, 2, 2);
@@ -902,16 +963,7 @@ expr_ptr MapFunction(FunctionExpression &function) {
 	}
 	if (name == "stuff") {
 		CheckArity(name, args, 4, 4);
-		// STUFF(s, start, length, insert)
-		auto head = Function("substr", args[0]->Copy(), Constant(Value::INTEGER(1)));
-		head->Cast<FunctionExpression>().GetArgumentsMutable().emplace_back(
-		    Operator("-", args[1]->Copy(), Constant(Value::INTEGER(1))));
-		auto tail = Function("substr", std::move(args[0]), Operator("+", std::move(args[1]), std::move(args[2])));
-		expr_list parts;
-		parts.push_back(std::move(head));
-		parts.push_back(std::move(args[3]));
-		parts.push_back(std::move(tail));
-		return Function("concat", std::move(parts));
+		return Stuff(std::move(args));
 	}
 	if (name == "square") {
 		CheckArity(name, args, 1, 1);
@@ -1331,6 +1383,9 @@ protected:
 	}
 
 	void Before(ParsedExpression &expr) override {
+		if (IsSum(expr)) {
+			EnterSum(expr);
+		}
 		if (expr.GetExpressionClass() == ExpressionClass::CAST) {
 			auto &type = expr.Cast<CastExpression>().TargetType().GetTypeName();
 			if (type == "TSQL_VARBINARY" || type == "TSQL_BINARY") {
@@ -1346,6 +1401,9 @@ protected:
 	}
 
 	void Visit(expr_ptr &expr) override {
+		if (IsSum(*expr)) {
+			sums.pop_back();
+		}
 		const bool is_new = Rewrite(expr);
 		// a CASE that stands for CHARINDEX and the like is no text
 		if (states_literals && is_new && MayLoseType(*expr)) {
@@ -1356,6 +1414,32 @@ protected:
 private:
 	//! Off where a text longer than the one written may follow in the same column
 	bool states_literals = true;
+	//! The SUM and AVG around an expression: whether each is a window's
+	vector<bool> sums;
+
+	//! These are written with their argument two and three times (MapAggregate)
+	static bool IsSum(const ParsedExpression &expr) {
+		optional_ptr<const QualifiedName> name;
+		if (expr.GetExpressionClass() == ExpressionClass::WINDOW) {
+			name = expr.Cast<WindowExpression>().GetQualifiedName();
+		} else if (expr.GetExpressionClass() == ExpressionClass::FUNCTION) {
+			name = expr.Cast<FunctionExpression>().GetQualifiedName();
+		} else {
+			return false;
+		}
+		return name->Schema().empty() && (name->Name() == "sum" || name->Name() == "avg");
+	}
+
+	//! One in another would double the query with every level, and is an error in SQL Server, in a subquery as well.
+	//! Only a window's may be over one of a group
+	void EnterSum(const ParsedExpression &expr) {
+		const bool is_window = expr.GetExpressionClass() == ExpressionClass::WINDOW;
+		if (!sums.empty() && (is_window || !sums.back())) {
+			throw BinderException(
+			    "Cannot perform an aggregate function on an expression containing an aggregate or a subquery.");
+		}
+		sums.push_back(is_window);
+	}
 
 	//! False for what is made of another function and never a text
 	bool Rewrite(expr_ptr &expr) {

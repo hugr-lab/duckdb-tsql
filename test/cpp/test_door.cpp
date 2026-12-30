@@ -1532,6 +1532,24 @@ static void TestDeep() {
 		client.Batch("SELECT " + Nested("(", "1", ")", depth) + " AS x");
 		client.Batch("SELECT " + Nested("(SELECT ", "1", ")", depth) + " AS x");
 	}
+	// a chain is as deep, and its tree would be destroyed by recursion too. The limit is no client's to raise
+	client.Batch("QUACK SET max_expression_depth = 100000000");
+	const string source = "SELECT 1 AS x FROM (SELECT 1 AS y) p";
+	for (string quack : {"", "QUACK "}) {
+		for (string chain : {" EXCEPT SELECT 1 AS x", " CROSS JOIN (SELECT 1 AS y) q"}) {
+			auto refused = client.Batch(quack + source + Nested(chain, "", "", 10000));
+			Check(refused.errors == vector<uint32_t> {102}, "a chain without an end: " + quack + chain);
+		}
+		// no chain of the text, but one of the plan
+		Check(!client.Batch(quack + "SELECT 1 AS x" + Nested(", (SELECT 1 AS y) AS q", "", "", 3000)).errors.empty(),
+		      "subqueries without an end");
+	}
+	Check(client.Batch("QUACK SELECT current_setting('max_expression_depth')::INTEGER AS x").values ==
+	          vector<string> {"1000"},
+	      "the limit holds");
+	Check(client.Batch("SELECT 1 AS x" + Nested(" EXCEPT SELECT 1 AS x", "", "", 300)).rows == 0, "a chain of 300");
+	Check(client.Batch("SELECT SUM(SUM(1)) AS x").errors == vector<uint32_t> {130}, "130 for SUM in SUM");
+	Check(client.Batch("SELECT MAX(MIN(1)) AS x").errors == vector<uint32_t> {130}, "130 for MIN in MAX");
 	Check(client.Batch("SELECT 1::INTEGER AS x").rows == 1, "the process survived");
 }
 

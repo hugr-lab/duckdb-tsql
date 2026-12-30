@@ -95,6 +95,9 @@ All of them are DuckDB's own aggregates with a function around the result: `SUM(
 number is a HUGEINT; nothing reads it once the function is bound, and the optimizer drops it. So the optimizer still sees `sum` and
 `count`. The other types keep DuckDB's: `SUM` of HUGEINT is what it was. DISTINCT and a window work as before.
 
+The argument is written two or three times, so `SUM` or `AVG` in the argument of another one, in a subquery too, is refused as SQL
+Server does (error 130): the text would double with every level. Only the `SUM` of a window may be over one of a group.
+
 The formula of `CHECKSUM_AGG` was compared with SQL Server's on 540 values of both signs.
 
 ### The types stand outside of the query
