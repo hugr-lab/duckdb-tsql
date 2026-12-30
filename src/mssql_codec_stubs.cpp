@@ -67,7 +67,7 @@ bool TdsSocket::IsConnected() const {
 bool TdsSocket::ReceivePacket(TdsPacket &, int) {
 	Unused();
 }
-bool TdsSocket::ReceiveMessage(std::vector<uint8_t> &, int) {
+bool TdsSocket::ReceiveMessage(std::vector<uint8_t> &, int, size_t) {
 	Unused();
 }
 bool TdsSocket::Send(const uint8_t *, size_t) {

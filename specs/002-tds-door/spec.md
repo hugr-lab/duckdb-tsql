@@ -241,7 +241,7 @@ rest are 50000 with DuckDB's message.
 ### The codecs: a submodule
 
 - `third_party/mssql-extension`, pinned to a commit on its main that uses the same DuckDB version as ours (first pin
-  `e6439962`, since 2026-12-30 `9515b0a1`). Its files are compiled as they are, never edited here.
+  `e6439962`, since 2026-12-30 `818f4555`). Its files are compiled as they are, never edited here.
 - **51 files**, not the 16 of spec 001: `codec/` without `staging`, `tds/encoding/`, three of `tds/`, and `target_resolver`,
   `bcp_writer`, `mssql_column_info`, `mssql_value_serializer`, `mssql_counted_bytes`, `mssql_pooled_memory`, `backup_xpress`. That is
   the price of one method for every type.
