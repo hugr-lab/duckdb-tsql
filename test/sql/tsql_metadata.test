@@ -324,3 +324,12 @@ query TTT
 TSQL 'SELECT collationname(0x0904002600), collationname(0x01), COLLATIONNAME(NULL)'
 ----
 Latin1_General_100_BIN2_UTF8	NULL	NULL
+
+# a type of a fixed length, in any case: told as the one that varies, and the database lives on
+query III
+SELECT name, tsql_wire_type(name).data_type, tsql_wire_type(name).bytes
+FROM (VALUES ('tsql_char(5)'), ('Tsql_nchar(5)'), ('tsql_binary(5)')) t(name)
+----
+tsql_char(5)	129	5
+Tsql_nchar(5)	130	10
+tsql_binary(5)	128	5

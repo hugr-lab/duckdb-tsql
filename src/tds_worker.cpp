@@ -1180,7 +1180,7 @@ void TdsWorker::Commit(TdsDuckConnection &duck, TdsAnswer &answer, optional_ptr<
 			throw;
 		}
 		// a checkpoint after it failed. A client told of an error would run the transaction again
-		DUCKDB_LOG_WARNING(duck.Context(), string("tsql door: ") + ErrorData(ex).Message());
+		LogWarning(Logger::Get(duck.Context()), MessageOf(ex));
 	}
 	Ended(duck, ENVIRONMENT_COMMIT, answer);
 }

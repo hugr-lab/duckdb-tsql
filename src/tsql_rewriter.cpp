@@ -500,7 +500,8 @@ bool MayBeUuid(const ParsedExpression &expr) {
 		auto &function = expr.Cast<FunctionExpression>();
 		auto &name = function.FunctionName();
 		return name == "min" || name == "max" ||
-		       (name == "tsql_text" && MayBeUuid(function.GetArguments()[0].GetExpression()));
+		       (name == "tsql_text" && function.GetArguments().size() == 1 &&
+		        MayBeUuid(function.GetArguments()[0].GetExpression()));
 	}
 	default:
 		return false;

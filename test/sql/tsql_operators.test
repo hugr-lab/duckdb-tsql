@@ -276,3 +276,30 @@ query I
 SELECT length(tsql_transpile('SELECT ' || repeat('STUFF(', 400) || 's' || repeat(', 1, 1, ''b'')', 400) || ' AS x FROM t')) < 20000
 ----
 true
+
+# the digits that the dialect writes are a constant, whoever else calls it
+foreach digits 0 -5 i random()::INTEGER
+
+statement error
+SELECT tsql_divide(1.5, i, ${digits}) FROM (SELECT 2 AS i) q
+----
+Binder Error: tsql_divide: the digits of a number must be a constant above 0
+
+endloop
+
+# 39 digits fit in a hugeint and in no decimal
+statement error
+TSQL 'SELECT CAST(1.5 AS decimal(9,2)) / 100000000000000000000000000000000000000 AS x'
+----
+Conversion Error: Could not cast value
+
+# what is no decimal is taken for one without a scale
+query II
+SELECT tsql_divide_decimal(7, 2, 0.0), tsql_average_decimal(7, 2, 1000000)
+----
+3.5	3.500000
+
+statement error
+TSQL 'SELECT x FROM (SELECT 1 AS x) q ORDER BY tsql_text()'
+----
+Binder Error

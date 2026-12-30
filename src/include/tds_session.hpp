@@ -22,6 +22,12 @@ namespace door {
 void MarkDoorThread();
 bool IsDoorThread();
 
+//! A warning in DuckDB's log. One that cannot be written is lost, and nothing else: the threads of a door write them.
+//! Control characters are escaped, since a client chooses much of the text
+void LogWarning(Logger &logger, const string &text) noexcept;
+//! What an exception says, or nothing without the memory for it
+string MessageOf(const std::exception &ex) noexcept;
+
 //! How many strong references to the instance the door itself holds. When there are no others the database was closed
 class TdsReferences {
 public:

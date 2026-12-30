@@ -107,3 +107,8 @@ query T
 SELECT tsql_transpile($t$UPDATE t SET a = CAST(x AS datetime2(3)), b = CAST(x AS datetime2), c = CAST(x AS datetime2(6)), d = CONVERT(time(0), x, 121), e = CAST(x AS smalldatetime), f = CAST('2026-01-05T00:00:00.120' AS datetime2(3)), g = CAST('2026-01-05T00:00:00.1204' AS datetime2(3)), h = CAST('2026-01-05 10:20:00' AS smalldatetime), i = TRY_CAST(x AS datetime), j = CAST(x AS date), k = CAST(CAST(x AS datetime2) AS datetime), l = CAST(CAST(x AS time(3)) AS datetime)$t$)
 ----
 UPDATE t SET a = tsql_time_scale(CAST(x AS datetime2(3)), 3), b = CAST(x AS datetime2), c = CAST(x AS datetime2(6)), d = tsql_time_scale(CAST(tsql_time(tsql_date_text(x, 121)) AS TIME), 0), e = tsql_time_scale(CAST(tsql_datetime(tsql_date_text(x, 0)) AS smalldatetime), -1), f = CAST('2026-01-05 00:00:00.120' AS datetime2(3)), g = tsql_time_scale(CAST('2026-01-05 00:00:00.1204' AS datetime2(3)), 3), h = CAST('2026-01-05 10:20:00' AS smalldatetime), i = TRY_CAST(tsql_datetime(tsql_date_text(x, 0, true), true) AS datetime), j = CAST(x AS date), k = CAST(CAST(x AS datetime2) AS datetime), l = CAST(tsql_datetime(tsql_date_text(tsql_time_scale(CAST(tsql_time(tsql_date_text(x, 0)) AS TIME), 3), 0)) AS datetime)
+
+statement error
+TSQL 'SELECT CAST(tsql_time_scale() AS time) AS x'
+----
+Binder Error

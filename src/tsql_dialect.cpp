@@ -480,7 +480,8 @@ string TypeBeneath(const LogicalType &type, const ParsedExpression &expression) 
 	}
 	reference<const ParsedExpression> from(expression);
 	if (from.get().GetExpressionClass() == ExpressionClass::FUNCTION &&
-	    from.get().Cast<FunctionExpression>().FunctionName() == TIME_SCALE) {
+	    from.get().Cast<FunctionExpression>().FunctionName() == TIME_SCALE &&
+	    from.get().Cast<FunctionExpression>().GetArguments().size() == 2) {
 		from = from.get().Cast<FunctionExpression>().GetArguments()[0].GetExpression();
 	}
 	if (from.get().GetExpressionClass() == ExpressionClass::CAST) {

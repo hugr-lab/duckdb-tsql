@@ -96,11 +96,15 @@ OleType OleTypeOf(const door::TdsWireType &type) {
 	case 0x6A:
 	case 0x6C:
 		return OleType(131).Number(type.precision, type.scale);
+	// char(n), nchar(n) and binary(n) as those that vary: see ReadType
 	case 0xA7:
+	case 0xAF:
 		return Sized(129, type.max_length, 1);
 	case 0xE7:
+	case 0xEF:
 		return Sized(130, type.max_length, 2);
 	case 0xA5:
+	case 0xAD:
 		return Sized(128, type.max_length, 1);
 	case 0x28:
 		return OleType(133).Fraction(0);
@@ -115,7 +119,8 @@ OleType OleTypeOf(const door::TdsWireType &type) {
 	case 0x24:
 		return OleType(72);
 	default:
-		throw InternalException("tsql: a column of the TDS type %d has no OLE DB type", int(type.token));
+		// not an internal error: that one makes the whole database unusable
+		throw NotImplementedException("tsql: a column of the TDS type %d has no OLE DB type", int(type.token));
 	}
 }
 

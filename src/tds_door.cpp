@@ -69,8 +69,8 @@ public:
 	void Follow(TdsCertificateFollower::source_t source, const TdsPemPair &served, std::chrono::seconds interval) {
 		// the door joins the thread, so it outlives what this holds
 		auto report = [this](TdsPairFault fault) {
-			services.Log(services.meters->address +
-			             ": the renewed certificate is not taken, the old one stays: " + TdsFaultWord(fault));
+			services.Log(services.meters->address,
+			             string("the renewed certificate is not taken, the old one stays: ") + TdsFaultWord(fault));
 		};
 		follower = make_uniq<TdsCertificateFollower>(services.certificate, std::move(source), std::move(report), served,
 		                                             interval);
@@ -233,7 +233,7 @@ private:
 				lock_guard<mutex> guard(clients_lock);
 				clients.erase(entry);
 			}
-			services.Log(who + ": sent nothing and made room for another client");
+			services.Log(who, "sent nothing and made room for another client");
 			return true;
 		}
 		return false;
@@ -259,7 +259,7 @@ private:
 		client->connection = make_uniq<TdsConnection>(services, std::move(socket));
 		auto &address = client->connection->Address();
 		if (max_logins_per_address > 0 && !HasShare(address) && !MakeRoom(address)) {
-			services.Log(address + ": too many clients of this address sign in at once");
+			services.Log(address, "too many clients of this address sign in at once");
 			return;
 		}
 		auto &entry = *client;

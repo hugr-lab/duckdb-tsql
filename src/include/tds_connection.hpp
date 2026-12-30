@@ -82,7 +82,8 @@ struct TdsDoorServices {
 	TdsPasswordChecks password_checks;
 	shared_ptr<TdsDoorMeters> meters;
 
-	void Log(const string &text) const;
+	//! See LogWarning. `who`: a client or the door
+	void Log(const string &who, const string &text) const noexcept;
 };
 
 //! A client that signed in, as tsql_connections shows it

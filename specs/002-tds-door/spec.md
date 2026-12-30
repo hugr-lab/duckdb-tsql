@@ -103,6 +103,8 @@ Mux does not know DuckDB and Request does not know SMP, so a front (docs/design.
   login's time (`tsql_login_timeout`). The hash runs on up to 4 threads that stay until the door ends, and not on the client's: glibc keeps
   the 16 MB for the thread that took them (spec 010).
 - Every refusal is error 18456 with no reason; an unknown database is 4060. The reason goes to DuckDB's log.
+- An entry of the log that cannot be written is lost, and the door goes on. Control characters in it are escaped (`\n`, `\x1B`; a backslash is
+  doubled): a client chooses its names, and may not write lines of its own.
 
 **Guessing passwords** is limited by the price of a check and nothing else: 4 at once are at most some 35 guesses a second for the
 whole door. The door remembers no failures and blocks no login and no address, so nobody can lock a user out. A failure closes the

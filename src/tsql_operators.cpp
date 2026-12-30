@@ -1,4 +1,5 @@
 #include "tsql_operators.hpp"
+#include "tsql_aggregate.hpp"
 #include "tsql_types.hpp"
 
 #include "duckdb.hpp"
@@ -202,7 +203,22 @@ unique_ptr<FunctionData> BindDivideDecimal(BindScalarFunctionInput &input) {
 	return nullptr;
 }
 
+//! The third argument of tsql_divide, which the dialect writes
+uint8_t WrittenDigits(ClientContext &context, const Expression &expression) {
+	Value value;
+	if (expression.IsFoldable() && ExpressionExecutor::TryEvaluateScalar(context, expression, value) &&
+	    !value.IsNull()) {
+		const auto digits = value.GetValue<int32_t>();
+		if (digits >= 1) {
+			// a hugeint has up to 39
+			return UnsafeNumericCast<uint8_t>(MinValue<int32_t>(digits, MAX_WIDTH));
+		}
+	}
+	throw BinderException("tsql_divide: the digits of a number must be a constant above 0");
+}
+
 unique_ptr<Expression> BindDivide(FunctionBindExpressionInput &input) {
+	const uint8_t digits = input.children.size() == 3 ? WrittenDigits(input.context, *input.children[2]) : 0;
 	arguments_t children;
 	children.push_back(std::move(input.children[0]));
 	children.push_back(std::move(input.children[1]));
@@ -223,8 +239,7 @@ unique_ptr<Expression> BindDivide(FunctionBindExpressionInput &input) {
 			known[i] = known[1 - i];
 		} else if (input.children.size() == 3 && is(1 - i, LogicalTypeId::DECIMAL) && !is(i, LogicalTypeId::DECIMAL)) {
 			// a number as it is written: 100 is a numeric(3, 0), CAST(100 AS int) is not
-			auto digits = ExpressionExecutor::EvaluateScalar(input.context, *input.children[2]).GetValue<int32_t>();
-			sides[i].width = UnsafeNumericCast<uint8_t>(MinValue<int32_t>(digits, MAX_WIDTH));
+			sides[i].width = digits;
 		}
 	}
 	if (!has_decimal || !known[0] || !known[1]) {
@@ -636,6 +651,7 @@ void RegisterTsqlOperators(ExtensionLoader &loader) {
 	                      {LogicalTypeId::DECIMAL, LogicalTypeId::DECIMAL, LogicalTypeId::DECIMAL},
 	                      LogicalTypeId::DECIMAL, DivideFunction, BindDivideDecimal);
 	divide.SetFallible();
+	divide.SetResolveTypesCallback(TsqlResolveDecimals);
 	loader.RegisterFunction(std::move(divide));
 
 	ScalarFunctionSet like("tsql_like");

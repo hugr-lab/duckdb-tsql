@@ -57,9 +57,12 @@ TdsDoorServices::TdsDoorServices(shared_ptr<TdsReferences> references_p, shared_
       meters(make_shared_ptr<TdsDoorMeters>(references->Memory(), certificate)) {
 }
 
-void TdsDoorServices::Log(const string &text) const {
-	if (auto instance = references->Lock()) {
-		DUCKDB_LOG_WARNING(*instance, "tsql door: " + text);
+void TdsDoorServices::Log(const string &who, const string &text) const noexcept {
+	try {
+		if (auto instance = references->Lock()) {
+			LogWarning(Logger::Get(*instance), who + ": " + text);
+		}
+	} catch (...) { // NOLINT: an entry that cannot be written is lost
 	}
 }
 
@@ -83,7 +86,7 @@ TdsConnection::TdsConnection(TdsDoorServices &services_p, unique_ptr<TdsSocket> 
       packet(services.meters->memory) {
 	address = channel.Socket().PeerAddress();
 	lane_context.log = [this](const string &text) {
-		services.Log(address + ": " + text);
+		services.Log(address, text);
 	};
 }
 
@@ -491,10 +494,10 @@ void TdsConnection::Serve() {
 		ReadRequests();
 	} catch (TdsDisconnect &ex) {
 		if (!signed_in && !lane_context.dead) {
-			services.Log(address + ": " + ex.what());
+			services.Log(address, ex.what());
 		}
 	} catch (std::exception &ex) {
-		services.Log(address + ": " + ErrorData(ex).Message());
+		services.Log(address, MessageOf(ex));
 	}
 	if (!signed_in) {
 		services.before_login--;

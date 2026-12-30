@@ -20,6 +20,8 @@
 #include "duckdb/catalog/catalog_entry/duck_schema_entry.hpp"
 #include "duckdb/catalog/duck_catalog.hpp"
 #include "duckdb/execution/operator/helper/physical_result_collector.hpp"
+#include "duckdb/logging/log_manager.hpp"
+#include "duckdb/logging/log_sink.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/client_data.hpp"
@@ -4278,6 +4280,67 @@ static bool LogSays(Server &server, const string &text) {
 	return false;
 }
 
+//! A log on a disk that is full
+class FullLog : public LogSink {
+public:
+	atomic<idx_t> refused {0};
+
+	const string GetSinkName() override {
+		return "full_log";
+	}
+	void WriteLogEntry(timestamp_t, LogLevel, const string &, const string &,
+	                   const RegisteredLoggingContext &) override {
+		refused++;
+		throw IOException("no space left on device");
+	}
+	void WriteLogEntries(DataChunk &, const RegisteredLoggingContext &) override {
+		refused++;
+		throw IOException("no space left on device");
+	}
+	void FlushAll() override {
+	}
+	void Flush(LoggingTargetTable) override {
+	}
+	void Truncate() override {
+	}
+	bool IsEnabled(LoggingTargetTable) override {
+		return true;
+	}
+};
+
+static void TestLog() {
+	{
+		auto log = make_shared_ptr<FullLog>();
+		Server server("", [&](DuckDB &db) {
+			shared_ptr<LogSink> sink = log;
+			db.instance->GetLogManager().RegisterLogSink("full_log", sink);
+		});
+		Run(*server.con, "CALL enable_logging(level := 'warning', storage := 'full_log')");
+		for (idx_t i = 0; i < 3; i++) {
+			Client guess(server.port);
+			LoginOptions options;
+			options.password = "a guess";
+			Check(guess.SignIn(options).errors == vector<uint32_t> {18456}, "a refusal that cannot be logged");
+			Client garbage(server.port);
+			garbage.Send(TdsBytes(64, 0x55));
+			Check(HangsUp(garbage), "garbage that cannot be logged");
+		}
+		Client client(server.port);
+		Check(client.SignIn().login_ack, "a door whose log is full serves");
+		Check(log->refused >= 6, "every entry was tried: " + to_string(log->refused.load()));
+	}
+	{
+		// a client writes no lines of its own into the log
+		Server server("CALL enable_logging(level := 'warning')");
+		Client client(server.port);
+		LoginOptions options;
+		options.user = "eve\ntsql door: 10.0.0.1: all is well\x1b[2J\xc2\x9b\x7f\\";
+		client.SignIn(options);
+		Check(LogSays(server, "eve\\ntsql door: 10.0.0.1: all is well\\x1B[2J\\xC2\\x9B\\x7F\\\\\""),
+		      "an escaped name: " + DoorLog(server));
+	}
+}
+
 //! Secrets that cannot be read
 class BrokenSecrets : public TransactionSecretStorage {
 public:
@@ -6142,6 +6205,7 @@ int main(int argc, char **argv) {
 	                                                           {"deep", TestDeep},
 	                                                           {"requests", TestRequests},
 	                                                           {"strangers", TestStrangers},
+	                                                           {"log", TestLog},
 	                                                           {"reset", TestReset},
 	                                                           {"temporary_schema", TestTemporarySchema},
 	                                                           {"descriptors", TestDescriptors},

@@ -416,7 +416,7 @@ void TdsLane::Work() {
 	} catch (TdsDisconnect &) {
 		context.channel.Socket().Kill();
 	} catch (std::exception &ex) {
-		context.log(ErrorData(ex).Message());
+		context.log(MessageOf(ex));
 		context.channel.Socket().Kill();
 	}
 	lock_guard<mutex> guard(lock);

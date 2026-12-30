@@ -95,7 +95,7 @@ SystemType SystemTypeOf(const TdsWireType &type) {
 	case 0x24:
 		return {36, "uniqueidentifier", 16, 0, 0, 36, 16, false};
 	default:
-		throw InternalException("tsql: a column of the TDS type %d has no description", int(type.token));
+		throw NotImplementedException("tsql: a column of the TDS type %d has no description", int(type.token));
 	}
 }
 

@@ -5,6 +5,8 @@
 #include "tsql_statement.hpp"
 
 #include "duckdb/common/sql_identifier.hpp"
+#include "duckdb/logging/log_type.hpp"
+#include "duckdb/logging/logger.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/database_manager.hpp"
@@ -36,6 +38,50 @@ void MarkDoorThread() {
 
 bool IsDoorThread() {
 	return DoorThreadFlag();
+}
+
+namespace {
+
+string Escaped(const string &text) {
+	string result;
+	for (idx_t i = 0; i < text.size(); i++) {
+		const auto byte = static_cast<uint8_t>(text[i]);
+		// U+0080 to U+009F too: terminals obey them
+		const bool is_c1 = byte == 0xC2 && i + 1 < text.size() && static_cast<uint8_t>(text[i + 1]) < 0xA0;
+		if (byte >= 0x20 && byte != 0x7F && byte != '\\' && !is_c1) {
+			result += text[i];
+		} else if (byte == '\\') {
+			result += "\\\\";
+		} else if (byte == '\n') {
+			result += "\\n";
+		} else {
+			result += StringUtil::Format("\\x%02X", int(byte));
+			if (is_c1) {
+				i++;
+				result += StringUtil::Format("\\x%02X", int(static_cast<uint8_t>(text[i])));
+			}
+		}
+	}
+	return result;
+}
+
+} // namespace
+
+void LogWarning(Logger &logger, const string &text) noexcept {
+	try {
+		if (logger.ShouldLog(DefaultLogType::NAME, LogLevel::LOG_WARNING)) {
+			logger.WriteLog(DefaultLogType::NAME, LogLevel::LOG_WARNING, "tsql door: " + Escaped(text));
+		}
+	} catch (...) { // NOLINT: there is nobody to tell
+	}
+}
+
+string MessageOf(const std::exception &ex) noexcept {
+	try {
+		return ErrorData(ex).Message();
+	} catch (...) { // NOLINT: see above
+		return string();
+	}
 }
 
 //===--------------------------------------------------------------------===//
