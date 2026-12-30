@@ -1707,8 +1707,9 @@ private:
 		case ExpressionClass::FUNCTION: {
 			auto &function = expr->Cast<FunctionExpression>();
 			auto &name = function.FunctionName();
-			// x itself, but for its type
-			if ((name == "tsql_text" || name == "tsql_sum" || name == "tsql_count") && !groups.Has(*expr)) {
+			// x itself, but for its type. A client may write the call too, without an argument
+			if ((name == "tsql_text" || name == "tsql_sum" || name == "tsql_count") &&
+			    !function.GetArguments().empty() && !groups.Has(*expr)) {
 				auto alias = expr->GetAlias();
 				auto argument = std::move(function.GetArgumentsMutable()[0].GetExpressionMutable());
 				expr = std::move(argument);
@@ -1724,9 +1725,14 @@ private:
 
 	//! TOP orders by DuckDB's average, before it is cut
 	void Average(expr_ptr &expr) {
-		if (expr->GetExpressionClass() == ExpressionClass::FUNCTION &&
-		    expr->Cast<FunctionExpression>().FunctionName() == "tsql_avg") {
-			expr = Beside(expr->Cast<FunctionExpression>().GetArguments()[0].GetExpression(), "avg", true);
+		if (expr->GetExpressionClass() != ExpressionClass::FUNCTION ||
+		    expr->Cast<FunctionExpression>().FunctionName() != "tsql_avg") {
+			return;
+		}
+		auto &arguments = expr->Cast<FunctionExpression>().GetArguments();
+		// a client may write the call too, with anything in it
+		if (!arguments.empty() && arguments[0].GetExpression().GetExpressionClass() == ExpressionClass::FUNCTION) {
+			expr = Beside(arguments[0].GetExpression(), "avg", true);
 		}
 	}
 

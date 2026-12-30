@@ -1573,7 +1573,8 @@ static void TestDeep() {
 	Check(client.Batch("QUACK SELECT current_setting('max_expression_depth')::INTEGER AS x").values ==
 	          vector<string> {"1000"},
 	      "the limit holds");
-	Check(client.Batch("SELECT 1 AS x" + Nested(" EXCEPT SELECT 1 AS x", "", "", 300)).rows == 0, "a chain of 300");
+	// DuckDB plans a longer one for many seconds
+	Check(client.Batch("SELECT 1 AS x" + Nested(" EXCEPT SELECT 1 AS x", "", "", 150)).rows == 0, "a chain of 150");
 	Check(client.Batch("SELECT SUM(SUM(1)) AS x").errors == vector<uint32_t> {130}, "130 for SUM in SUM");
 	Check(client.Batch("SELECT MAX(MIN(1)) AS x").errors == vector<uint32_t> {130}, "130 for MIN in MAX");
 	Check(client.Batch("SELECT 1::INTEGER AS x").rows == 1, "the process survived");
@@ -2481,12 +2482,32 @@ static void TestPasswordOfNobody() {
 	}
 }
 
+//! A client that does not read its answer and then sends what is no packet
+static void TestDamageBesideAnswer() {
+	Server server("SET GLOBAL tsql_max_connections = 1");
+	Client stuck(server.port);
+	stuck.SignIn();
+	stuck.SendBatch("SELECT REPLICATE('x', 8000) AS x FROM range(100000)");
+	std::this_thread::sleep_for(std::chrono::milliseconds(500));
+	stuck.Send(TdsBytes(8));
+	std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+	Client next(server.port);
+	bool is_in = false;
+	try {
+		is_in = next.SignIn().login_ack;
+	} catch (std::exception &) {
+		// no place for it
+	}
+	Check(is_in, "it leaves its place, though nobody reads the answer");
+}
+
 static void TestStrangers() {
 	TestPasswordOfNobody();
 	TestAddressShare();
 	TestKeyUpdates();
 	TestSilentClients();
 	TestPlacesBeforeLogin();
+	TestDamageBesideAnswer();
 }
 
 static void TestLimits() {
@@ -3265,7 +3286,39 @@ static void TestCalls() {
 			broken(Rpc(executesql).Add("SELECT @a AS x").Add("@a sql_variant").Bytes({0, 0}).Bytes(entry.first), 8016,
 			       entry.second);
 		}
+		// of the right length, and beyond the day or the calendar: as text such a time ends DuckDB's database
+		const vector<std::pair<TdsBytes, string>> moments = {
+		    {{0x29, 0, 3, 0x80, 0x51, 1}, "time(0), 24:00:00"},
+		    {{0x29, 0, 3, 0xFF, 0xFF, 0xFF}, "time(0), the largest number"},
+		    {{0x29, 7, 5, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}, "time(7), the largest number"},
+		    {{0x28, 3, 0xFF, 0xFF, 0xFF}, "date, the largest number"},
+		    {{0x2A, 0, 6, 1, 0, 0, 0xFF, 0xFF, 0xFF}, "datetime2, the largest day"},
+		    {{0x2B, 0, 8, 1, 0, 0, 0xFF, 0xFF, 0xFF, 0, 0}, "datetimeoffset, the largest day"},
+		    {{0x6F, 8, 8, 0xFF, 0xFF, 0xFF, 0x7F, 0, 0, 0, 0}, "datetime, the largest day"}};
+		for (auto &entry : moments) {
+			broken(Rpc(executesql)
+			           .Add("SELECT CAST(@a AS varchar(40)) AS x")
+			           .Add("@a sql_variant")
+			           .Bytes({0, 0})
+			           .Bytes(entry.first),
+			       8023, entry.second);
+		}
+		const vector<std::pair<TdsBytes, string>> last = {
+		    {{0x29, 0, 3, 0x7F, 0x51, 1}, "23:59:59"},
+		    {{0x28, 3, 0xDA, 0xB9, 0x37}, "9999-12-31"},
+		    {{0x28, 3, 0, 0, 0}, "0001-01-01"},
+		    {{0x6F, 8, 8, 0x46, 0x2E, 0xFF, 0xFF, 0, 0, 0, 0}, "1753-01-01 00:00:00"}};
+		for (auto &entry : last) {
+			auto answer = client.Call(Rpc(executesql)
+			                              .Add("QUACK SELECT @a::VARCHAR AS x")
+			                              .Add("@a sql_variant")
+			                              .Bytes({0, 0})
+			                              .Bytes(entry.first));
+			Check(answer.values == texts {entry.second}, entry.second + ": " + answer.error_text);
+		}
 		broken(Rpc(executesql).Bytes({0, 0, 0x26, 3, 3, 1, 0, 0}), 8009, "an integer of 3 bytes");
+		broken(Rpc(executesql).Bytes({0, 0, 0x62, 0x49, 0x1F, 0, 0, 6, 0, 0, 0, 0x29, 1, 0, 0xFF, 0xFF, 0xFF}), 8009,
+		       "a time beyond the day in sql_variant");
 		broken(Rpc(executesql).Bytes({0, 0, 0x6D, 3, 3, 1, 2, 3}), 8009, "a float of 3 bytes");
 		// SQL Server takes a decimal that is shorter than its type
 		Check(client.Call(sql("SELECT CAST(@a AS int) AS x", "@a decimal(9)").Bytes({0, 0, 0x6A, 5, 9, 0, 3, 1, 7, 1}))

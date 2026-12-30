@@ -286,3 +286,12 @@ TSQL $$SELECT DISTINCT TOP 50 PERCENT q.a AS x, a + 1 AS y FROM (SELECT 1 AS a U
 ----
 4	5
 3	4
+
+# our own functions as a client may write them: in a running query an internal error would end the database
+query I
+SELECT count(tsql_transpile(replace(text, '%', call)))
+FROM (VALUES ('tsql_text()'), ('tsql_sum()'), ('tsql_count()'), ('tsql_avg()'), ('tsql_avg(1)'), ('tsql_avg(i, 1)')) c(call),
+     (VALUES ('SELECT i FROM t WHERE % = 1'), ('SELECT i FROM t GROUP BY i HAVING % = 1'), ('SELECT i FROM t ORDER BY %'),
+             ('SELECT TOP 1 % AS a FROM t ORDER BY a'), ('SELECT TOP 10 PERCENT % FROM t ORDER BY 1')) x(text)
+----
+30

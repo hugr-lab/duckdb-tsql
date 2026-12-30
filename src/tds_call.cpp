@@ -126,6 +126,30 @@ bool HasLengthOfType(const tds::ColumnMetadata &column, idx_t size) {
 	}
 }
 
+//! A client writes a time as a number, which may go beyond the day, or a date beyond the calendar of SQL Server. DuckDB
+//! ends the whole database when it writes such a time as text
+bool IsInCalendar(const Value &value) {
+	switch (value.type().id()) {
+	case LogicalTypeId::TIME: {
+		auto time = value.GetValueUnsafe<dtime_t>();
+		return time.value >= 0 && time.value < Interval::MICROS_PER_DAY;
+	}
+	case LogicalTypeId::DATE: {
+		auto date = value.GetValueUnsafe<date_t>();
+		return date >= Date::FromDate(1, 1, 1) && date <= Date::FromDate(9999, 12, 31);
+	}
+	case LogicalTypeId::TIMESTAMP:
+	case LogicalTypeId::TIMESTAMP_TZ: {
+		// an offset moves the first and the last day
+		auto time = value.GetValueUnsafe<timestamp_t>();
+		return time >= Timestamp::FromDatetime(Date::FromDate(0, 12, 31), dtime_t(0)) &&
+		       time < Timestamp::FromDatetime(Date::FromDate(10000, 1, 2), dtime_t(0));
+	}
+	default:
+		return true;
+	}
+}
+
 Value ReadValue(TdsReader &reader, const string &name, idx_t position) {
 	if (reader.Remaining() == 0) {
 		throw TdsDisconnect("a parameter without a type");
@@ -175,6 +199,13 @@ Value ReadValue(TdsReader &reader, const string &name, idx_t position) {
 	FlatVector::SetSize(result, count_t(1));
 	tds::encoding::TypeConverter::ConvertValue(bytes, false, column, result, 0, nullptr, nullptr);
 	auto value = result.GetValue(0);
+	if (!IsInCalendar(value)) {
+		throw TdsError(8023, StringUtil::Format(
+		                         "The incoming tabular data stream (TDS) remote procedure call (RPC) protocol stream "
+		                         "is incorrect. Parameter %llu (\"%s\"): The supplied value is not a valid instance "
+		                         "of its data type. Check the source data for invalid values.",
+		                         position, name));
+	}
 	if (type == TYPE_XML && value.type().id() == LogicalTypeId::VARCHAR &&
 	    StringUtil::StartsWith(StringValue::Get(value), BYTE_ORDER_MARK)) {
 		return Value(StringValue::Get(value).substr(strlen(BYTE_ORDER_MARK)));

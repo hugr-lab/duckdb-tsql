@@ -509,6 +509,10 @@ void TdsConnection::Serve() {
 		}
 		info.reset();
 	}
+	if (signed_in) {
+		// nobody reads the client any more, so nobody would end an answer that waits for it
+		channel.Socket().Kill();
+	}
 	EndLanes();
 	session.Close(stopped ? TdsSessionEnd::STOPPED : signed_in ? TdsSessionEnd::CLIENT : TdsSessionEnd::LOGIN);
 	channel.Socket().Kill();
