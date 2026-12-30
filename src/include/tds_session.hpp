@@ -184,6 +184,13 @@ string InBrackets(const string &name);
 
 class TdsWorker;
 
+//! What a call within the shared transaction found, and puts back when it ends
+struct TdsLoan {
+	const TdsWorker &worker;
+	TdsEnvironment environment;
+	string database;
+};
+
 //! What the MARS sessions of a client share: its login, its environment and the transaction of its library
 class TdsSession {
 public:
@@ -242,8 +249,13 @@ private:
 	void NoteDatabase(const TdsDuckConnection &duck);
 	//! After the connection's environment was put back: a platform keeps the database of a USE itself
 	void ReturnTo(const string &database, const TdsDuckConnection &duck);
-	//! Both for the shared connection when its transaction is over, and others may look at its environment
-	void PutBack(const TdsEnvironment &environment, const string &database);
+	//! A call within the shared transaction has begun
+	void Lend(const TdsLoan &loan);
+	//! It is over. `put_back`: and so is its transaction, so what it has set is still in the shared connection
+	void TakeBack(const TdsLoan &loan, bool put_back);
+	//! The client's environment for a connection beside the shared one, without what the calls of other sessions have
+	//! set there: a copy is written back, maybe after those calls are over
+	void CopyEnvironment(const TdsWorker &worker, ClientContext &target);
 
 	//! A handle for the client. All its MARS sessions share them
 	int32_t Keep(shared_ptr<const TdsPrepared> prepared);
@@ -287,6 +299,8 @@ private:
 	unique_ptr<TdsEnvironment> login_environment;
 	//! Runs everything of a client without MARS, and with MARS the transaction of the client's library
 	unique_ptr<TdsDuckConnection> shared;
+	//! In the order of the calls. Guarded by the lock
+	vector<reference<const TdsLoan>> lent;
 	//! A reset kept the transaction, and a rollback would bring dropped temporary objects back
 	bool renew_after_rollback = false;
 

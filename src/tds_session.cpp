@@ -350,15 +350,46 @@ void TdsSession::ReturnTo(const string &database, const TdsDuckConnection &duck)
 	NoteDatabase(duck);
 }
 
-void TdsSession::PutBack(const TdsEnvironment &environment, const string &database) {
+void TdsSession::Lend(const TdsLoan &loan) {
 	lock_guard<mutex> guard(lock);
-	environment.Apply(shared->Context());
-	if (platform && !StringUtil::CIEquals(noted_database, database) && !shared->Use(database)) {
-		platform->Refuse("the way back to the database \"" + database + "\"", "see the statement before");
+	lent.push_back(loan);
+}
+
+void TdsSession::TakeBack(const TdsLoan &loan, bool put_back) {
+	lock_guard<mutex> guard(lock);
+	for (idx_t i = 0; i < lent.size(); i++) {
+		if (&lent[i].get() == &loan) {
+			lent.erase_at(i);
+			break;
+		}
+	}
+	if (!put_back) {
+		return;
+	}
+	loan.environment.Apply(shared->Context());
+	if (platform && !StringUtil::CIEquals(noted_database, loan.database) && !shared->Use(loan.database)) {
+		platform->Refuse("the way back to the database \"" + loan.database + "\"", "see the statement before");
 	}
 	auto current = shared->Database();
 	if (!current.empty()) {
 		noted_database = std::move(current);
+	}
+}
+
+void TdsSession::CopyEnvironment(const TdsWorker &worker, ClientContext &target) {
+	lock_guard<mutex> guard(lock);
+	for (auto &loan : lent) {
+		if (&loan.get().worker == &worker) {
+			// a call that ended the transaction itself keeps what it has set until it is over
+			TdsEnvironment(shared->Context()).Apply(target);
+			return;
+		}
+	}
+	if (lent.empty()) {
+		TdsEnvironment(shared->Context()).Apply(target);
+	} else {
+		// the later ones found what the first had set
+		lent[0].get().environment.Apply(target);
 	}
 }
 

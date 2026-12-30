@@ -409,8 +409,7 @@ TdsDuckConnection &TdsWorker::Own() {
 		if (!own) {
 			own = session.ConnectBeside();
 		}
-		lock_guard<mutex> guard(session.lock);
-		TdsEnvironment(session.shared->Context()).Apply(own->Context());
+		session.CopyEnvironment(*this, own->Context());
 		own_ready = true;
 	}
 	return *own;
@@ -771,8 +770,12 @@ public:
 		if (sets) {
 			Place place(worker, answer);
 			if (place.duck) {
-				environment = make_uniq<TdsEnvironment>(place.duck->Context());
-				database = worker.session.Database();
+				loan = unique_ptr<TdsLoan>(
+				    new TdsLoan {worker, TdsEnvironment(place.duck->Context()), worker.session.Database()});
+				if (place.IsShared()) {
+					worker.session.Lend(*loan);
+					is_lent = true;
+				}
 			}
 		}
 		// last: a constructor that throws has no destructor to take it back
@@ -780,37 +783,24 @@ public:
 	}
 	~CallScope() {
 		worker.scope = outer;
-		if (tables.empty() && !environment) {
+		if (tables.empty() && !loan) {
 			return;
 		}
 		// a cancelled call ends too
 		const bool shares = worker.mars && worker.descriptor != 0;
-		if (shares && !worker.session.TakeTurn(
-		                  worker, [] { return false; }, [&] { return answer.Over(); })) {
-			return;
+		const bool ends = !shares || worker.session.TakeTurn(
+		                                 worker, [] { return false; }, [&] { return answer.Over(); });
+		if (ends) {
+			End(shares);
 		}
-		try {
-			if (shares && worker.LostTransaction()) {
-				// the tables went with the transaction
-				if (environment) {
-					worker.session.PutBack(*environment, database);
-				}
-				worker.session.EndTurn();
-				return;
+		if (is_lent) {
+			try {
+				worker.session.TakeBack(*loan, !shares || worker.LostTransaction());
+			} catch (std::exception &) {
+				// the database is gone
 			}
-			auto &duck = worker.mars && !shares ? worker.Own() : *worker.session.shared;
-			for (idx_t i = tables.size(); i > 0 && !duck.Doomed(); i--) {
-				TdsInternal internal(duck);
-				duck.connection->Query("DROP TABLE IF EXISTS " + tables[i - 1]);
-			}
-			if (environment) {
-				environment->Apply(duck.Context());
-				worker.session.ReturnTo(database, duck);
-			}
-		} catch (std::exception &) {
-			// the database is gone
 		}
-		if (shares) {
+		if (ends && shares) {
 			worker.session.EndTurn();
 		}
 	}
@@ -819,11 +809,32 @@ public:
 	vector<string> tables;
 
 private:
+	void End(bool shares) {
+		if (shares && worker.LostTransaction()) {
+			// the tables went with it, and the environment goes back to a connection that is nobody's now
+			return;
+		}
+		try {
+			auto &duck = worker.mars && !shares ? worker.Own() : *worker.session.shared;
+			for (idx_t i = tables.size(); i > 0 && !duck.Doomed(); i--) {
+				TdsInternal internal(duck);
+				duck.connection->Query("DROP TABLE IF EXISTS " + tables[i - 1]);
+			}
+			if (loan) {
+				loan->environment.Apply(duck.Context());
+				worker.session.ReturnTo(loan->database, duck);
+			}
+		} catch (std::exception &) {
+			// the database is gone
+		}
+	}
+
+private:
 	TdsWorker &worker;
 	TdsAnswer &answer;
 	const optional_ptr<CallScope> outer;
-	unique_ptr<TdsEnvironment> environment;
-	string database;
+	unique_ptr<TdsLoan> loan;
+	bool is_lent = false;
 };
 
 TdsWorker::Done TdsWorker::Statements(const string &text, const vector<parser::TsqlVariable> &variables,

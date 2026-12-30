@@ -165,7 +165,8 @@ hold the connection and the write would wait for ever. The price is a later firs
 The rest is as recorded from SQL Server 2025:
 
 - What `SET` and `USE` change in one session, a request that starts later in another sees: a request copies the client's environment
-  when it starts and gives it back when it ends.
+  when it starts and gives it back when it ends. What a call sets ends with the call: a request beside it copies the environment
+  the call found.
 - Only the client's library (a transaction manager request) opens the shared transaction. `BEGIN TRANSACTION` in a MARS batch is the
   batch's own; one left open is rolled back with error 3997.
 - A transaction cannot begin beside running requests (3988). `COMMIT` beside them rolls back (3981), a rollback beside them ends

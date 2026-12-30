@@ -2147,6 +2147,28 @@ static void TestMars() {
 		}
 	}
 	{
+		// nor does a request beside a call take what the call has set, and leave it to the session. The call ends its
+		// transaction itself, before the other one begins or after
+		MarsClient mars(door);
+		for (idx_t i = 0; i < 20; i++) {
+			mars.Transaction(1, 5);
+			mars.Send(0, 3,
+			          Rpc(uint16_t(10))
+			              .Add("SET NOCOUNT ON; SELECT count(*) AS x FROM range(20000000); ROLLBACK; "
+			                   "SELECT count(*) AS x FROM range(20000000)")
+			              .Message(mars.client.descriptor));
+			std::this_thread::sleep_for(std::chrono::milliseconds(i % 5 * 5));
+			mars.Send(1, 1, Client::BatchMessage("SELECT count(*)::INTEGER AS x FROM range(200000000)", 0));
+			Check(mars.ReadAnswer(0).errors.empty(), "a call that rolls back");
+			auto beside = mars.ReadAnswer(1);
+			// 3989: the transaction was still open
+			Check(beside.errors == numbers {3989} || beside.done == vector<uint16_t> {TDS_DONE_COUNT},
+			      "NOCOUNT is off beside it");
+			Check(mars.Batch(0, "SELECT 1::INTEGER AS x").done == vector<uint16_t> {TDS_DONE_COUNT},
+			      "NOCOUNT is off after it");
+		}
+	}
+	{
 		// a COMMIT and a write of another session at the same moment
 		MarsClient mars(door);
 		mars.Batch(0, "CREATE TABLE sales.race (a int)");
