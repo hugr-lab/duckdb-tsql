@@ -23,7 +23,7 @@ SELECT tsql_sum(tsql_1, tsql_2) AS "tsql_sum(sum(i) OVER (PARTITION BY k ORDER B
 query T
 SELECT tsql_transpile('SELECT t.g AS x, i + 1 AS y, COUNT(*) AS n, t.g FROM t ORDER BY x, y, n, 1, g, 9, LEN(s)')
 ----
-SELECT tsql_1 AS x, tsql_add(tsql_2, 1) AS y, tsql_count(tsql_3) AS n, tsql_1 AS g FROM (SELECT t.g AS tsql_1, i AS tsql_2, count_star() AS tsql_3, length(rtrim(s)) AS tsql_4 FROM t) AS tsql_q ORDER BY tsql_order(tsql_1) ASC NULLS FIRST, y ASC NULLS FIRST, n ASC NULLS FIRST, tsql_order(tsql_1) ASC NULLS FIRST, tsql_order(tsql_1) ASC NULLS FIRST, 9 ASC NULLS FIRST, tsql_4 ASC NULLS FIRST
+SELECT tsql_1 AS x, tsql_add(tsql_2, 1) AS y, tsql_count(tsql_3) AS n, tsql_1 AS g FROM (SELECT t.g AS tsql_1, i AS tsql_2, count_star() AS tsql_3, length(rtrim(s)) AS tsql_4 FROM t) AS tsql_q ORDER BY tsql_order(tsql_1) ASC NULLS FIRST, y ASC NULLS FIRST, n ASC NULLS FIRST, tsql_order(tsql_1) ASC NULLS FIRST, 9 ASC NULLS FIRST, tsql_4 ASC NULLS FIRST
 
 # one value for the row and its place
 query T
@@ -255,3 +255,34 @@ query II
 TSQL $$SELECT SUM(x), (SELECT SUM(y) FROM (SELECT 5 AS y) r) FROM (SELECT 2 AS x) q$$
 ----
 2	5
+
+# ORDER BY finds an expression of the select list by its name, before a column of that name, the first of two aliases and the
+# last of two columns
+query I
+SELECT tsql_transpile('SELECT TOP 2 a, 1 + b AS a, 2 + b AS a, t.c, u.c FROM t, u ORDER BY A, c, 4')
+----
+SELECT tsql_1 AS a, tsql_add(1, tsql_2) AS a, tsql_add(2, tsql_2) AS a, tsql_3 AS c, tsql_4 AS c FROM (SELECT a AS tsql_1, b AS tsql_2, t.c AS tsql_3, u.c AS tsql_4 FROM t , u ORDER BY tsql_add(1, b) ASC NULLS FIRST, u.c ASC NULLS FIRST, t.c ASC NULLS FIRST LIMIT 2) AS tsql_q
+
+# a key that is there already orders nothing, by whatever name
+query I
+SELECT tsql_transpile('SELECT TOP 2 UPPER(s) AS x, i FROM t ORDER BY x DESC, i, 1, X, 2, LEN(s), LEN(s)')
+----
+SELECT tsql_text(upper(tsql_1)) AS x, tsql_2 AS i FROM (SELECT s AS tsql_1, i AS tsql_2 FROM t ORDER BY upper(s) DESC NULLS LAST, i ASC NULLS FIRST, length(rtrim(s)) ASC NULLS FIRST LIMIT 2) AS tsql_q
+
+query I
+SELECT length(tsql_transpile('SELECT ' || repeat('a + ', 500) || 'a AS b FROM t ORDER BY b' || repeat(', b', 2000))) < 20000
+----
+true
+
+# long lists: every name, group and expression is found at once
+query I
+SELECT length(tsql_transpile('SELECT ' || string_agg('UPPER(a' || i || ') AS b' || i, ', ') || ', SUM(x) FROM t GROUP BY ' ||
+    string_agg('UPPER(a' || i || ')', ', ') || ' ORDER BY ' || string_agg('b' || i, ', '))) > 100000 FROM range(3000) r(i)
+----
+true
+
+query II
+TSQL $$SELECT DISTINCT TOP 50 PERCENT q.a AS x, a + 1 AS y FROM (SELECT 1 AS a UNION ALL SELECT 2 UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4) q ORDER BY q.a DESC, a + 1$$
+----
+4	5
+3	4

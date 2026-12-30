@@ -116,6 +116,7 @@ own. So a SELECT is divided (the owner, 2026-12-25):
 - `ORDER BY` with TOP is inside, with TOP, by DuckDB's rules: a `uniqueidentifier` in its order, an average before it is cut. The place of
   NULL stays SQL Server's; it is a part of `ORDER BY` and no function.
 - `ORDER BY` without TOP is outside, as all rows come anyway. There a `uniqueidentifier` has SQL Server's order.
+- A key that `ORDER BY` has already, by whatever name or number, is dropped: it orders nothing. SQL Server refuses it (169).
 - In a condition `tsql_text`, `tsql_sum` and `tsql_count` are left out: only their type differs, and it is not seen.
 - Not divided: a select list with `*`, `DISTINCT`, a subquery of an expression, the parts of a recursive CTE, a TOP ordered by an alias
   with `NEWID()` inside. Their answers are the same, but the query is not offered as a whole where a type of ours is in it. Neither is
@@ -150,6 +151,8 @@ Who needs a certain query to run at the source writes it in DuckDB's SQL: `QUACK
   own division replaces when it is bound; `7 / 2` is DuckDB's from the start.
 - **`LIKE`** stays DuckDB's while its pattern is a literal without `[`. Otherwise it is `tsql_like(x, pattern [, escape])`, with `[abc]`,
   `[a-z]`, `[^a]`, by code points. An unclosed `[` and an empty `[]` match nothing, as in SQL Server.
+- **`CHARINDEX`** with a start and **`STUFF`** are DuckDB's `instr` and `substr` while the texts are columns, constants or parameters
+  and the numbers are written as such; otherwise `tsql_charindex` and `tsql_stuff`, so that nested calls do not repeat their arguments.
 - **`SOUNDEX`**: four signs, `0000` for a text that does not begin with a Latin letter; it stops at the first sign that is not one.
 - **`{guid'...'}`, `{d'...'}`, `{t'...'}`, `{ts'...'}`** are a `uniqueidentifier` and three `datetime`, `{t'...'}` on today's date. `{fn ...}` is
   the function inside. All of it is read by the grammar.
