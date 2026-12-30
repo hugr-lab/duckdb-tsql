@@ -74,6 +74,7 @@ INSTALL tsql FROM hugr;
 LOAD tsql FROM hugr;
 ```
 
+Or `INSTALL tsql FROM community; LOAD tsql;`, where a new release appears later.
 [Getting started](https://hugr-lab.github.io/duckdb-tsql/getting-started/) has the rest: release candidates, and the archives of the
 [releases](https://github.com/hugr-lab/duckdb-tsql/releases).
 

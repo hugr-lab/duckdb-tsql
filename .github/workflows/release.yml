@@ -98,6 +98,8 @@ jobs:
             LOAD tsql FROM hugr;
             ```
 
+            DuckDB's community repository gets a release later: `INSTALL tsql FROM community`.
+
             Or from an archive below: `SELECT platform FROM pragma_platform()` says which one is yours. Unpack it and
             start DuckDB with `-unsigned`, since the file is not signed by DuckDB:
 

@@ -19,8 +19,17 @@ LOAD tsql FROM hugr;
 
 Keep `FROM hugr`: a plain `LOAD tsql` does not look in this repository. DuckDB does not need `-unsigned` for it.
 
-The extension is not in DuckDB's community repository yet. Release candidates and early access builds are available only from our
-repository, and only by their version: `INSTALL tsql FROM hugr VERSION '<version>'`.
+Release candidates and early access builds are available only from this repository, and only by their version:
+`INSTALL tsql FROM hugr VERSION '<version>'`.
+
+### From the community repository
+
+DuckDB knows its community repository without any setting. A new release appears there later than in ours:
+
+```sql
+INSTALL tsql FROM community;   -- once
+LOAD tsql;
+```
 
 ### From an archive
 
