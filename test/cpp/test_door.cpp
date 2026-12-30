@@ -1401,22 +1401,24 @@ static void TestPasswords() {
 		return guests;
 	};
 	{
-		Server server;
+		// under a sanitizer a check takes a second and more, and all of them have to end before the login's time does
+		const idx_t guesses = 12;
+		Server server("SET GLOBAL tsql_login_timeout = 60");
 		auto time = Seconds([&] {
-			auto guests = guess(server.port, 24);
+			auto guests = guess(server.port, guesses);
 			Client client(server.port);
 			Check(client.SignIn().login_ack, "the right password among guesses");
 			for (auto &guest : guests) {
 				guest.join();
 			}
 		});
-		Check(answered == 24 && hung_up == 0, "every guess has its answer");
-		Check(time > check * 24 / at_once * 0.8, "no more than four at once: " + to_string(time / check));
+		Check(answered == guesses && hung_up == 0, "every guess has its answer");
+		Check(time > check * guesses / at_once * 0.8, "no more than four at once: " + to_string(time / check));
 
 		// those who wait for their turn do not hold the door up
 		auto guests = guess(server.port, 60);
 		std::this_thread::sleep_for(std::chrono::milliseconds(200));
-		Check(Seconds([&] { server.Stop(); }) < 3, "stopping with a queue");
+		Check(Seconds([&] { server.Stop(); }) < MaxValue(3.0, check * 10), "stopping with a queue");
 		for (auto &guest : guests) {
 			guest.join();
 		}
