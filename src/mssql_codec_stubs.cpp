@@ -46,8 +46,7 @@ namespace tds {
 bool TdsConnection::TransitionState(ConnectionState, ConnectionState, const char *) {
 	Unused();
 }
-void TdsConnection::Close() {
-	Unused();
+void TdsConnection::Close() noexcept { // must not throw
 }
 bool TdsConnection::SendAttention() {
 	Unused();
@@ -58,8 +57,7 @@ bool TdsConnection::WaitForAttentionAck(int) {
 TdsPacket::TdsPacket() {
 	Unused();
 }
-void TdsSocket::Close() {
-	Unused();
+void TdsSocket::Close() noexcept { // must not throw
 }
 bool TdsSocket::IsConnected() const {
 	Unused();

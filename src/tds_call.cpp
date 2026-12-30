@@ -115,6 +115,8 @@ bool HasLengthOfType(const tds::ColumnMetadata &column, idx_t size) {
 	case tds::TDS_TYPE_MONEYN:
 	case tds::TDS_TYPE_DATETIMEN:
 		return size == column.max_length;
+	case tds::TDS_TYPE_UNIQUEIDENTIFIER:
+		return size == sizeof(hugeint_t);
 	case tds::TDS_TYPE_DECIMAL:
 	case tds::TDS_TYPE_NUMERIC:
 		// the sign, then as many bytes as the number needs: SQL Server takes fewer than the type has

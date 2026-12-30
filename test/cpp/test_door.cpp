@@ -3255,6 +3255,7 @@ static void TestCalls() {
 		    {{0x6E, 4, 8, 1, 0, 0, 0, 2, 0, 0, 0}, "smallmoney, 8 bytes"},
 		    {{0x6F, 8, 4, 1, 0, 1, 0}, "datetime, 4 bytes"},
 		    {{0x6F, 4, 8, 1, 0, 0, 0, 1, 0, 0, 0}, "smalldatetime, 8 bytes"},
+		    {{0x24, 16, 4, 1, 2, 3, 4}, "uniqueidentifier, 4 bytes"},
 		    {{0x6A, 5, 9, 0, 9, 1, 7, 0, 0, 0, 0, 0, 0, 0}, "decimal(9), 9 bytes"},
 		    {{0x6A, 5, 9, 0, 1, 1}, "a decimal with a sign alone"},
 		    {{0x6A, 0xFF, 38, 0, 18, 1, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
@@ -3265,7 +3266,6 @@ static void TestCalls() {
 		}
 		broken(Rpc(executesql).Bytes({0, 0, 0x26, 3, 3, 1, 0, 0}), 8009, "an integer of 3 bytes");
 		broken(Rpc(executesql).Bytes({0, 0, 0x6D, 3, 3, 1, 2, 3}), 8009, "a float of 3 bytes");
-		broken(Rpc(executesql).Bytes({0, 0, 0x24, 16, 4, 1, 2, 3, 4}), 4002, "uniqueidentifier, 4 bytes");
 		// SQL Server takes a decimal that is shorter than its type
 		Check(client.Call(sql("SELECT CAST(@a AS int) AS x", "@a decimal(9)").Bytes({0, 0, 0x6A, 5, 9, 0, 3, 1, 7, 1}))
 		              .values == texts {"263"},
