@@ -493,6 +493,17 @@ bool TdsSession::Wait(std::unique_lock<mutex> &guard, const stop_t &stop, const 
 	return true;
 }
 
+idx_t TdsPrepared::Size() const {
+	auto result = sizeof(TdsPrepared) + text.capacity() + variables.capacity() * sizeof(parser::TsqlVariable);
+	for (auto &variable : variables) {
+		result += variable.name.capacity();
+		if (variable.default_value) {
+			result += TdsTextSize(*variable.default_value);
+		}
+	}
+	return result;
+}
+
 int32_t TdsSession::Keep(shared_ptr<const TdsPrepared> statement) {
 	lock_guard<mutex> guard(lock);
 	if (prepared.size() >= MAX_PREPARED) {

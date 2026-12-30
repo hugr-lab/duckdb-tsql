@@ -405,6 +405,18 @@ struct Rpc {
 		body.WriteBytes(encoded.data(), encoded.size());
 		return *this;
 	}
+	//! nvarchar(max)
+	Rpc &AddLong(const string &value, const string &name = "") {
+		auto encoded = tds::encoding::Utf16LEEncode(value);
+		Name(name, 0).body.WriteByte(0xE7);
+		body.WriteUInt16(0xFFFF);
+		Collation(0x0409);
+		body.WriteUInt64(encoded.size());
+		body.WriteUInt32(static_cast<uint32_t>(encoded.size()));
+		body.WriteBytes(encoded.data(), encoded.size());
+		body.WriteUInt32(0);
+		return *this;
+	}
 	void Collation(uint32_t lcid, uint8_t sort = 0) {
 		body.WriteUInt32(lcid);
 		body.WriteByte(sort);
@@ -696,14 +708,7 @@ public:
 	}
 
 	void SendBatch(const string &sql, uint8_t status = TDS_STATUS_LAST) {
-		auto body = BatchMessage(sql, descriptor);
-		const idx_t payload = 32000;
-		idx_t position = 0;
-		for (; body.size() - position > payload; position += payload) {
-			auto from = body.begin() + static_cast<int64_t>(position);
-			SendPacket(1, TdsBytes(from, from + payload), status & ~TDS_STATUS_LAST);
-		}
-		SendPacket(1, TdsBytes(body.begin() + static_cast<int64_t>(position), body.end()), status);
+		SendLong(1, BatchMessage(sql, descriptor), status);
 	}
 
 	Answer Batch(const string &sql, uint8_t status = TDS_STATUS_LAST) {
@@ -740,8 +745,19 @@ public:
 		return ReadAnswer();
 	}
 
+	//! In as many packets as it needs
+	void SendLong(uint8_t type, const TdsBytes &body, uint8_t status = TDS_STATUS_LAST) {
+		const idx_t payload = 32000;
+		idx_t position = 0;
+		for (; body.size() - position > payload; position += payload) {
+			auto from = body.begin() + static_cast<int64_t>(position);
+			SendPacket(type, TdsBytes(from, from + payload), status & ~TDS_STATUS_LAST);
+		}
+		SendPacket(type, TdsBytes(body.begin() + static_cast<int64_t>(position), body.end()), status);
+	}
+
 	Answer Call(const Rpc &rpc, uint8_t status = TDS_STATUS_LAST) {
-		SendPacket(3, rpc.Message(descriptor), status);
+		SendLong(3, rpc.Message(descriptor), status);
 		return ReadAnswer();
 	}
 
@@ -1551,6 +1567,14 @@ static void TestDeep() {
 	Check(client.Batch("SELECT SUM(SUM(1)) AS x").errors == vector<uint32_t> {130}, "130 for SUM in SUM");
 	Check(client.Batch("SELECT MAX(MIN(1)) AS x").errors == vector<uint32_t> {130}, "130 for MIN in MAX");
 	Check(client.Batch("SELECT 1::INTEGER AS x").rows == 1, "the process survived");
+}
+
+static string Listed(idx_t count, const string &separator, const std::function<string(idx_t)> &item) {
+	string result;
+	for (idx_t i = 0; i < count; i++) {
+		result += (i > 0 ? separator : "") + item(i);
+	}
+	return result;
 }
 
 //! A schema in the temporary catalog, as a platform may make one: SQL cannot
@@ -2458,6 +2482,89 @@ static void TestNoMemory() {
 	slow.clear();
 	Check(Holds(server, -2000000, 2000000), "nothing is left of them");
 	Check(client.Batch(MANY_ROWS).rows == 100000, "there is room again");
+}
+
+//! What takes long, or much, only when there are many of it
+static void TestRequests() {
+	using numbers = vector<uint32_t>;
+	const int64_t mb = 1000000;
+	const uint16_t executesql = 10;
+	const uint16_t unprepare = 15;
+	Server server("SET threads = 2");
+	Client client(server.port);
+	client.SignIn();
+	auto variable = [](idx_t i) {
+		return "@v" + to_string(i);
+	};
+	auto declared = [&](idx_t count) {
+		return Listed(count, ",", [&](idx_t i) { return variable(i) + " int = " + to_string(i); });
+	};
+	{
+		// the text goes to DuckDB between two tags that are not in it
+		for (string end :
+		     {"$", "$tsql", "$tsql$", "$tsql0", "$tsql0$", "$tsql$ $tsql0$ $tsql01$ $tsql1", "$tsqlx$tsql"}) {
+			Check(client.Batch("SELECT 1::INTEGER AS x --" + end).rows == 1, "a text that ends with " + end);
+		}
+		auto tags = Listed(100000, "", [](idx_t i) { return "$tsql" + to_string(i) + "$"; });
+		Check(client.Batch("SELECT 1::INTEGER AS x --$tsql$" + tags).rows == 1, "a text full of tags");
+	}
+	{
+		// SQL Server has a limit for values, and none for declarations
+		const idx_t count = 3000;
+		Rpc rpc(executesql);
+		rpc.AddLong("SELECT @v0 + @v2999 AS x").AddLong(declared(count));
+		for (idx_t i = 0; i < 2000; i++) {
+			rpc.Add(static_cast<int32_t>(i), variable(count - 1 - i));
+		}
+		auto answer = client.Call(rpc);
+		Check(answer.values == vector<string> {"0"}, "values by name, in another order: " + answer.error_text);
+		const idx_t many = 500;
+		auto statements = Listed(many, ";", [](idx_t) { return string("SELECT @v1 AS x"); });
+		Check(client.Call(Rpc(executesql).AddLong(statements).AddLong(declared(count))).rows == many,
+		      "many statements beside many variables");
+		Check(client.Call(Rpc(executesql).AddLong(statements + ";SELECT @w AS x").AddLong(declared(count))).errors ==
+		          numbers {137},
+		      "one of them is not declared");
+		Check(client.Call(Rpc("sp_describe_first_result_set").AddLong(statements).AddLong(declared(count))).rows == 1,
+		      "their columns");
+		auto undeclared = Listed(count, " AND ", [&](idx_t i) { return variable(i) + " = CAST(1 AS int)"; });
+		Check(client.Call(Rpc("sp_describe_undeclared_parameters").AddLong("SELECT 1 AS x WHERE " + undeclared)).rows ==
+		          count,
+		      "many parameters described");
+	}
+	{
+		// a text without an end to compare with, and a cancel
+		client.SendBatch("QUACK SELECT tsql_like(repeat('a', 2000000), '%' || repeat('a', 1000000) || '[b]') AS x");
+		std::this_thread::sleep_for(std::chrono::milliseconds(300));
+		client.SendPacket(6, TdsBytes());
+		client.ReadMessage();
+		Check(client.Batch("SELECT 1::INTEGER AS x").rows == 1, "LIKE is cancelled");
+	}
+	Check(Holds(server, -2 * mb, 2 * mb), "nothing is held yet");
+	{
+		auto declarations = declared(5000);
+		for (idx_t i = 0; i < 10; i++) {
+			auto prepared = client.Call(Rpc("sp_prepare").AddNull("", 1).AddLong(declarations).Add("SELECT 1 AS x"));
+			Check(prepared.errors.empty() && prepared.handle, "sp_prepare");
+		}
+		Check(Holds(server, 5 * mb, 20 * mb), "the declarations of handles are counted");
+	}
+	{
+		// a call of 7 bytes takes hundreds
+		Rpc many(unprepare);
+		for (idx_t i = 1; i < 300000; i++) {
+			many.Next(unprepare);
+		}
+		Run(*server.con, "SET memory_limit = '60MB'");
+		Check(client.Call(many).errors == numbers {701}, "calls without room");
+		Check(client.Batch("SELECT 1::INTEGER AS x").rows == 1, "a query after them");
+		Run(*server.con, "SET memory_limit = '2GB'");
+		client.SendLong(3, many.Message(client.descriptor));
+		Check(Holds(server, 60 * mb, 300 * mb), "calls are counted");
+		client.SendPacket(6, TdsBytes());
+		client.ReadMessage();
+		Check(client.Batch("SELECT 1::INTEGER AS x").rows == 1, "a query after a cancel");
+	}
 }
 
 //! A database that closes meanwhile
@@ -5893,6 +6000,7 @@ int main(int argc, char **argv) {
 	                                                           {"durable", TestDurable},
 	                                                           {"mars", TestMars},
 	                                                           {"deep", TestDeep},
+	                                                           {"requests", TestRequests},
 	                                                           {"reset", TestReset},
 	                                                           {"temporary_schema", TestTemporarySchema},
 	                                                           {"descriptors", TestDescriptors},

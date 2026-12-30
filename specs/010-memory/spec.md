@@ -107,7 +107,8 @@ By the owner, 2026-12-26. All of it is counted in the buffer pool under the tag 
 | a request being received or waiting, the packet being read, the block being sent, TLS's bytes in and out | `TdsBuffer`: DuckDB's allocator, counted by its capacity |
 | rows that wait for their reader, and the copy of values that SQL Server has no type for | chunks made with an allocator that counts each allocation of a vector and of its strings |
 | encoded rows | the buffer of mssql-extension's encoder, whose allocations are DuckDB's and counted as they are made; its size is estimated before |
-| the text of a request, the values of its calls, the texts of handles, the login | counted by their size while they live |
+| the text of a request, the login | counted by their size while they live |
+| the calls of a request, the texts and the declarations of handles | counted by the size of the objects made of them: a call of 7 bytes takes hundreds |
 | the 16 MB of scrypt, for a check of a password | an allocation of DuckDB's allocator: scrypt is the door's own (`tds_scrypt.cpp`), OpenSSL's takes its memory from malloc |
 
 DuckDB copies the rows of a stream past its pool. The door submits a query with a `ResultFormat` of its own, `TdsChunkFormat`, that makes

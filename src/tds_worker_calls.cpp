@@ -162,42 +162,45 @@ void WithText(const string &text, const std::function<void()> &run) {
 	}
 }
 
-void CheckDeclared(const SQLStatement &statement, const vector<parser::TsqlVariable> &variables) {
+void DeclaredVariables::Check(const SQLStatement &statement) {
 	if (statement.named_param_map.empty()) {
 		return;
 	}
-	identifier_set_t declared;
-	for (auto &variable : variables) {
-		declared.insert(Identifier(variable.name));
+	if (names.empty()) {
+		for (auto &variable : variables) {
+			names.insert(Identifier(variable.name));
+		}
 	}
 	for (auto &parameter : statement.named_param_map) {
-		if (declared.find(parameter.first) == declared.end()) {
+		if (names.find(parameter.first) == names.end()) {
 			throw TdsError(137, "Must declare the scalar variable \"@" + parameter.first.GetIdentifierName() + "\".");
 		}
 	}
 }
 
-void DescribeVariables(SQLStatement &statement, const vector<parser::TsqlVariable> &variables,
-                       optional_ptr<vector<string>> undeclared) {
+void DeclaredVariables::Describe(SQLStatement &statement, optional_ptr<vector<string>> undeclared) {
 	if (!undeclared) {
-		CheckDeclared(statement, variables);
+		Check(statement);
 	}
-	vector<parser::TsqlArgument> arguments;
-	for (auto &variable : variables) {
-		parser::TsqlArgument argument;
-		argument.name = Identifier(variable.name);
-		argument.value = make_uniq<CastExpression>(variable.type, ConstantExpression::FromValue(Value()));
-		arguments.push_back(std::move(argument));
+	if (statement.named_param_map.empty()) {
+		return;
 	}
-	parser::TsqlReplaceVariables(statement, arguments, undeclared);
+	if (nulls.empty()) {
+		for (auto &variable : variables) {
+			nulls.emplace(Identifier(variable.name),
+			              make_uniq<CastExpression>(variable.type, ConstantExpression::FromValue(Value())));
+		}
+	}
+	parser::TsqlReplaceVariables(statement, nulls, undeclared);
 	parser::TsqlNumberParameters(statement);
 }
 
 TdsValues UsedValues(const identifier_map_t<idx_t> &parameters, const TdsValues &values) {
 	TdsValues result;
-	for (auto &value : values) {
-		if (parameters.find(value.first) != parameters.end()) {
-			result.insert(value);
+	for (auto &parameter : parameters) {
+		auto value = values.find(parameter.first);
+		if (value != values.end()) {
+			result.insert(*value);
 		}
 	}
 	return result;
@@ -331,7 +334,7 @@ uint32_t TdsWorker::PrepareCall(const TdsCall &call, optional<int32_t> &handle, 
 	prepared->variables = Variables(session.grammars, call, 1);
 	prepared->text = RequireText(call, 2, "stmt");
 	prepared->charge = TdsCharge(session.Memory());
-	session.references->Reserve(prepared->charge, prepared->text.capacity(), 0);
+	session.references->Reserve(prepared->charge, prepared->Size(), 0);
 	TdsValues values;
 	const bool executes = call.system_procedure == "sp_prepexec";
 	if (executes) {
@@ -482,8 +485,9 @@ TdsPlan &TdsWorker::Plan(TdsDuckConnection &duck, int32_t handle, const shared_p
 		return entry->second;
 	}
 	auto statements = duck.Read(prepared->text);
+	DeclaredVariables declared(prepared->variables);
 	for (auto &statement : statements) {
-		CheckDeclared(*statement, prepared->variables);
+		declared.Check(*statement);
 	}
 	unique_ptr<PreparedStatement> plan;
 	bool begins_implicitly = false;
@@ -517,7 +521,7 @@ void TdsWorker::ExecutePrepared(int32_t handle, const shared_ptr<const TdsPrepar
 			vector<string> names;
 			if (plan.statement) {
 				auto statements = place.duck->Read(prepared->text);
-				DescribeVariables(*statements[0], prepared->variables);
+				DeclaredVariables(prepared->variables).Describe(*statements[0]);
 				Columns(*place.duck, std::move(statements[0]), types, names);
 			}
 			if (!types.empty()) {
@@ -590,10 +594,11 @@ void TdsWorker::DescribeResult(const string &text, const vector<parser::TsqlVari
 		}
 		CheckDoomed(*place.duck);
 		auto statements = place.duck->Read(text);
+		DeclaredVariables declared(variables);
 		for (auto &statement : statements) {
-			DescribeVariables(*statement, variables);
+			declared.Describe(*statement);
 		}
-		for (idx_t i = 0; i < statements.size() && types.empty(); i++) {
+		for (idx_t i = 0; i < statements.size() && types.empty() && !answer.Cancelled(); i++) {
 			WithText(text, [&] { Columns(*place.duck, std::move(statements[i]), types, names); });
 		}
 	}
@@ -614,9 +619,13 @@ void TdsWorker::DescribeParameters(const string &text, const vector<parser::Tsql
 		auto statements = place.duck->Read(text);
 		identifier_set_t seen;
 		Running query(*this, *place.duck->connection);
+		DeclaredVariables declared(variables);
 		for (auto &statement : statements) {
+			if (answer.Cancelled()) {
+				return;
+			}
 			vector<string> undeclared;
-			DescribeVariables(*statement, variables, &undeclared);
+			declared.Describe(*statement, &undeclared);
 			for (auto &name : undeclared) {
 				if (!seen.insert(Identifier(name)).second) {
 					throw TdsError(11508, "The undeclared parameter '@" + name +
@@ -629,13 +638,13 @@ void TdsWorker::DescribeParameters(const string &text, const vector<parser::Tsql
 			statement_type = statement->type;
 			StatementSignature signature;
 			WithText(text, [&] { signature = context.BindStatement(std::move(statement)); });
+			identifier_map_t<LogicalType> found;
+			for (auto &parameter : signature.parameters) {
+				found[parameter.identifier] = parameter.type;
+			}
 			for (auto &name : undeclared) {
-				auto type = LogicalType(LogicalTypeId::UNKNOWN);
-				for (auto &parameter : signature.parameters) {
-					if (parameter.identifier == Identifier(name)) {
-						type = parameter.type;
-					}
-				}
+				auto parameter = found.find(Identifier(name));
+				auto type = parameter == found.end() ? LogicalType(LogicalTypeId::UNKNOWN) : parameter->second;
 				if (type.id() == LogicalTypeId::UNKNOWN || type.id() == LogicalTypeId::SQLNULL) {
 					throw TdsError(11506, "The parameter type for '@" + name + "' cannot be deduced.");
 				}

@@ -12,6 +12,9 @@ namespace door {
 //! What some clients call instead of setting the packet's reset flag
 constexpr const char *RESET_PROCEDURE = "sp_reset_connection";
 
+//! What the text of a value takes beside the value itself
+idx_t TdsTextSize(const Value &value);
+
 struct TdsArgument {
 	//! Without the @, empty when the client counts on the position
 	string name;
@@ -34,8 +37,9 @@ struct TdsCall {
 	void ReadName(const parser::TsqlGrammars &grammars);
 	//! The name as the door writes it, when it is one of its own procedures
 	static string SystemProcedure(const string &name);
-	//! The calls of an RPC message. TdsError when they are damaged or use what is not supported
-	static vector<TdsCall> Parse(TdsReader &reader);
+	//! The calls of an RPC message. TdsError when they are damaged or use what is not supported. A few bytes may be a
+	//! call, which takes many times more: `reserve` is told how much is needed in all, and may refuse it
+	static vector<TdsCall> Parse(TdsReader &reader, const std::function<void(idx_t bytes)> &reserve);
 };
 
 using TdsValues = identifier_map_t<BoundParameterData>;

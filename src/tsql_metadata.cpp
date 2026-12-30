@@ -565,36 +565,34 @@ unique_ptr<ParsedExpression> Text(const Identifier &name) {
 }
 
 //! The arguments of the call by the names of the parameters, NULL for one that is missing
-vector<TsqlArgument> BindParameters(const MetadataProcedure &procedure, vector<FunctionArgument> &arguments) {
-	vector<TsqlArgument> result;
+TsqlArguments BindParameters(const MetadataProcedure &procedure, vector<FunctionArgument> &arguments) {
+	TsqlArguments result;
+	vector<const char *> names;
 	for (auto name : procedure.parameters) {
 		if (name) {
-			result.push_back({Identifier(name), nullptr});
+			names.push_back(name);
+			result.emplace(Identifier(name), nullptr);
 		}
 	}
 	for (idx_t i = 0; i < arguments.size(); i++) {
-		idx_t index = i;
-		if (arguments[i].HasName()) {
-			index = 0;
-			while (index < result.size() && result[index].name != arguments[i].GetName()) {
-				index++;
-			}
-		}
-		if (index >= result.size() || result[index].value) {
+		auto parameter = arguments[i].HasName() ? result.find(arguments[i].GetName())
+		                 : i < names.size()     ? result.find(Identifier(names[i]))
+		                                        : result.end();
+		if (parameter == result.end() || parameter->second) {
 			throw InvalidInputException("Procedure or function %s has too many arguments specified.", procedure.name);
 		}
-		result[index].value = std::move(arguments[i].GetExpressionMutable());
+		parameter->second = std::move(arguments[i].GetExpressionMutable());
 	}
-	for (idx_t i = 0; i < procedure.required; i++) {
-		if (!result[i].value) {
+	for (idx_t i = 0; i < names.size(); i++) {
+		auto &value = result[Identifier(names[i])];
+		if (value) {
+			continue;
+		}
+		if (i < procedure.required) {
 			throw InvalidInputException("Procedure or function '%s' expects parameter '@%s', which was not supplied.",
-			                            procedure.name, procedure.parameters[i]);
+			                            procedure.name, names[i]);
 		}
-	}
-	for (auto &argument : result) {
-		if (!argument.value) {
-			argument.value = ConstantExpression::FromValue(Value());
-		}
+		value = ConstantExpression::FromValue(Value());
 	}
 	return result;
 }
@@ -615,11 +613,12 @@ void TsqlReadMetadata(ClientContext &context, unique_ptr<SQLStatement> &statemen
 	if (!procedure) {
 		return;
 	}
+	// what is added below never takes the place of an argument
 	auto arguments = BindParameters(*procedure, function.GetArgumentsMutable());
 	auto database = function.GetQualifiedName().Catalog();
 	if (procedure->query == LOCK) {
 		// "db"."schema"."t" as one text
-		reference<ParsedExpression> value(*arguments[2].value);
+		reference<ParsedExpression> value(*arguments.at(Identifier(procedure->parameters[2])));
 		if (value.get().GetExpressionClass() == ExpressionClass::CAST) {
 			value = *value.get().Cast<CastExpression>().ChildMutable(); // N'...'
 		}
@@ -629,21 +628,21 @@ void TsqlReadMetadata(ClientContext &context, unique_ptr<SQLStatement> &statemen
 		}
 		auto name = TsqlTableName(context, written.Cast<ConstantExpression>().GetLiteral().ToValue().ToString());
 		database = name.Catalog().empty() ? database : name.Catalog();
-		arguments.push_back({"table_schema", Text(name.Schema().empty() ? Identifier("dbo") : name.Schema())});
-		arguments.push_back({"table_name", Text(name.Name())});
+		arguments.emplace(Identifier("table_schema"), Text(name.Schema().empty() ? Identifier("dbo") : name.Schema()));
+		arguments.emplace(Identifier("table_name"), Text(name.Name()));
 	}
 	if (procedure->query == COLUMNS) {
 		const bool every_table = procedure->required == 0;
-		arguments.push_back({"every_table", ConstantExpression::FromValue(Value::BOOLEAN(every_table))});
+		arguments.emplace(Identifier("every_table"), ConstantExpression::FromValue(Value::BOOLEAN(every_table)));
 		if (every_table) {
-			arguments.push_back({"table_name", ConstantExpression::FromValue(Value())});
+			arguments.emplace(Identifier("table_name"), ConstantExpression::FromValue(Value()));
 		}
 	}
-	arguments.push_back({"dbo", Text(dbo.Schema(database))});
+	arguments.emplace(Identifier("dbo"), Text(dbo.Schema(database)));
 	auto own_database = make_uniq<FunctionExpression>(
 	    QualifiedName(Identifier(SYSTEM_CATALOG), Identifier(DEFAULT_SCHEMA), Identifier("current_database")),
 	    vector<FunctionArgument>());
-	arguments.push_back({"database", database.empty() ? std::move(own_database) : Text(database)});
+	arguments.emplace(Identifier("database"), database.empty() ? std::move(own_database) : Text(database));
 
 	Parser parser(ParserOptions::Builtin());
 	parser.ParseQuery(procedure->query);

@@ -150,7 +150,7 @@ Who needs a certain query to run at the source writes it in DuckDB's SQL: `QUACK
   as wide as its type, one written in the query as wide as its digits. Only the types tell, so it is `tsql_divide(a, b)`, which DuckDB's
   own division replaces when it is bound; `7 / 2` is DuckDB's from the start.
 - **`LIKE`** stays DuckDB's while its pattern is a literal without `[`. Otherwise it is `tsql_like(x, pattern [, escape])`, with `[abc]`,
-  `[a-z]`, `[^a]`, by code points. An unclosed `[` and an empty `[]` match nothing, as in SQL Server.
+  `[a-z]`, `[^a]`, by code points. An unclosed `[` and an empty `[]` match nothing, as in SQL Server. A cancel ends it within a value too.
 - **`CHARINDEX`** with a start and **`STUFF`** are DuckDB's `instr` and `substr` while the texts are columns, constants or parameters
   and the numbers are written as such; otherwise `tsql_charindex` and `tsql_stuff`, so that nested calls do not repeat their arguments.
 - **`SOUNDEX`**: four signs, `0000` for a text that does not begin with a Latin letter; it stops at the first sign that is not one.

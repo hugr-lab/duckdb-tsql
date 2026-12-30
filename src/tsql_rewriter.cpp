@@ -1993,7 +1993,7 @@ private:
 
 class VariableReplacer : public StatementWalk {
 public:
-	VariableReplacer(const vector<TsqlArgument> &arguments_p, optional_ptr<vector<string>> undeclared_p)
+	VariableReplacer(const TsqlArguments &arguments_p, optional_ptr<vector<string>> undeclared_p)
 	    : arguments(arguments_p), undeclared(undeclared_p) {
 	}
 
@@ -2003,13 +2003,12 @@ protected:
 			return;
 		}
 		auto name = expr->Cast<ParameterExpression>().Identifier();
-		for (auto &argument : arguments) {
-			if (argument.name == name) {
-				auto alias = expr->GetAlias();
-				expr = argument.value->Copy();
-				expr->SetAlias(alias);
-				return;
-			}
+		auto argument = arguments.find(name);
+		if (argument != arguments.end()) {
+			auto alias = expr->GetAlias();
+			expr = argument->second->Copy();
+			expr->SetAlias(alias);
+			return;
 		}
 		if (!undeclared) {
 			throw ParserException("Must declare the scalar variable \"@%s\".", name.GetIdentifierName());
@@ -2018,7 +2017,7 @@ protected:
 	}
 
 private:
-	const vector<TsqlArgument> &arguments;
+	const TsqlArguments &arguments;
 	optional_ptr<vector<string>> undeclared;
 };
 
@@ -2093,7 +2092,7 @@ void TsqlNameSchemas(SQLStatement &statement, TsqlDbo &dbo) {
 	namer.Statement(statement);
 }
 
-void TsqlReplaceVariables(SQLStatement &statement, const vector<TsqlArgument> &arguments,
+void TsqlReplaceVariables(SQLStatement &statement, const TsqlArguments &arguments,
                           optional_ptr<vector<string>> undeclared) {
 	VariableReplacer replacer(arguments, undeclared);
 	replacer.Statement(statement);

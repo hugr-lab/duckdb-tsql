@@ -489,7 +489,12 @@ TdsWorker::Done TdsWorker::RunInSession(TdsRequest &request, TdsAnswer &answer) 
 	// a linked server appends it to the call before
 	bool calls_reset = false;
 	for (auto &call : request.calls) {
-		call.ReadName(session.grammars);
+		if (!answer.Cancelled()) {
+			call.ReadName(session.grammars);
+		} else {
+			// nothing runs any more, but for a reset
+			call.system_procedure = TdsCall::SystemProcedure(call.procedure);
+		}
 		calls_reset = calls_reset || call.system_procedure == RESET_PROCEDURE;
 	}
 	const bool resets = request.reset || calls_reset;
@@ -861,8 +866,9 @@ TdsWorker::Done TdsWorker::Statements(const string &text, const vector<parser::T
 		                            written.size());
 	}
 	bool sets = false;
+	DeclaredVariables declared(variables);
 	for (idx_t i = 0; i < statements.size(); i++) {
-		CheckDeclared(*statements[i], variables);
+		declared.Check(*statements[i]);
 		sets = sets || written[i].type == StatementType::SET_STATEMENT;
 	}
 	unique_ptr<CallScope> scope_of_text;
@@ -918,10 +924,10 @@ TdsWorker::Done TdsWorker::Statement(unique_ptr<SQLStatement> statement, const T
 			return Done {0, CommandOf(type), 0};
 		}
 		vector<parser::TsqlVariable> variables;
-		for (auto &value : values) {
+		for (auto &value : UsedValues(statement->named_param_map, values)) {
 			variables.push_back({value.first.GetIdentifierName(), value.second.GetValue().type(), {}});
 		}
-		DescribeVariables(*statement, variables);
+		DeclaredVariables(variables).Describe(*statement);
 		return FormatOnly(duck, std::move(statement), answer);
 	}
 	auto database_before = !uses ? string() : session.platform ? session.Database() : duck.Database();

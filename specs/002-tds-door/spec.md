@@ -196,6 +196,7 @@ thread that exists while they run. The work itself is on DuckDB's threads. At mo
 - `sp_executesql`, `sp_prepare`, `sp_prepexec`, `sp_execute`, `sp_unprepare`, `sp_describe_first_result_set` and
   `sp_describe_undeclared_parameters` (ODBC and JDBC use the last two); by name or number; several calls in one message. Any
   other name is a procedure of the dialect's `EXEC`.
+- Declarations have no limit of their number, as in SQL Server; the values of a call have (2100).
 - **The declared type wins.** A value is cast to it before it is bound. `sp_prepare` has to describe the columns before any value:
   the door binds the text once with NULLs of the declared types (spec 004).
 - A `varchar(n)` parameter becomes VARCHAR without a length: the client counts n in its own code page, and cutting by UTF-8

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "duckdb/common/identifier.hpp"
 #include "duckdb/common/optional.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/parser/parsed_expression.hpp"
@@ -23,14 +24,11 @@ struct TsqlVariable {
 vector<TsqlVariable> ParseTsqlVariables(const TsqlGrammars &grammars, const string &declarations);
 
 //! name := value beside a TSQL statement
-struct TsqlArgument {
-	Identifier name;
-	unique_ptr<ParsedExpression> value;
-};
+using TsqlArguments = identifier_map_t<unique_ptr<ParsedExpression>>;
 
 //! Puts the values in the place of the variables. One without a value is an error, or with `undeclared` it stays and is
 //! added there each time
-void TsqlReplaceVariables(SQLStatement &statement, const vector<TsqlArgument> &arguments,
+void TsqlReplaceVariables(SQLStatement &statement, const TsqlArguments &arguments,
                           optional_ptr<vector<string>> undeclared = nullptr);
 
 //! Lists the statement's parameters in it, as DuckDB's parser does

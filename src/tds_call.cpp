@@ -197,7 +197,32 @@ TdsArgument ReadArgument(TdsReader &reader, idx_t position) {
 	return result;
 }
 
-TdsCall ReadCall(TdsReader &reader) {
+//! Counts what the calls of a message take while they are read
+class CallMeter {
+public:
+	CallMeter(TdsReader &reader_p, const std::function<void(idx_t bytes)> &reserve_p)
+	    : reader(reader_p), reserve(reserve_p), reserved(reader_p.Remaining()) {
+		reserve(reserved);
+	}
+
+	//! `size` bytes in a list, which grows to twice what is in it, and `more` beside it
+	void Add(idx_t size, idx_t more) {
+		used += size * 2 + more;
+		if (used > reserved) {
+			// in few steps: the pool has a lock
+			reserved = used + MaxValue(reader.Remaining(), used / 4);
+			reserve(reserved);
+		}
+	}
+
+private:
+	TdsReader &reader;
+	const std::function<void(idx_t bytes)> &reserve;
+	idx_t used = 0;
+	idx_t reserved;
+};
+
+TdsCall ReadCall(TdsReader &reader, CallMeter &meter) {
 	TdsCall result;
 	auto size = reader.ReadUInt16();
 	if (size == PROCEDURE_NUMBER) {
@@ -212,12 +237,15 @@ TdsCall ReadCall(TdsReader &reader) {
 		result.procedure = reader.ReadText(size);
 	}
 	reader.Skip(sizeof(uint16_t)); // options: recompile, no metadata
+	meter.Add(sizeof(TdsCall), result.procedure.capacity());
 	while (reader.Remaining() > 0) {
 		if (*reader.Rest() >= FIRST_SEPARATOR) {
 			reader.Skip(1);
 			break;
 		}
 		result.arguments.push_back(ReadArgument(reader, result.arguments.size() + 1));
+		auto &argument = result.arguments.back();
+		meter.Add(sizeof(TdsArgument), argument.name.capacity() + TdsTextSize(argument.value));
 		if (result.arguments.size() > MAX_ARGUMENTS) {
 			throw TdsError(8003, "The incoming request has too many parameters. The server supports a maximum of 2100 "
 			                     "parameters.");
@@ -228,13 +256,23 @@ TdsCall ReadCall(TdsReader &reader) {
 
 } // namespace
 
-vector<TdsCall> TdsCall::Parse(TdsReader &reader) {
+idx_t TdsTextSize(const Value &value) {
+	if (value.IsNull() || value.type().InternalType() != PhysicalType::VARCHAR) {
+		return 0;
+	}
+	return StringValue::Get(value).capacity();
+}
+
+vector<TdsCall> TdsCall::Parse(TdsReader &reader, const std::function<void(idx_t bytes)> &reserve) {
 	vector<TdsCall> result;
 	try {
+		CallMeter meter(reader, reserve);
 		do {
-			result.push_back(ReadCall(reader));
+			result.push_back(ReadCall(reader, meter));
 		} while (reader.Remaining() > 0);
 	} catch (TdsError &) {
+		throw;
+	} catch (OutOfMemoryException &) {
 		throw;
 	} catch (TdsDisconnect &) {
 		// the packets said where the message ends, so a damaged one does not cost the connection
@@ -278,14 +316,25 @@ TdsValues BindTdsArguments(const vector<parser::TsqlVariable> &variables, const 
                            idx_t first) {
 	vector<optional_ptr<const TdsArgument>> found(variables.size());
 	bool too_many = false;
+	// most clients send the values in the order of the declarations
+	identifier_map_t<idx_t> places;
+	auto place_of = [&](const string &name, idx_t expected) {
+		if (expected < variables.size() && StringUtil::CIEquals(variables[expected].name, name)) {
+			return expected;
+		}
+		if (places.empty()) {
+			for (idx_t i = 0; i < variables.size(); i++) {
+				places.emplace(Identifier(variables[i].name), i);
+			}
+		}
+		auto entry = places.find(Identifier(name));
+		return entry == places.end() ? variables.size() : entry->second;
+	};
 	for (idx_t i = first; i < arguments.size(); i++) {
 		auto &argument = arguments[i];
 		idx_t index = i - first;
 		if (!argument.name.empty()) {
-			index = 0;
-			while (index < variables.size() && !StringUtil::CIEquals(variables[index].name, argument.name)) {
-				index++;
-			}
+			index = place_of(argument.name, index);
 		}
 		if (index >= variables.size() || found[index]) {
 			too_many = true;

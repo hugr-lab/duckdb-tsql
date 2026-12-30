@@ -113,6 +113,9 @@ struct TdsPrepared {
 	string text;
 	TdsCharge charge;
 	vector<parser::TsqlVariable> variables;
+
+	//! What of it is counted
+	idx_t Size() const;
 };
 
 //! A handle's statement as one DuckDB connection prepared it

@@ -299,7 +299,7 @@ public:
 					never = true;
 					return;
 				}
-				part.ranges.emplace_back(signs[i], signs[i]);
+				Add(part, signs[i], signs[i]);
 			} else if (signs[i] == '%') {
 				part.is_run = true;
 			} else if (signs[i] == '_') {
@@ -310,13 +310,13 @@ public:
 					return;
 				}
 			} else {
-				part.ranges.emplace_back(signs[i], signs[i]);
+				Add(part, signs[i], signs[i]);
 			}
-			parts.push_back(std::move(part));
+			parts.push_back(part);
 		}
 	}
 
-	bool Matches(const string_t &text) const {
+	bool Matches(const string_t &text, optional_ptr<ClientContext> context) const {
 		if (never) {
 			return false;
 		}
@@ -327,6 +327,7 @@ public:
 		// where to try again: a run of % takes one sign more
 		idx_t run_part = DConstants::INVALID_INDEX;
 		idx_t run_position = 0;
+		idx_t compared_in_vain = 0;
 		while (true) {
 			if (part < parts.size() && parts[part].is_run) {
 				run_part = ++part;
@@ -338,7 +339,7 @@ public:
 			}
 			if (part < parts.size() && position < size) {
 				auto next = position;
-				if (parts[part].Matches(NextCodePoint(data, size, next))) {
+				if (Matches(parts[part], NextCodePoint(data, size, next))) {
 					position = next;
 					part++;
 					continue;
@@ -346,6 +347,12 @@ public:
 			}
 			if (run_part == DConstants::INVALID_INDEX || run_position >= size) {
 				return false;
+			}
+			// a long text may take its length squared: a cancel does not wait for that
+			compared_in_vain += position - run_position;
+			if (compared_in_vain >= STANDARD_VECTOR_SIZE && context) {
+				compared_in_vain = 0;
+				context->InterruptCheck();
 			}
 			NextCodePoint(data, size, run_position);
 			position = run_position;
@@ -357,20 +364,42 @@ private:
 	struct Part {
 		bool is_run = false;
 		bool negated = false;
-		vector<pair<int32_t, int32_t>> ranges;
-
-		bool Matches(int32_t sign) const {
-			for (auto &range : ranges) {
-				if (sign >= range.first && sign <= range.second) {
-					return !negated;
-				}
-			}
-			return negated;
-		}
+		//! Nearly always the only range, or none
+		int32_t first = 1;
+		int32_t last = 0;
+		//! The others, in the list all parts share: a long pattern does not take an allocation for every sign
+		idx_t more_begin = 0;
+		idx_t more_end = 0;
 	};
 	vector<Part> parts;
+	vector<pair<int32_t, int32_t>> more;
 	//! An unclosed [ and an escape before nothing
 	bool never = false;
+
+	void Add(Part &part, int32_t first, int32_t last) {
+		if (part.first > part.last) {
+			part.first = first;
+			part.last = last;
+			return;
+		}
+		if (part.more_begin == part.more_end) {
+			part.more_begin = more.size();
+		}
+		more.emplace_back(first, last);
+		part.more_end = more.size();
+	}
+
+	bool Matches(const Part &part, int32_t sign) const {
+		if (sign >= part.first && sign <= part.last) {
+			return !part.negated;
+		}
+		for (idx_t i = part.more_begin; i < part.more_end; i++) {
+			if (sign >= more[i].first && sign <= more[i].second) {
+				return !part.negated;
+			}
+		}
+		return part.negated;
+	}
 
 	static void Read(const string_t &text, vector<int32_t> &result) {
 		for (idx_t position = 0; position < text.GetSize();) {
@@ -379,7 +408,7 @@ private:
 	}
 
 	//! [abc], [a-z], [^a]; i stands at [ and is left at ]. The first ] ends it, so [] matches nothing
-	static bool ReadSet(const vector<int32_t> &signs, int32_t escape_sign, idx_t &i, Part &part) {
+	bool ReadSet(const vector<int32_t> &signs, int32_t escape_sign, idx_t &i, Part &part) {
 		i++;
 		if (i < signs.size() && signs[i] == '^' && signs[i] != escape_sign) {
 			part.negated = true;
@@ -399,7 +428,7 @@ private:
 				i++;
 				read(last);
 			}
-			part.ranges.emplace_back(first, last);
+			Add(part, first, last);
 		}
 		return i < signs.size();
 	}
@@ -423,18 +452,28 @@ private:
 	string escape_text;
 };
 
-void LikeFunction(DataChunk &args, ExpressionState &, Vector &result) {
+optional_ptr<ClientContext> ContextOf(ExpressionState &state) {
+	if (!state.HasContext()) {
+		return nullptr;
+	}
+	return state.GetContext();
+}
+
+void LikeFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+	const auto context = ContextOf(state);
 	LikeCache cache;
 	BinaryExecutor::Execute<string_t, string_t, bool>(
 	    args.data[0], args.data[1], result, args.size(),
-	    [&](string_t text, string_t pattern) { return cache.Get(pattern, nullptr).Matches(text); });
+	    [&](string_t text, string_t pattern) { return cache.Get(pattern, nullptr).Matches(text, context); });
 }
 
-void LikeEscapeFunction(DataChunk &args, ExpressionState &, Vector &result) {
+void LikeEscapeFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+	const auto context = ContextOf(state);
 	LikeCache cache;
 	TernaryExecutor::Execute<string_t, string_t, string_t, bool>(
-	    args.data[0], args.data[1], args.data[2], result,
-	    [&](string_t text, string_t pattern, string_t escape) { return cache.Get(pattern, &escape).Matches(text); });
+	    args.data[0], args.data[1], args.data[2], result, [&](string_t text, string_t pattern, string_t escape) {
+		    return cache.Get(pattern, &escape).Matches(text, context);
+	    });
 }
 
 //! DuckDB's LIKE where the pattern is known by now and has no [. With an escape DuckDB's rules differ
