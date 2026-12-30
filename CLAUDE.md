@@ -21,7 +21,7 @@ the function catalog in `functions/`).
   | duckdb | submodule `duckdb/` | `v2.0.1` (`8d78114e90a`), the v2.0-cyanoptera line |
   | extension-ci-tools | submodule `extension-ci-tools/` | branch `v2.0-cyanoptera` |
   | CI reusable workflows | `.github/workflows/distribution.yml`, `release.yml` | `@v2.0-cyanoptera`, `duckdb_version: v2.0.1` |
-  | mssql-extension (the TDS codecs) | submodule `third_party/mssql-extension/` | `0681c859` on main; it must pin the same DuckDB version |
+  | mssql-extension (the TDS codecs) | submodule `third_party/mssql-extension/` | `9515b0a1` on main; it must pin the same DuckDB version |
 
 - **Dependencies**: `openssl` and `simdutf` through vcpkg, at mssql-extension's overrides (openssl 3.6.0, simdutf 6.1.1):
   since DuckDB v2.0.1 two extensions built together may not override one port differently. A build directory configured
