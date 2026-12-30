@@ -21,6 +21,8 @@ namespace {
 constexpr uint8_t TOKEN_COLMETADATA = 0x81;
 //! SQL Server's longest identifier, in UTF-16 units: ODBC drops the connection at a longer column name
 constexpr idx_t MAX_NAME_UNITS = 128;
+//! The lengths and the end of a value of a (max) type
+constexpr idx_t AROUND_TEXT = 20;
 //! What DuckDB's comparison is, by name and in its five wire bytes
 constexpr const char *UTF8_COLLATION = "Latin1_General_100_BIN2_UTF8";
 constexpr std::array<uint8_t, 5> UTF8_COLLATION_BYTES = {{0x09, 0x04, 0x00, 0x26, 0x00}};
@@ -79,6 +81,23 @@ LogicalType SentType(const LogicalType &type) {
 	}
 }
 
+TdsRowPiece PieceOf(const vector<idx_t> &row_bytes, idx_t from, idx_t size) {
+	TdsRowPiece piece;
+	for (idx_t row = from; row < row_bytes.size() && piece.bytes < size; row++) {
+		piece.oversized = piece.oversized || row_bytes[row] > size;
+		piece.bytes += row_bytes[row];
+		piece.count++;
+	}
+	return piece;
+}
+
+//! Whether a column that is sent as another type is cast, rather than read as it is
+bool Casts(const LogicalType &type) {
+	TsqlTextInfo text;
+	TsqlBinaryInfo binary;
+	return !TryGetTsqlText(type, text) && !TryGetMssqlText(type, text) && !TryGetTsqlBinary(type, binary);
+}
+
 void WriteName(const string &name, mssql::HookedBuffer &out) {
 	auto text = tds::encoding::Utf16LEEncode(name);
 	idx_t units = MinValue<idx_t>(text.size() / 2, MAX_NAME_UNITS);
@@ -124,6 +143,8 @@ struct TdsRowStream::Columns {
 	//! The columns whose values have no fixed width, and where they are in a chunk
 	vector<mssql::BCPColumnMetadata> varying;
 	vector<int32_t> varying_from;
+	//! Whether texts go as varchar and not as nvarchar
+	bool utf8 = false;
 	//! What the others take in a row
 	idx_t fixed_bytes = 0;
 };
@@ -135,7 +156,12 @@ TdsRowStream::TdsRowStream(const vector<LogicalType> &types, const vector<string
 	}
 	for (idx_t i = 0; i < types.size(); i++) {
 		wire_types.push_back(SentType(types[i]));
-		needs_cast = needs_cast || wire_types.back() != types[i];
+		if (wire_types.back() != types[i]) {
+			needs_cast = true;
+			if (wire_types.back().InternalType() == PhysicalType::VARCHAR && Casts(types[i])) {
+				texts.emplace_back(i, TdsValueSize::OfText(types[i]));
+			}
+		}
 		TsqlTextInfo text;
 		TryGetTsqlText(types[i], text);
 		const bool as_utf8 = utf8 && !text.unicode;
@@ -155,6 +181,7 @@ TdsRowStream::TdsRowStream(const vector<LogicalType> &types, const vector<string
 		columns->tokens.push_back(token);
 		columns->metadata.push_back(std::move(described[0]));
 	}
+	columns->utf8 = utf8;
 	vector<mssql::BCPColumnMetadata> fixed;
 	for (idx_t i = 0; i < types.size(); i++) {
 		auto &column = columns->metadata[i];
@@ -206,64 +233,87 @@ void TdsRowStream::WriteHeader(mssql::HookedBuffer &out) const {
 	}
 }
 
-void TdsRowStream::Measure(DataChunk &chunk) {
-	tds::encoding::BCPRowEncoder::EstimateRowBytes(chunk, columns->varying, &columns->varying_from, row_bytes);
+void TdsRowStream::MeasureTexts(const DataChunk &chunk) {
+	text_bytes.assign(chunk.size(), 0);
+	for (auto &text : texts) {
+		text.second.AddTo(text_bytes, chunk.data[text.first]);
+	}
+}
+
+void TdsRowStream::Measure(DataChunk &converted) {
+	tds::encoding::BCPRowEncoder::EstimateRowBytes(converted, columns->varying, &columns->varying_from, row_bytes);
 	for (auto &bytes : row_bytes) {
 		bytes += columns->fixed_bytes;
 	}
 }
 
-TdsRowPiece TdsRowStream::RowsThatFit(idx_t from, idx_t size) const {
-	TdsRowPiece piece;
-	for (idx_t row = from; row < row_bytes.size() && piece.bytes < size; row++) {
-		piece.oversized = piece.oversized || row_bytes[row] > size;
-		piece.bytes += row_bytes[row];
-		piece.count++;
-	}
-	return piece;
+TdsRowPiece TdsRowStream::TextsThatFit(idx_t from, idx_t size) const {
+	return PieceOf(text_bytes, from, size);
 }
 
-void TdsRowStream::WriteRows(DataChunk &chunk, mssql::HookedBuffer &out, Allocator &allocator) {
-	if (chunk.size() == 0) {
+optional_idx TdsRowStream::EncodedTexts(const TdsRowPiece &rows) const {
+	if (texts.empty() || columns->varying.size() != texts.size()) {
+		return optional_idx();
+	}
+	// each byte is one of UTF-16's units at most
+	const idx_t of_byte = columns->utf8 ? 1 : 2;
+	return rows.bytes * of_byte + rows.count * (columns->fixed_bytes + texts.size() * AROUND_TEXT);
+}
+
+TdsRowPiece TdsRowStream::RowsThatFit(idx_t from, idx_t size) const {
+	return PieceOf(row_bytes, from, size);
+}
+
+void TdsRowStream::Convert(DataChunk &chunk, DataChunk &converted, Allocator &allocator) const {
+	if (!needs_cast) {
+		converted.InitializeEmpty(wire_types);
+		converted.Reference(chunk);
 		return;
 	}
-	DataChunk converted;
-	if (needs_cast) {
-		converted.Initialize(allocator, wire_types, chunk.size());
-		for (idx_t i = 0; i < wire_types.size(); i++) {
-			TsqlTextInfo text;
-			TsqlBinaryInfo binary;
-			if (chunk.data[i].GetType() == wire_types[i]) {
-				converted.data[i].Reference(chunk.data[i]);
-			} else if (TryGetMssqlText(chunk.data[i].GetType(), text)) {
-				if (text.length > 0) {
-					CheckRoom(chunk.data[i], chunk.size(), NumericCast<idx_t>(text.length), columns->metadata[i].name);
-				}
-				converted.data[i].Reinterpret(chunk.data[i]);
-			} else if (TryGetTsqlText(chunk.data[i].GetType(), text) ||
-			           TryGetTsqlBinary(chunk.data[i].GetType(), binary)) {
-				converted.data[i].Reinterpret(chunk.data[i]);
-			} else {
-				VectorOperations::DefaultCast(chunk.data[i], converted.data[i], chunk.size());
+	converted.Initialize(allocator, wire_types, chunk.size());
+	for (idx_t i = 0; i < wire_types.size(); i++) {
+		TsqlTextInfo text;
+		if (chunk.data[i].GetType() == wire_types[i]) {
+			converted.data[i].Reference(chunk.data[i]);
+		} else if (Casts(chunk.data[i].GetType())) {
+			VectorOperations::DefaultCast(chunk.data[i], converted.data[i], chunk.size());
+		} else {
+			if (TryGetMssqlText(chunk.data[i].GetType(), text) && text.length > 0) {
+				CheckRoom(chunk.data[i], chunk.size(), NumericCast<idx_t>(text.length), columns->metadata[i].name);
 			}
+			converted.data[i].Reinterpret(chunk.data[i]);
 		}
-		converted.SetChildCardinality(chunk.size());
+	}
+	converted.SetChildCardinality(chunk.size());
+}
+
+void TdsRowStream::WriteConverted(DataChunk &converted, mssql::HookedBuffer &out) const {
+	if (converted.size() == 0) {
+		return;
 	}
 	for (idx_t i = 0; i < wire_types.size(); i++) {
 		if (wire_types[i].id() == LogicalTypeId::DOUBLE) {
-			CheckFinite<double>(chunk.data[i], chunk.size(), columns->metadata[i].name);
+			CheckFinite<double>(converted.data[i], converted.size(), columns->metadata[i].name);
 		} else if (wire_types[i].id() == LogicalTypeId::FLOAT) {
-			CheckFinite<float>(chunk.data[i], chunk.size(), columns->metadata[i].name);
+			CheckFinite<float>(converted.data[i], converted.size(), columns->metadata[i].name);
 		}
 	}
 	const auto size_before = out.size();
 	try {
-		tds::encoding::BCPRowEncoder::EncodeChunk(out, needs_cast ? converted : chunk, columns->metadata, nullptr,
-		                                          out.capacity());
+		tds::encoding::BCPRowEncoder::EncodeChunk(out, converted, columns->metadata, nullptr, out.capacity());
 	} catch (...) {
 		out.resize(size_before);
 		throw;
 	}
+}
+
+void TdsRowStream::WriteRows(DataChunk &chunk, mssql::HookedBuffer &out, Allocator &allocator) const {
+	if (chunk.size() == 0) {
+		return;
+	}
+	DataChunk converted;
+	Convert(chunk, converted, allocator);
+	WriteConverted(converted, out);
 }
 
 } // namespace door

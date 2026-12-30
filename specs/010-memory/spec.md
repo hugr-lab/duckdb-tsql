@@ -115,6 +115,10 @@ the same chunks in counted memory; a result kept whole goes to DuckDB's buffer m
 door's buffers through a BIO of the door, without copies of its own, and gives its own ones back between requests
 (`SSL_MODE_RELEASE_BUFFERS`).
 
+Both sizes are known before anything is allocated (`TdsValueSize`). A chunk that waits is sized by what its flat copy takes: a value DuckDB
+holds once and repeats is there for each row. A value without a type in SQL Server (a STRUCT, a list, an ENUM) is sized by the longest text it
+may become; a chunk is converted in parts of about `tsql_answer_piece_size`, and a row beyond that is refused when there is no room for it.
+
 The allocator and the pool are shared pointers of the database's configuration. A buffer holds them, not the database: it neither keeps a
 closed database open nor is left without its allocator.
 

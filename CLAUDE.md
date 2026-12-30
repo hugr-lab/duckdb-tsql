@@ -66,6 +66,7 @@ src/
   tds_login.cpp          # the tsql_login secret: a scrypt verifier
   tds_scrypt.cpp         # scrypt in DuckDB's memory: OpenSSL's own takes it from malloc
   tds_memory.cpp         # what the door allocates, counted in DuckDB's buffer pool: buffers, rows that wait for the client (spec 010)
+  tds_value_size.cpp     # what a column's values take as a copy or as text, before they are made (spec 010)
   tds_certificate.cpp    # the door's certificate, which changes while it serves; its files or the tsql_certificate secret (spec 014)
   tds_ticket.cpp         # one request for the platform's queue, and what a door counts (spec 010)
   tds_channel.cpp        # TLS, inside PRELOGIN (TDS 7.x) or first (TDS 8)

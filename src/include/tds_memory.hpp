@@ -74,6 +74,10 @@ private:
 void ReserveCounted(mssql::HookedBuffer &buffer, const shared_ptr<TdsMemory> &memory, BufferManager &buffers,
                     idx_t new_capacity);
 
+//! Runs what allocates about that many bytes by `memory.counted`. DuckDB may refuse it before: OutOfMemoryException
+void WithRoom(const shared_ptr<TdsMemory> &memory, BufferManager &buffers, idx_t bytes,
+              const std::function<void()> &run);
+
 //! Bytes of DuckDB's allocator that the pool counts
 class TdsBuffer {
 public:

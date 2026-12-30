@@ -2320,6 +2320,25 @@ static void TestMemory() {
 		Check(Holds(server, 100 * mb, 180 * mb), "a large value is counted, as DuckDB's and as encoded");
 	}
 	Check(Holds(server, -slack, slack), "nothing is left of a large value");
+	// small values whose text is long: the name of a field, the label of an ENUM
+	const string longest(100000, 'n');
+	const string field = "struct_pack(\"" + longest + "\" := range)";
+	for (auto &value : {field, "'" + longest + "'::ENUM ('" + longest + "')"}) {
+		const string sql = "QUACK SELECT " + value + " AS x FROM range(2048)";
+		Client client(server.port);
+		client.SignIn();
+		client.SendBatch(sql);
+		int64_t most = 0;
+		for (idx_t i = 0; i < 50; i++) {
+			most = MaxValue(most, Held(server));
+			std::this_thread::sleep_for(std::chrono::milliseconds(10));
+		}
+		Check(most > mb && most < 20 * mb, "texts are made as they are read, " + to_string(most) + " bytes held");
+		Client reads(server.port);
+		reads.SignIn();
+		Check(reads.Batch(sql).rows == 2048, "and none is lost");
+	}
+	Check(Holds(server, -slack, slack), "nothing is left of texts");
 	{
 		Client client(server.port);
 		client.SignIn();
@@ -2367,6 +2386,15 @@ static void TestNoMemory() {
 	auto large = client.Batch("QUACK SELECT repeat('x', 70000000) AS x");
 	Check(large.errors == numbers {701}, "a value without room: " + large.error_text);
 	Check(client.Batch("SELECT 1::INTEGER AS x").rows == 1, "a query after a refused value");
+	// a value DuckDB holds once is copied for each row
+	const string repeated = "repeat('x', 100000)";
+	for (auto &value : {repeated, "[" + repeated + "]", "{'a': " + repeated + "}",
+	                    "[" + repeated + ", 'y']::VARCHAR[2]", "CASE WHEN range >= 0 THEN " + repeated + " END",
+	                    // which has the names of its fields in each row
+	                    "struct_pack(\"" + string(100000, 'n') + "\" := range)::VARIANT"}) {
+		auto rows = client.Batch("QUACK SELECT " + value + " AS x FROM range(2048)");
+		Check(rows.errors == numbers {701}, "a repeated value without room: " + value.substr(0, 40) + rows.error_text);
+	}
 	// clients that do not read cannot take more than there is
 	vector<unique_ptr<Client>> slow;
 	for (idx_t i = 0; i < 8; i++) {

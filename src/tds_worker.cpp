@@ -1005,33 +1005,72 @@ TdsWorker::Done TdsWorker::Rows(Place &place, Running &query, TdsPlatformRun &ru
 	answer.ticket->HoldsRowsIn(place_memory);
 	TdsRowStream encoder(reader.types, reader.names, utf8);
 	encoder.WriteHeader(answer.tokens.bytes);
+	// the chunk itself, or a part of it
+	auto rows_of = [](DataChunk &chunk, idx_t from, idx_t count, DataChunk &part) -> DataChunk & {
+		if (count == chunk.size()) {
+			return chunk;
+		}
+		part.InitializeEmpty(chunk.GetTypes());
+		SelectionVector rows(count);
+		for (idx_t i = 0; i < count; i++) {
+			rows.set_index(i, from + i);
+		}
+		part.Slice(chunk, rows, count);
+		return part;
+	};
+	//! `known`: what all of it takes, when it is one piece
+	auto write = [&](DataChunk &converted, optional_idx known) {
+		TdsRowPiece rows;
+		rows.count = converted.size();
+		rows.bytes = known.IsValid() ? known.GetIndex() : 0;
+		if (!known.IsValid()) {
+			encoder.Measure(converted);
+		}
+		for (idx_t from = 0; from < converted.size() && !answer.Cancelled();) {
+			if (!known.IsValid()) {
+				rows = encoder.RowsThatFit(from, answer.PieceSize());
+			}
+			answer.Reserve(buffers, rows.bytes, rows.oversized);
+			DataChunk part;
+			encoder.WriteConverted(rows_of(converted, from, rows.count, part), answer.tokens.bytes);
+			from += rows.count;
+			done.rows += rows.count;
+			answer.ticket->CountRows(rows.count);
+			answer.Flush();
+		}
+	};
 	while (!answer.Cancelled()) {
 		auto chunk = reader.Fetch();
 		if (!chunk || chunk->size() == 0) {
 			break;
 		}
-		auto size = chunk->size();
-		encoder.Measure(*chunk);
-		for (idx_t from = 0; from < size && !answer.Cancelled();) {
-			const auto rows = encoder.RowsThatFit(from, answer.PieceSize());
-			const auto count = rows.count;
-			answer.Reserve(buffers, rows.bytes, rows.oversized);
-			if (count == size) {
-				encoder.WriteRows(*chunk, answer.tokens.bytes, place_memory->counted);
-			} else {
-				DataChunk piece;
-				piece.InitializeEmpty(reader.types);
-				SelectionVector rows_of_piece(count);
-				for (idx_t i = 0; i < count; i++) {
-					rows_of_piece.set_index(i, from + i);
-				}
-				piece.Slice(*chunk, rows_of_piece, count);
-				encoder.WriteRows(piece, answer.tokens.bytes, place_memory->counted);
+		if (!encoder.Converts()) {
+			write(*chunk, optional_idx());
+			continue;
+		}
+		encoder.MeasureTexts(*chunk);
+		for (idx_t from = 0; from < chunk->size() && !answer.Cancelled();) {
+			TdsRowPiece rows;
+			rows.count = chunk->size();
+			if (encoder.MakesText()) {
+				rows = encoder.TextsThatFit(from, answer.PieceSize());
 			}
-			from += count;
-			done.rows += count;
-			answer.ticket->CountRows(count);
-			answer.Flush();
+			DataChunk part;
+			DataChunk converted;
+			auto convert = [&] {
+				encoder.Convert(rows_of(*chunk, from, rows.count, part), converted, place_memory->counted);
+			};
+			if (rows.oversized) {
+				WithRoom(place_memory, buffers, rows.bytes, convert);
+			} else {
+				convert();
+			}
+			auto known = encoder.EncodedTexts(rows);
+			if (known.IsValid() && known.GetIndex() > answer.PieceSize()) {
+				known = optional_idx();
+			}
+			write(converted, known);
+			from += rows.count;
 		}
 	}
 	reader.Close();

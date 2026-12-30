@@ -2,6 +2,7 @@
 #include "core_functions_extension.hpp"
 #include "tsql_extension.hpp"
 #include "tsql_row_stream.hpp"
+#include "tds_value_size.hpp"
 
 #include "codec/target_string_type.hpp"
 #include "tds/encoding/type_converter.hpp"
@@ -304,7 +305,9 @@ static void TestEstimate(Connection &con) {
 			Check(!result->HasError(), sql);
 			vector<string> names(result->GetTypes().size(), "v");
 			TdsRowStream stream(result->GetTypes(), names, utf8);
-			auto chunk = result->Fetch();
+			auto chunk = make_uniq<DataChunk>();
+			auto rows = result->Fetch();
+			stream.Convert(*rows, *chunk, Allocator::DefaultAllocator());
 			stream.Measure(*chunk);
 			auto all = stream.RowsThatFit(0, NumericLimits<idx_t>::Maximum());
 			Check(all.count == chunk->size() && !all.oversized, "every row is measured: " + sql);
@@ -314,9 +317,114 @@ static void TestEstimate(Connection &con) {
 			mssql::HookedBuffer out;
 			out.reserve(all.bytes);
 			const auto capacity = out.capacity();
-			stream.WriteRows(*chunk, out, Allocator::DefaultAllocator());
+			stream.WriteConverted(*chunk, out);
 			Check(out.size() <= all.bytes && out.capacity() == capacity,
 			      "the rows take " + to_string(out.size()) + " bytes, not over " + to_string(all.bytes) + ": " + sql);
+		}
+	}
+}
+
+//! What values take as DuckDB's flat copy, and as text
+static void TestValueSize(Connection &con) {
+	for (const string value : {"i",
+	                           "i::VARCHAR",
+	                           "repeat('x', 500)",
+	                           "CASE WHEN i % 2 = 0 THEN repeat('x', 500) ELSE i::VARCHAR END",
+	                           "CASE WHEN i % 3 = 0 THEN 'long enough to be no part of its vector' END",
+	                           "NULL::VARCHAR",
+	                           "[repeat('\\', 50)]",
+	                           "[repeat(chr(39), 50)]",
+	                           "[i, i + 1]",
+	                           "range(i % 50)",
+	                           "[repeat('x', 100), NULL, i::VARCHAR]",
+	                           "NULL::VARCHAR[]",
+	                           "[i, NULL]::INTEGER[2]",
+	                           "['ab', repeat('y', 40)]::VARCHAR[2]",
+	                           "{'a': i, 'it''s': repeat('x', 30)}",
+	                           "{'a': NULL::INTEGER, 'b': {'c': [i::VARCHAR]}}",
+	                           "MAP {i: 'text', i + 1: 'other'}",
+	                           "INTERVAL '-178956970 years -8 months -2147483648 days -2562047788:00:54.775807'",
+	                           "'b'::ENUM ('a', 'b', 'ccc')",
+	                           "[uuid()]",
+	                           "[true, false]",
+	                           "[(-128)::TINYINT]",
+	                           "[(-32768)::SMALLINT]",
+	                           "[(-2147483648)::INTEGER]",
+	                           "['-9223372036854775808'::BIGINT]",
+	                           "['-170141183460469231731687303715884105728'::HUGEINT]",
+	                           "['340282366920938463463374607431768211455'::UHUGEINT]",
+	                           "['-1.7976931348623157e308'::DOUBLE]",
+	                           "['-1.17549435e-38'::FLOAT]",
+	                           "['-0.9999'::DECIMAL(4, 4)]",
+	                           "[('-0.' || repeat('9', 38))::DECIMAL(38, 38)]",
+	                           "['-99999999.9999999999'::DECIMAL(18, 10)]",
+	                           "[now()::TIMESTAMP]",
+	                           "[-1.5e-300::DOUBLE]",
+	                           "[repeat('x', 40)::BLOB, '\\x00'::BLOB]",
+	                           "[i::HUGEINT * -1]",
+	                           "bitstring('0101', 40)",
+	                           "union_value(num := i)",
+	                           "i::VARIANT",
+	                           "repeat('x', 300)::VARIANT",
+	                           "{'name': i, 'other': [1, 2.5, NULL]}::VARIANT",
+	                           "['x', repeat('y', 60)]::VARIANT",
+	                           "NULL::VARIANT",
+	                           "'10:11:12.123456+01:30'::TIMETZ",
+	                           "'POINT (1.123456789012345 -2.123456789012345)'::GEOMETRY"}) {
+		auto result = con.Query("SELECT " + value + " AS v FROM range(2000) t(i)");
+		if (result->HasError()) {
+			Check(false, value + ": " + result->GetError());
+			continue;
+		}
+		const auto type = result->GetTypes()[0];
+		auto chunk = result->Fetch();
+		const auto count = chunk->size();
+		for (const bool utf8 : {true, false}) {
+			TdsRowStream stream({type}, {"v"}, utf8);
+			if (!stream.MakesText()) {
+				continue;
+			}
+			stream.MeasureTexts(*chunk);
+			const auto rows = stream.TextsThatFit(0, NumericLimits<idx_t>::Maximum());
+			mssql::HookedBuffer out;
+			stream.WriteRows(*chunk, out, Allocator::DefaultAllocator());
+			const auto known = stream.EncodedTexts(rows);
+			Check(rows.count == count && known.IsValid() && out.size() <= known.GetIndex(),
+			      value + ": the rows take " + to_string(out.size()) + " bytes, not over their estimate");
+		}
+		vector<idx_t> texts(count, 0);
+		TdsValueSize::OfText(type).AddTo(texts, chunk->data[0]);
+		for (idx_t i = 0; i < count; i++) {
+			const auto text = chunk->GetValue(0, i).ToString().size();
+			if (text > texts[i]) {
+				Check(false, value + ": a text of " + to_string(text) + " bytes, not over " + to_string(texts[i]));
+				break;
+			}
+		}
+	}
+	// a value that a vector holds once is there for each row of its copy
+	const string text = "repeat('x', 1000)";
+	const idx_t string_size = sizeof(string_t) + 1000;
+	for (auto &expected : vector<std::pair<string, idx_t>> {
+	         {text, string_size},
+	         {"[" + text + ", 'y']", sizeof(list_entry_t) + string_size + sizeof(string_t)},
+	         {"[" + text + ", 'y']::VARCHAR[2]", string_size + sizeof(string_t)},
+	         {"{'a': " + text + ", 'b': 1::INTEGER}", string_size + sizeof(int32_t)},
+	         {"[{'a': [" + text + "]}]", 2 * sizeof(list_entry_t) + string_size}}) {
+		auto prepared = con.Query("SELECT " + expected.first + " AS v");
+		auto once = prepared->Fetch();
+		Vector constant(once->data[0].GetType(), idx_t(1));
+		constant.Reference(once->GetValue(0, 0), count_t(STANDARD_VECTOR_SIZE));
+		SelectionVector same(STANDARD_VECTOR_SIZE);
+		for (idx_t i = 0; i < STANDARD_VECTOR_SIZE; i++) {
+			same.set_index(i, 0);
+		}
+		Vector dictionary(once->data[0], same, STANDARD_VECTOR_SIZE);
+		for (auto &values : {std::ref(constant), std::ref(dictionary)}) {
+			auto size = TdsValueSize::OfCopy(constant.GetType()).Sum(values.get(), STANDARD_VECTOR_SIZE);
+			Check(size == expected.second * STANDARD_VECTOR_SIZE, expected.first + ": each copy takes " +
+			                                                          to_string(expected.second) + ", not " +
+			                                                          to_string(size / STANDARD_VECTOR_SIZE));
 		}
 	}
 }
@@ -408,6 +516,7 @@ int main() {
 		TestStream(con);
 		TestBytes(con);
 		TestEstimate(con);
+		TestValueSize(con);
 		db.LoadStaticExtension<MssqlTypesExtension>();
 		TestMssqlTypes(con);
 	} catch (std::exception &ex) {
