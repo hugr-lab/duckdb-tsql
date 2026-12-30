@@ -15,7 +15,7 @@ LOAD tsql;
 
 TSQL $$SELECT TOP 2 [name], ISNULL(total, 0) AS total,
        IIF(total > 100, 'vip', 'regular') AS tier
-FROM dbo.customers WHERE region = @region ORDER BY total DESC$$ (region := 'north');
+FROM customers WHERE region = @region ORDER BY total DESC$$ (region := 'north');
 ```
 
 And from SQL Server:
@@ -36,7 +36,7 @@ does not work yet is listed in [Limitations](reference/limitations.md).
 ## Where to start
 
 - [Getting started](getting-started.md): T-SQL in DuckDB, then a server that `sqlcmd` connects to.
-- [The dialect](dialect.md): the `TSQL` statement, variables, what `dbo` means.
+- [The dialect](dialect.md): the `TSQL` statement, variables, schemas.
 - [QUACK](quack.md): DuckDB's own SQL in a place that takes T-SQL.
 
 ## SQL Server

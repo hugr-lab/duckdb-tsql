@@ -1,8 +1,8 @@
 #pragma once
 
-#include "tsql_dbo.hpp"
-
+#include "duckdb/main/client_context.hpp"
 #include "duckdb/parser/qualified_name.hpp"
+#include "duckdb/parser/sql_statement.hpp"
 
 namespace duckdb {
 
@@ -17,7 +17,7 @@ namespace parser {
 
 //! EXEC [db].[sys].sp_columns_100_rowset ... -> a SELECT over DuckDB's own views, for the procedures a linked server
 //! asks its metadata with (spec 006). Any other statement stays
-void TsqlReadMetadata(ClientContext &context, unique_ptr<SQLStatement> &statement, TsqlDbo &dbo);
+void TsqlReadMetadata(ClientContext &context, unique_ptr<SQLStatement> &statement);
 
 //! Is it one of the procedures that TsqlReadMetadata reads?
 bool TsqlIsMetadata(const QualifiedName &procedure);

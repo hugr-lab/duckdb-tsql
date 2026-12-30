@@ -86,7 +86,7 @@ set(TSQL_SOURCES
     tsql_number.cpp
     tsql_operators.cpp
     tsql_quack.cpp
-    tsql_dbo.cpp
+    tsql_schema.cpp
     tsql_aggregate.cpp
     tsql_binary.cpp
     tsql_convert.cpp

@@ -7,6 +7,7 @@
 #include "tsql_number.hpp"
 #include "tsql_metadata.hpp"
 #include "tsql_quack.hpp"
+#include "tsql_schema.hpp"
 #include "tsql_time.hpp"
 #include "tsql_tokenizer.hpp"
 
@@ -1420,11 +1421,11 @@ static vector<unique_ptr<SQLStatement>> ReadBatch(ClientContext &context, const 
 	bool quotes_are_text = option != variables.end() && option->second.ToString() == "OFF";
 	auto grammar = Compiled(context, quotes_are_text ? TsqlDialect::NAME_QUOTED_IDENTIFIER_OFF : TsqlDialect::NAME);
 	auto result = Read(options, grammar, batch);
-	TsqlDbo dbo(context);
+	TsqlSchemas schemas(context);
 	for (auto &statement : result) {
-		TsqlNameSchemas(*statement, dbo);
-		TsqlReadMetadata(context, statement, dbo);
-		dbo.After(*statement);
+		TsqlNameSchemas(*statement, schemas);
+		TsqlReadMetadata(context, statement);
+		schemas.After(*statement);
 	}
 	if (!door::TdsConnectionState::Get(context)) {
 		for (auto &statement : result) {

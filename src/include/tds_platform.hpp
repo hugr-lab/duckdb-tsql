@@ -300,9 +300,7 @@ public:
 	virtual bool BeginInternal(ClientContext &context, string &why) = 0;
 	virtual void EndInternal(ClientContext &context) = 0;
 
-	//! While a text of the client is parsed: which schema `dbo` is in `database`, a name as the client wrote it, or
-	//! empty for the session's default. False when the platform cannot tell: dbo stays as written. No query may run on
-	//! the context meanwhile
+	//! Not asked any more: a schema is the one that the client writes, dbo too. It goes with the next version
 	virtual bool DboSchema(ClientContext &context, const string &database, string &schema) {
 		return false;
 	}

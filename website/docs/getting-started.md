@@ -47,7 +47,7 @@ CREATE TABLE customers (id INTEGER, name VARCHAR, region VARCHAR, total DOUBLE);
 INSERT INTO customers VALUES (1, 'Ann', 'north', 150), (2, 'Bob', 'north', NULL), (3, 'Cid', 'south', 20);
 
 TSQL $$SELECT TOP 2 [name], ISNULL(total, 0) AS total, IIF(total > 100, 'vip', 'regular') AS tier
-FROM dbo.customers WHERE region = @region ORDER BY total DESC$$ (region := 'north');
+FROM customers WHERE region = @region ORDER BY total DESC$$ (region := 'north');
 ```
 
 | name | total | tier |
@@ -58,7 +58,7 @@ FROM dbo.customers WHERE region = @region ORDER BY total DESC$$ (region := 'nort
 `tsql_transpile` shows what a text becomes in DuckDB's SQL:
 
 ```sql
-SELECT tsql_transpile('SELECT TOP 5 * FROM [dbo].[orders] WHERE created >= DATEADD(month, -1, GETDATE())');
+SELECT tsql_transpile('SELECT TOP 5 * FROM [main].[orders] WHERE created >= DATEADD(month, -1, GETDATE())');
 -- SELECT * FROM main.orders WHERE (created >= (current_localtimestamp() + to_months(-1))) LIMIT 5
 ```
 
@@ -82,7 +82,7 @@ Everybody who signs in has all the rights of this DuckDB process, its files and 
 Connect with [sqlcmd](https://github.com/microsoft/go-sqlcmd) from another terminal. `-C` accepts the self-signed certificate:
 
 ```sh
-SQLCMDPASSWORD='a long password' sqlcmd -S tcp:127.0.0.1,1433 -U reader -C -Q "SELECT TOP 1 name FROM dbo.customers ORDER BY id"
+SQLCMDPASSWORD='a long password' sqlcmd -S tcp:127.0.0.1,1433 -U reader -C -Q "SELECT TOP 1 name FROM customers ORDER BY id"
 ```
 
 Back in DuckDB:

@@ -132,8 +132,8 @@ PARAMETERS = [
     ("int", "NULL"),
 ]
 PUSHED = (
-    f"SELECT a.kind, COUNT(*) c FROM {SERVER}.tsql_test.dbo.t a "
-    f"JOIN {SERVER}.tsql_test_other.dbo.u b ON a.id = b.id GROUP BY a.kind"
+    f"SELECT a.kind, COUNT(*) c FROM {SERVER}.tsql_test.main.t a "
+    f"JOIN {SERVER}.tsql_test_other.main.u b ON a.id = b.id GROUP BY a.kind"
 )
 
 host, port, user, password = server()
@@ -187,14 +187,14 @@ try:
     at_door("CREATE VIEW tsql_test.v AS SELECT id FROM tsql_test.t WHERE id < 10")
     at_door("CREATE TABLE tsql_test_other.u AS SELECT range::INTEGER AS id FROM range(100)")
 
-    check("a table", run(f"SELECT id, kind FROM {SERVER}.tsql_test.dbo.t WHERE id = 3"), [(3, "k1")])
-    check("a view", run(f"SELECT COUNT(*) FROM {SERVER}.tsql_test.dbo.v"), [(10,)])
-    check("text", run(f"SELECT COUNT(*) FROM {SERVER}.tsql_test.dbo.t WHERE kind = 'k1'"), [(500,)])
+    check("a table", run(f"SELECT id, kind FROM {SERVER}.tsql_test.main.t WHERE id = 3"), [(3, "k1")])
+    check("a view", run(f"SELECT COUNT(*) FROM {SERVER}.tsql_test.main.v"), [(10,)])
+    check("text", run(f"SELECT COUNT(*) FROM {SERVER}.tsql_test.main.t WHERE kind = 'k1'"), [(500,)])
     # beyond one packet: SQL Server 2022 hung up on two packets in one TLS record
     at_door(
         "CREATE TABLE tsql_test.many AS SELECT range::BIGINT AS id, range::DECIMAL(18,2) AS amount FROM range(50000)"
     )
-    many = run(f"SELECT id, amount FROM {SERVER}.tsql_test.dbo.many")
+    many = run(f"SELECT id, amount FROM {SERVER}.tsql_test.main.many")
     check("many rows", (len(many), sum(row[0] for row in many)), (50000, 1249975000))
     check("two databases", sorted(run(PUSHED)), [("k0", 50), ("k1", 50)])
     run("SET SHOWPLAN_ALL ON")
@@ -205,14 +205,14 @@ try:
         (len(plan), "GROUP BY" in plan[0] and "tsql_test_other" in plan[0]),
         (1, True),
     )
-    fails(f"SELECT * FROM {SERVER}.tsql_test.dbo.nosuch", 7314)
+    fails(f"SELECT * FROM {SERVER}.tsql_test.main.nosuch", 7314)
 
     for number, (kind, value, expected) in enumerate(TYPES):
         try:
             at_door(
                 f"CREATE TABLE tsql_test.k{number} AS SELECT 1 AS n, ({value})::{kind} AS x UNION ALL SELECT 2, NULL"
             )
-            rows = run(f"SELECT x FROM {SERVER}.tsql_test.dbo.k{number} ORDER BY n")
+            rows = run(f"SELECT x FROM {SERVER}.tsql_test.main.k{number} ORDER BY n")
             got = rows[0][0]
             check(kind, str(got) if isinstance(expected, str) else got, expected)
             check(kind + ", NULL", rows[1][0], None)
@@ -222,12 +222,12 @@ try:
     at_door("CREATE TABLE tsql_test.e AS SELECT 1::INTEGER AS id, 'имя' AS name, 'код'::TSQL_VARCHAR(10) AS code")
     for expression, expected in EXPRESSIONS:
         try:
-            check(expression, run(f"SELECT {expression} AS x FROM {SERVER}.tsql_test.dbo.e"), [(expected,)])
+            check(expression, run(f"SELECT {expression} AS x FROM {SERVER}.tsql_test.main.e"), [(expected,)])
         except pymssql.Error as ex:
             check(expression, ex.args, expected)
     version = run("SELECT CAST(SERVERPROPERTY('ProductMajorVersion') AS int)")[0][0]
     for first, second, expected in UNIONS:
-        source = f"FROM {SERVER}.tsql_test.dbo.e"
+        source = f"FROM {SERVER}.tsql_test.main.e"
         try:
             if version in (15, 16) and (first, second) == ("code", "'x'"):
                 expected = ["???", "x"]  # what SQL Server 2019 and 2022 make of the N'x' they send; 2025 does not
@@ -238,23 +238,23 @@ try:
     at_door("CREATE TABLE tsql_test.a AS SELECT * FROM (VALUES (1::INTEGER), (2), (2), (NULL)) v(n)")
     for expression, expected in AGGREGATES:
         try:
-            got = run(f"SELECT {expression} AS x FROM {SERVER}.tsql_test.dbo.a")[0][0]
+            got = run(f"SELECT {expression} AS x FROM {SERVER}.tsql_test.main.a")[0][0]
             check(expression, round(got, 6), expected)
         except pymssql.Error as ex:
             check(expression, ex.args, expected)
     # SQL Server asks for the rows in its own order and trusts it: with another one it loses rows without an error
     at_door("CREATE TABLE tsql_test.m AS SELECT uuid() AS g, 'ключ ' || range AS s FROM range(5000)")
     run("CREATE TABLE #m (g uniqueidentifier, s varchar(40) COLLATE Latin1_General_100_BIN2_UTF8)")
-    run(f"INSERT INTO #m SELECT g, s FROM {SERVER}.tsql_test.dbo.m")
+    run(f"INSERT INTO #m SELECT g, s FROM {SERVER}.tsql_test.main.m")
     for column in ("g", "s"):
         joined = (
-            f"SELECT COUNT(*) FROM #m l JOIN {SERVER}.tsql_test.dbo.m r ON l.{column} = r.{column} OPTION (MERGE JOIN)"
+            f"SELECT COUNT(*) FROM #m l JOIN {SERVER}.tsql_test.main.m r ON l.{column} = r.{column} OPTION (MERGE JOIN)"
         )
         check(f"a merge join on {column}", run(joined), [(5000,)])
     at_door("CREATE VIEW tsql_test.fixed AS SELECT name::TSQL_NCHAR(5) AS name FROM tsql_test.e")
-    check("a view over a cast to nchar", run(f"SELECT name FROM {SERVER}.tsql_test.dbo.fixed"), [("имя  ",)])
+    check("a view over a cast to nchar", run(f"SELECT name FROM {SERVER}.tsql_test.main.fixed"), [("имя  ",)])
     at_door("CREATE MACRO tsql_test.lower(x) AS 'broken'")
-    check("a macro named as a function", run(f"SELECT COUNT(*) FROM {SERVER}.tsql_test.dbo.v WHERE id < 3"), [(3,)])
+    check("a macro named as a function", run(f"SELECT COUNT(*) FROM {SERVER}.tsql_test.main.v WHERE id < 3"), [(3,)])
 
     # a nested schema is one name with dots; its namesake in another schema has other columns
     for schema in ("a", "a.b", "c", "c.b"):
@@ -264,7 +264,7 @@ try:
     nested = f"SELECT * FROM {SERVER}.tsql_test.[a.b].t"
     check("a nested schema", run(nested + " WHERE id = 1"), [(1, "a.b")])
     check("its namesake", run(f"SELECT * FROM {SERVER}.tsql_test.[c.b].t"), [("c.b",)])
-    joined = f"SELECT COUNT(*) FROM {SERVER}.tsql_test.[a.b].t x JOIN {SERVER}.tsql_test.dbo.t y ON x.id = y.id"
+    joined = f"SELECT COUNT(*) FROM {SERVER}.tsql_test.[a.b].t x JOIN {SERVER}.tsql_test.main.t y ON x.id = y.id"
     check("a join with it", run(joined), [(1,)])
     fails(f"SELECT * FROM {SERVER}.tsql_test.b.t", 7314)
 
@@ -285,11 +285,11 @@ try:
     check("databases", {row[0] for row in run(f"EXEC sp_catalogs {SERVER}")} >= {"tsql_test", "tsql_test_other"}, True)
     tables = run(f"EXEC sp_tables_ex {SERVER}, @table_catalog = 'tsql_test'")
     seen = {(row[1], row[2], row[3]) for row in tables}
-    wanted = {("dbo", "t", "TABLE"), ("dbo", "v", "VIEW"), ("a.b", "t", "TABLE"), ("c.b", "t", "TABLE")}
+    wanted = {("main", "t", "TABLE"), ("main", "v", "VIEW"), ("a.b", "t", "TABLE"), ("c.b", "t", "TABLE")}
     check("tables and views", (wanted - seen, {kind for _, _, kind in seen}), (set(), {"TABLE", "VIEW"}))
     columns = run(f"EXEC sp_columns_ex {SERVER}, 't', 'a.b', 'tsql_test'")
     check("columns", [(row[1], row[3], row[5]) for row in columns], [("a.b", "id", "int"), ("a.b", "place", "varchar")])
-    every = run(f"EXEC sp_columns_ex {SERVER}, @table_catalog = 'tsql_test', @table_schema = 'dbo'")
+    every = run(f"EXEC sp_columns_ex {SERVER}, @table_catalog = 'tsql_test', @table_schema = 'main'")
     check("columns of every type", len([row for row in every if row[2].startswith("k") and row[3] == "x"]), len(TYPES))
 
     # a set of rows goes to EXEC AT as JSON: docs/design.md
@@ -300,18 +300,20 @@ try:
         EXEC ('QUACK INSERT INTO tsql_test.target FROM (SELECT unnest(from_json(?::JSON,
             ''[{"id":"INTEGER","name":"VARCHAR","amount":"DECIMAL(18,4)"}]''), recursive := true))', @j) AT """
     run(rows + SERVER)
-    got = run(f"SELECT id, name, amount FROM {SERVER}.tsql_test.dbo.target ORDER BY id")
+    got = run(f"SELECT id, name, amount FROM {SERVER}.tsql_test.main.target ORDER BY id")
     check("rows as JSON", got, [(1, "один", Decimal("1.5000")), (2, "two", None)])
 
     # the compiled plan of the same text is no longer right, and SQL Server compiles it again
-    changing = f"EXEC sp_executesql N'SELECT * FROM {SERVER}.tsql_test_other.dbo.u WHERE id = 1'"
+    changing = f"EXEC sp_executesql N'SELECT * FROM {SERVER}.tsql_test_other.main.u WHERE id = 1'"
     check("before a change", run(changing), [(1,)])
     at_door("ALTER TABLE tsql_test_other.u ADD COLUMN more VARCHAR DEFAULT 'new'")
     check("after it", run(changing), [(1, "new")])
+    own = f"SELECT * FROM {SERVER}.tsql_test_other.dbo.u"
+    fails(own, 7314)
     at_door("CREATE SCHEMA tsql_test_other.dbo")
     at_door("CREATE TABLE tsql_test_other.dbo.u AS SELECT 5 AS own")
-    check("a dbo of its own", run(changing.replace("id = 1", "own = 5")), [(5,)])
-    check("and main", run(f"SELECT COUNT(*) FROM {SERVER}.tsql_test_other.main.u"), [(100,)])
+    check("a schema dbo", run(own), [(5,)])
+    check("beside main", run(f"SELECT COUNT(*) FROM {SERVER}.tsql_test_other.main.u"), [(100,)])
 finally:
     drop()
 print(f"linked_server: {failures} failed" if failures else f"linked_server: ok, {len(TYPES)} types")

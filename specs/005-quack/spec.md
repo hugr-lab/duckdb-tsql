@@ -25,9 +25,9 @@ A client of the door writes T-SQL only. What the dialect cannot say, it cannot r
 
 ```sql
 EXEC ('QUACK FROM range(5) SELECT sum(range)::INT AS s') AT srv;
-EXEC ('QUACK INSERT INTO push.dbo.t FROM mssql_scan(''ms'', ''SELECT ...'')') AT srv;
+EXEC ('QUACK INSERT INTO push.main.t FROM mssql_scan(''ms'', ''SELECT ...'')') AT srv;
 EXEC ('QUACK SELECT ?::INT + 1 AS a', 41) AT srv;
-SELECT * FROM OPENQUERY(srv, 'QUACK SELECT ti, count(*) AS c FROM push.dbo.t1 GROUP BY ALL');
+SELECT * FROM OPENQUERY(srv, 'QUACK SELECT ti, count(*) AS c FROM push.main.t1 GROUP BY ALL');
 ```
 
 - `QUACK` in any case is the first word of the text, after spaces and comments, and a space or a comment follows it.

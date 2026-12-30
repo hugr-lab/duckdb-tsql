@@ -12,7 +12,7 @@ SELECT tsql_sum(tsql_1, tsql_2) AS s, tsql_avg(tsql_3, tsql_4, tsql_2) AS "tsql_
 query T
 SELECT tsql_transpile('SELECT STDEV(i), STDEVP(i), VAR(DISTINCT i), VARP(i), CHECKSUM_AGG(i), dbo.SUM(i) FROM t')
 ----
-SELECT stddev_samp(i), stddev_pop(i), var_samp(DISTINCT i), var_pop(i), bit_xor(CAST(i AS INTEGER)), main.sum(i) FROM t
+SELECT stddev_samp(i), stddev_pop(i), var_samp(DISTINCT i), var_pop(i), bit_xor(CAST(i AS INTEGER)), dbo.sum(i) FROM t
 
 query T
 SELECT tsql_transpile('SELECT SUM(i) OVER (PARTITION BY k ORDER BY i), COUNT(*) OVER () FROM t')

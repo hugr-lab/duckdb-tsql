@@ -15,7 +15,7 @@ FROM OPENQUERY(duckdb, 'QUACK SELECT customer_id, sum(amount) AS total
 The columns get their types from DuckDB. A `VARCHAR` becomes `varchar(max)`; for another length say
 `CAST(name AS varchar(100)) AS name` in the outer list.
 
-From a table a four-part name is enough: `SELECT * INTO dbo.t FROM duckdb.sales.dbo.orders WHERE id < 10`.
+From a table a four-part name is enough: `SELECT * INTO dbo.t FROM duckdb.sales.main.orders WHERE id < 10`.
 
 ## Keep an answer of EXEC ... AT, with parameters
 
@@ -105,8 +105,8 @@ END CATCH;
 A value stored without a cast is converted by DuckDB, which rounds where SQL Server cuts. Say it in the statement:
 
 ```sql
-EXEC ('INSERT INTO sales.dbo.t (qty) SELECT CAST(amount AS int) FROM sales.dbo.s') AT duckdb;    -- 12.75 becomes 12
-EXEC ('INSERT INTO sales.dbo.t (qty) SELECT ROUND(amount, 0) FROM sales.dbo.s') AT duckdb;       -- 13
+EXEC ('INSERT INTO sales.main.t (qty) SELECT CAST(amount AS int) FROM sales.main.s') AT duckdb;    -- 12.75 becomes 12
+EXEC ('INSERT INTO sales.main.t (qty) SELECT ROUND(amount, 0) FROM sales.main.s') AT duckdb;       -- 13
 EXEC ('QUACK INSERT INTO sales.main.t (qty) SELECT trunc(amount) FROM sales.main.s') AT duckdb;  -- 12
 ```
 

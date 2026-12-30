@@ -91,6 +91,10 @@ SqlServerError MapError(const ErrorData &error, StatementType statement) {
 			}
 			return {extra("type") == "Scalar Function" ? 195U : 208U, 16};
 		}
+		// a table in a schema that is not there: DuckDB says it in the text only
+		if (StringUtil::Contains(error.RawMessage(), "does not exist because schema")) {
+			return {208, 16};
+		}
 		break;
 	case ExceptionType::INVALID_INPUT:
 		if (StringUtil::StartsWith(error.RawMessage(), "Division by zero")) {

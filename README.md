@@ -18,7 +18,7 @@ T-SQL for DuckDB, in one extension, `tsql`:
 | | |
 | --- | --- |
 | [Getting started](https://hugr-lab.github.io/duckdb-tsql/getting-started/) | T-SQL in DuckDB, then a server that `sqlcmd` connects to |
-| [The dialect](https://hugr-lab.github.io/duckdb-tsql/dialect/), [QUACK](https://hugr-lab.github.io/duckdb-tsql/quack/) | what is read, variables, `dbo`; DuckDB's own SQL in a place that takes T-SQL |
+| [The dialect](https://hugr-lab.github.io/duckdb-tsql/dialect/), [QUACK](https://hugr-lab.github.io/duckdb-tsql/quack/) | what is read, variables, schemas; DuckDB's own SQL in a place that takes T-SQL |
 | [Linked server](https://hugr-lab.github.io/duckdb-tsql/sql-server/linked-server/), [recipes](https://hugr-lab.github.io/duckdb-tsql/sql-server/recipes/) | set up SQL Server, query DuckDB's tables, keep and join the answers |
 | [Serving](https://hugr-lab.github.io/duckdb-tsql/serving/), [clients](https://hugr-lab.github.io/duckdb-tsql/clients/), [security](https://hugr-lab.github.io/duckdb-tsql/security/) | logins, certificates, what connects, what a login may do |
 | [Functions](https://hugr-lab.github.io/duckdb-tsql/reference/functions/), [settings](https://hugr-lab.github.io/duckdb-tsql/reference/settings/), [types](https://hugr-lab.github.io/duckdb-tsql/reference/types/), [conversions](https://hugr-lab.github.io/duckdb-tsql/reference/conversions/) | the reference |
@@ -32,10 +32,10 @@ CREATE TABLE customers (id INTEGER, name VARCHAR, region VARCHAR, total DOUBLE);
 INSERT INTO customers VALUES (1, 'Ann', 'north', 150), (2, 'Bob', 'north', NULL), (3, 'Cid', 'south', 20);
 
 TSQL $$SELECT TOP 2 [name], ISNULL(total, 0) AS total, IIF(total > 100, 'vip', 'regular') AS tier
-FROM dbo.customers WHERE region = @region ORDER BY total DESC$$ (region := 'north');
+FROM customers WHERE region = @region ORDER BY total DESC$$ (region := 'north');
 
 -- what a text becomes in DuckDB's SQL
-SELECT tsql_transpile('SELECT TOP 5 * FROM [dbo].[orders] WHERE created >= DATEADD(month, -1, GETDATE())');
+SELECT tsql_transpile('SELECT TOP 5 * FROM [main].[orders] WHERE created >= DATEADD(month, -1, GETDATE())');
 ```
 
 ## DuckDB for SQL Server
@@ -53,11 +53,11 @@ CALL tsql_serve('tds://0.0.0.0:1433', cert := 'cert.pem', key := 'key.pem');
 In SQL Server, once it is [a linked server](https://hugr-lab.github.io/duckdb-tsql/sql-server/linked-server/) named `duckdb`:
 
 ```sql
-SELECT TOP 10 * FROM duckdb.sales.dbo.orders ORDER BY amount DESC;
+SELECT TOP 10 * FROM duckdb.sales.main.orders ORDER BY amount DESC;
 
 SELECT * FROM OPENQUERY(duckdb, 'QUACK SELECT region, count(*) AS n FROM sales.main.customers GROUP BY ALL');
 
-EXEC ('SELECT name FROM sales.dbo.customers WHERE id = ?', 42) AT duckdb;
+EXEC ('SELECT name FROM sales.main.customers WHERE id = ?', 42) AT duckdb;
 ```
 
 ## Status

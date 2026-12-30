@@ -24,7 +24,7 @@ a.b
 endloop
 
 query III
-TSQL 'SELECT x.place, dbo_t.place, y.place FROM shop.[a.main].t x CROSS JOIN shop.dbo.t dbo_t CROSS JOIN shop.[a."x.y"].t y'
+TSQL 'SELECT x.place, m.place, y.place FROM shop.[a.main].t x CROSS JOIN shop.main.t m CROSS JOIN shop.[a."x.y"].t y'
 ----
 a.main	main	x.y
 
@@ -128,7 +128,7 @@ shop	a."x.y"	t	TABLE	NULL	false	NULL	NULL	NULL	NULL	<REGEX>:\d+	1	NULL	NULL	0
 shop	a.b	t	TABLE	NULL	false	NULL	NULL	NULL	NULL	<REGEX>:\d+	1	NULL	NULL	0
 shop	a.main	t	TABLE	NULL	false	NULL	NULL	NULL	NULL	<REGEX>:\d+	1	NULL	NULL	0
 shop	c.b	t	TABLE	NULL	false	NULL	NULL	NULL	NULL	<REGEX>:\d+	1	NULL	NULL	0
-shop	dbo	t	TABLE	NULL	false	NULL	NULL	NULL	NULL	<REGEX>:\d+	1	NULL	NULL	0
+shop	main	t	TABLE	NULL	false	NULL	NULL	NULL	NULL	<REGEX>:\d+	1	NULL	NULL	0
 
 query TTTTTTTTTTTTTTT
 TSQL 'EXEC [shop].[sys].sp_tables_info_90_rowset_64 N''T'', N''A.B'', NULL'

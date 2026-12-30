@@ -40,7 +40,7 @@ EXEC sp_serveroption 'duckdb', 'collation compatible', 'true';                 -
 
 | | Good for |
 | --- | --- |
-| `SELECT ... FROM duckdb.sales.dbo.orders` | tables in ordinary queries; SQL Server decides what to send |
+| `SELECT ... FROM duckdb.sales.main.orders` | tables in ordinary queries; SQL Server decides what to send |
 | `OPENQUERY(duckdb, '...')` | a query you write yourself, used as a table: in FROM, JOIN, SELECT INTO |
 | `EXEC ('...', @a) AT duckdb` | anything, with parameters; all of it runs in DuckDB |
 | `INSERT INTO t EXEC (...) AT duckdb` | keep the answer of the third one |
@@ -52,11 +52,13 @@ A text in `OPENQUERY` and `EXEC ... AT` is T-SQL, or DuckDB's SQL after the word
 
 ## Four-part names
 
-`server.database.schema.table`: the database is one attached in DuckDB, the schema `dbo` is its [default one](../dialect.md#what-dbo-means).
+`server.database.schema.table`: the database is one attached in DuckDB, the schema is written by
+its own name, `main` in DuckDB's own files. `dbo` works only where the database [has such a schema](../dialect.md#schemas); otherwise it is
+error 7314.
 
 ```sql
 SELECT c.name, SUM(o.amount) AS total
-FROM duckdb.sales.dbo.customers c JOIN duckdb.sales.dbo.orders o ON o.customer_id = c.id
+FROM duckdb.sales.main.customers c JOIN duckdb.sales.main.orders o ON o.customer_id = c.id
 GROUP BY c.name;
 ```
 

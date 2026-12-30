@@ -16,7 +16,7 @@ The server speaks TDS 7.4 and TDS 8 (`Encrypt=Strict`), always over TLS. MARS wo
 ## sqlcmd
 
 ```sh
-SQLCMDPASSWORD='...' sqlcmd -S tcp:duckdb.example.com,1433 -U reader -d sales -Q "SELECT TOP 5 * FROM dbo.orders"
+SQLCMDPASSWORD='...' sqlcmd -S tcp:duckdb.example.com,1433 -U reader -d sales -Q "SELECT TOP 5 * FROM orders"
 ```
 
 Add `-C` for a self-signed certificate.

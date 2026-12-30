@@ -42,7 +42,7 @@ src/
   tsql_depth.cpp         # the depth of chains of tables, joins and set operations, counted by the grammar
   tsql_rewriter.cpp      # the AST rewrites: TOP, variables, collations, function mappings; types go outside of the query (spec 007)
   tsql_quack.cpp         # QUACK <text>: DuckDB's own SQL, read by its built-in grammar (spec 005); the first word of a text, ATOMIC too (spec 017)
-  tsql_dbo.cpp           # which schema dbo is: the platform's answer, the database's own, its default one (spec 006); [a.b] as a path (spec 008)
+  tsql_schema.cpp        # [a.b] as the path of a nested schema (spec 008); any other schema is the one written, dbo too (spec 006)
   tsql_convert.cpp       # what CONVERT with a style and + become: tsql_format, tsql_money_text, tsql_date_text, tsql_bytes, tsql_add (specs 003, 009)
   tsql_metadata.cpp      # what a linked server asks: sys.sp_..._rowset and the schema lock as SELECTs, tsql_wire_type (specs 006, 008)
   tsql_text.cpp          # tsql_text(x): the type of CASE, COALESCE, UPPER and the like, by what they are made of (spec 007)

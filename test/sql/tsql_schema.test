@@ -1,0 +1,74 @@
+# name: test/sql/tsql_schema.test
+# description: A schema is the one that is written, dbo too (spec 006)
+# group: [sql]
+
+require tsql
+
+statement ok
+CREATE TABLE t AS SELECT 1 AS id, 'main' AS place
+
+statement ok
+ATTACH ':memory:' AS own; CREATE SCHEMA own.dbo; CREATE TABLE own.dbo.t AS SELECT 2 AS id, 'own dbo' AS place; CREATE TABLE own.t AS SELECT 3 AS id, 'own main' AS place
+
+# a database without a schema dbo
+foreach name dbo.t [dbo].[t] "dbo"."t" memory.dbo.t [memory].[dbo].[t]
+
+statement error
+TSQL $x$SELECT place FROM {name}$x$
+----
+schema "dbo" does not exist
+
+endloop
+
+foreach name t main.t [MAIN].[t] "main"."t" memory.main.t [memory].[main].[t]
+
+query I
+TSQL $x$SELECT place FROM {name}$x$
+----
+main
+
+endloop
+
+statement error
+TSQL 'INSERT dbo.t VALUES (2, ''x'')'
+----
+schema "dbo" does not exist
+
+statement error
+TSQL 'CREATE TABLE dbo.n (id int)'
+----
+dbo
+
+# with one: the two are different schemas
+query II
+TSQL 'SELECT m.place, d.place FROM own.main.t m CROSS JOIN own.dbo.t d'
+----
+own main	own dbo
+
+query II
+TSQL 'SELECT own.dbo.t.id, dbo.t.place FROM own.dbo.t WHERE dbo.t.id = 2'
+----
+2	own dbo
+
+# names reach DuckDB as they are, wherever they stand
+query I
+SELECT replace(tsql_transpile('SELECT dbo.f(dbo.t.id) FROM dbo.t JOIN other.dbo.t o ON 1 = 1; TRUNCATE TABLE dbo.n; EXEC dbo.p 1; USE own SELECT * FROM dbo.t'), chr(10), ' ')
+----
+SELECT dbo.f(dbo.t.id) FROM (dbo.t INNER JOIN other.dbo.t AS o ON ((1 = 1))); DELETE FROM dbo.n; CALL dbo.p(1); SET  "schema" TO 'own'; SELECT * FROM dbo.t
+
+# made in the text itself
+statement ok
+TSQL 'CREATE SCHEMA dbo CREATE TABLE dbo.t (id int) INSERT dbo.t VALUES (7)'
+
+query II
+TSQL 'SELECT m.id, d.id FROM main.t m CROSS JOIN dbo.t d'
+----
+1	7
+
+statement ok
+TSQL 'DROP TABLE dbo.t; DROP SCHEMA dbo'
+
+statement error
+TSQL 'SELECT * FROM dbo.t'
+----
+schema "dbo" does not exist

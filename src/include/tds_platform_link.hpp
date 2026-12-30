@@ -51,8 +51,6 @@ public:
 	void BeginRun(ClientContext &context, const shared_ptr<TdsTicket> &ticket);
 	void EndRun(ClientContext &context);
 	void EndInternal(ClientContext &context);
-	//! Which schema dbo is. False when the platform does not say
-	bool DboSchema(ClientContext &context, const string &database, string &schema);
 	bool Ended();
 	//! `end`: what the door knows. A refusal of the platform before it goes first
 	void Close(TdsSessionEnd end);

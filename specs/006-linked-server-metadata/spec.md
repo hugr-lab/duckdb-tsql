@@ -6,7 +6,7 @@
 
 ## Summary
 
-SQL Server can name a table of DuckDB in a query, `SELECT ... FROM srv.db.dbo.t`, and pushes joins and aggregates over such
+SQL Server can name a table of DuckDB in a query, `SELECT ... FROM srv.db.main.t`, and pushes joins and aggregates over such
 tables to DuckDB as one text. Before that it asks for the table's metadata. The door answers from DuckDB's own views, so a
 platform that filters those views filters the answer.
 
@@ -132,39 +132,23 @@ plan and fails with error 7359 when they differ, NULL included.
 - The table comes as text, `"db"."schema"."t"`. The dialect's grammar reads it, as it reads a procedure's name today. So it
   has to be a literal in the statement, and the door writes the argument of the call as one.
 
-### `dbo` is the default schema
+### A schema is the one that is written
 
-SQL Server's users write `dbo`; DuckDB's default schema is `main`, and an attached source has its own. In every T-SQL text
-the schema `dbo` is, by the first line that holds:
+`srv.db.main.t` is the table `t` in the schema `main`, and `srv.db.dbo.t` needs a schema `dbo` in that database (the owner,
+2026-12-30).
 
-| The database | `dbo` is |
-| --- | --- |
-| is a platform's | what the platform's session answers, see below |
-| has a schema `dbo` of its own | that schema |
-| names a default schema, and it exists | the default schema |
-| names none, or one that does not exist | `dbo` as written |
-
-- **The dialect never adds a database.** `db.dbo.t` becomes `db.<schema>.t`, and `dbo.t` becomes `<schema>.t`: which database a
-  short name means is known to DuckDB (its `USE`) or to the platform (the session's catalog, else the role's default one).
-- **Under a platform the schema is its answer too.** Its catalogs are virtual, DuckDB does not know them, and one may have a
-  `dbo` of its own. The platform's session (`tds_platform.hpp`, spec 004) gets one more question: which schema is `dbo` in this
-  database, where an empty name means the session's default database. Without an answer the name stays as written. For
-  duckdb-acl the answer is the catalog's own `dbo`, else its root `main`.
-- An own `dbo` comes first because a database filled from SQL Server has one, beside an empty `main`.
-- The same for functions, and for the target of CREATE, INSERT and the rest.
-  `CREATE SCHEMA dbo` and `DROP SCHEMA dbo` mean the name as written.
-- The metadata follows the rule: the default schema is shown as `dbo` when the database has no `dbo` of its own, and under its
-  own name when it has.
-- **A text is read before it runs**, so the rule follows the `USE` and `CREATE SCHEMA dbo` that stand earlier in it. A handle
-  (`sp_prepare`) and a view keep the schema they were read with.
-- `dbo.t.x` names a column of that table, in the same schema. A type (`dbo.mytype`) stays as written.
-  `SELECT dbo.t.*` is an error of DuckDB's parser: only one name may stand before the star.
-- **Creating a schema `dbo` changes what `dbo.t` means**: tables of `main` are then reached as `main.t`.
-- After `QUACK` names are DuckDB's.
+- The metadata shows each schema by its own name, and a T-SQL text is run with the names it has. A schema that does not exist is
+  error 208 at the door, and 7314 from a linked server.
+- **SQL Server adds no `dbo` of its own**: it repeats the name of the query in the metadata calls, the schema lock and the texts it
+  pushes. So it is enough that the two agree.
+- A platform is not asked. `TdsPlatform::DboSchema` stays in version 8 of the contract, is never called, and goes with the next
+  version.
+- 0.1.0 read `dbo` as the default schema where the database had none of that name, and showed that schema as `dbo`. One name then had two
+  meanings, and `CREATE SCHEMA dbo` changed which table a finished query read. Queries written for it say `main` now.
 
 ### Steps
 
-1. The rule of `dbo`, and version 2 of the platform's contract - **done**.
+1. The names of schemas - **done**.
 2. `TSQL_NVARCHAR`, `tsql_wire_type`, the rowsets, the schema lock, `collationname` - **done**.
 
 ## Enforcement & security
@@ -180,13 +164,12 @@ the schema `dbo` is, by the first line that holds:
 
 - sqllogictest: `tsql_transpile` of each call; the rowsets through `TSQL 'EXEC ...'` for a table of every type, a view, another
   database, a missing table, names in another case; the version before and after ALTER; the type through a view, a subquery and
-  a UNION; `dbo` in SELECT, DML, CREATE, a function, a CTE named like the table, and with an own `dbo`,
-  created and dropped between two texts, and after `USE`.
+  a UNION; a schema `dbo` that is missing, that is there, and that the text itself creates.
 - The door's C++ test: the provider's calls in its order with the bytes of its arguments, `nvarchar` for a client that agreed to
-  UTF-8, the OUTPUT values, and for every type that `tsql_wire_type` agrees with the header of an answer. The test's platform answers
-  what `dbo` is, for a named and for its default database.
+  UTF-8, the OUTPUT values, and for every type that `tsql_wire_type` agrees with the header of an answer.
 - By hand against SQL Server 2025: `test/clients/linked_server.py`, with four-part names, a join with an aggregate over two
-  databases and its plan, 35 types with a value and NULL, a table changed between two runs of one text, an own `dbo`. SQL Server in CI's Docker is possible on linux_amd64; its time is not measured.
+  databases and its plan, 35 types with a value and NULL, a table changed between two runs of one text, a schema `dbo` that
+  is missing and one that is there. SQL Server in CI's Docker is possible on linux_amd64; its time is not measured.
 
 **Checked with a throwaway prototype** (SQL Server 2025, MSOLEDBSQL19, macros over DuckDB's live views): a table, a view, a join
 with GROUP BY pushed as one text, 26 DuckDB types with a value and NULL, a missing table, a refused lock, a wrong and a NULL
@@ -199,7 +182,7 @@ columns of a code page and of UTF-8.
 
 ## Differences and limits
 
-- `INSERT INTO srv.db.dbo.t VALUES ...` opens a server cursor, which the door refuses. That is the DML spec.
+- `INSERT INTO srv.db.main.t VALUES ...` opens a server cursor, which the door refuses. That is the DML spec.
 - `LIKE` on a four-part name is not pushed: SQL Server fetches the column and compares itself.
 - `CONVERT(varchar(40), <datetimeoffset>, 121)` pushed to DuckDB failed with error 7346. Conversions and the types of
   expressions belong to the pushdown spec.
@@ -212,14 +195,12 @@ columns of a code page and of UTF-8.
 - **Macros or a schema `sys` in each database**: a platform does not know them, and a client's database is not ours to write in.
 - **A C++ function that reads the catalog**: sees physical tables, around the platform.
 - **Lists of column names and types in the door**: breaks with each new rowset; a type says the same in the template.
-- **`db.t` under a platform**, the schema left out: it would miss a `dbo` of the virtual catalog.
-- **`main` written as `dbo` in our code**: another catalog has another default.
-- **The default schema before an own `dbo`**: the tables of that `dbo` would be out of reach of T-SQL.
+- **`dbo` as a second name of the default schema**, as in 0.1.0, or beside its own name: the same query would mean another table once
+  somebody creates a schema `dbo`.
 - **`varchar(8000)` for text**: longer text would fail, and nothing is gained.
 
 ## Follow-ups
 
-- duckdb-acl answers the question about `dbo`, together with its side of the contract.
 - Keys as indexes, `sys.tables` and the other views, `OBJECT_ID`: with the functions and `sys.*`.
 - The rowsets that browse a server in SSMS (`sp_catalogs_rowset2`, `sp_tables_rowset2`, ...).
 - Statistics, if a measured plan needs them.

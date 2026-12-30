@@ -50,13 +50,9 @@ The dialect repeats SQL Server where a query would otherwise answer something el
 
 Text is UTF-8 and compared by its bytes, so `'A' = 'a'` is false, unless a collation in the query says otherwise.
 
-## What `dbo` means
+## Schemas
 
-SQL Server's users write `dbo`; DuckDB's default schema is `main`. So `dbo.t` is, in this order:
-
-1. the schema `dbo` of the database, if it has one;
-2. the default schema of the database, `main` in DuckDB's own files.
-
-Creating a schema `dbo` therefore changes what `dbo.t` means: the tables of `main` are then reached as `main.t`.
+A schema is the one you write. `dbo` is a schema like any other: `dbo.t` works if the database has a schema `dbo`. DuckDB's own files have
+`main`, so there it is `main.t`, or just `t`.
 
 A nested schema stands as one name with dots: `[a.b].t` is the table `t` in the schema `b` of `a`.

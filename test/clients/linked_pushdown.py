@@ -45,8 +45,9 @@ def make_linked(cursor, door, login):
 
 
 def over(query, server=""):
+    schema = "main" if server else "dbo"  # DuckDB's own, or that of SQL Server's copy
     for table in ("t1", "t2"):
-        query = re.sub(rf"\b{table.upper()}\b", f"{server}{DATABASE}.dbo.{table}", query)
+        query = re.sub(rf"\b{table.upper()}\b", f"{server}{DATABASE}.{schema}.{table}", query)
     return query
 
 

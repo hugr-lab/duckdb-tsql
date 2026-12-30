@@ -28,7 +28,7 @@ casts and arithmetic in the select list.
 | `CONVERT(nvarchar(max), name) + N'x'`, `MAX` of `nvarchar(max)` | UTF-8 read as UTF-16: `潲⁷砵` | `row 5x` |
 
 **An error**: `COUNT_BIG`, `STDEV`, `STDEVP`, `VAR`, `VARP`, `CHECKSUM_AGG`, `SOUNDEX`, `{guid'...'}`, `WITH (NOLOCK)`,
-`CAST(id AS varbinary(8))`, and **a plain text literal in the select list**: `SELECT 'q', id FROM srv.db.dbo.t`, `CASE WHEN ... THEN
+`CAST(id AS varbinary(8))`, and **a plain text literal in the select list**: `SELECT 'q', id FROM srv.db.main.t`, `CASE WHEN ... THEN
 'many' END` and `UPPER(CAST(name AS varchar(20)))` are error 7346.
 
 **Another type**, which only a client that connects itself sees: `SUM(int)` is decimal and not `int`, `COUNT(*)` `bigint` and not `int`,
