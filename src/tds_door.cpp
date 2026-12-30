@@ -11,6 +11,7 @@
 #include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/main/extension_helper.hpp"
 #include "duckdb/main/settings.hpp"
+#include "duckdb/parser/parser_options.hpp"
 #include "duckdb/storage/object_cache.hpp"
 
 #include <algorithm>
@@ -324,7 +325,12 @@ struct ProcessDoors {
 		doors.push_back(door);
 #ifndef _WIN32
 		// after OpenSSL's own handler, so this one runs before it. On Windows the other threads are gone by then
-		static const int REGISTERED = std::atexit([] { Get().StopAll(); });
+		static const int REGISTERED = [] {
+			// DuckDB keeps its grammar in a static object, made when it is first needed: now, not by a request of the
+			// door, or it would be destroyed before the door stops
+			ParserOptions::Builtin();
+			return std::atexit([] { Get().StopAll(); });
+		}();
 		(void)REGISTERED;
 #endif
 	}

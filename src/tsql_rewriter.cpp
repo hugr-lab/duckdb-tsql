@@ -1772,7 +1772,6 @@ private:
 	}
 };
 
-//! TOP n PERCENT rounds up, DuckDB's LIMIT n% down: the rows are numbered and counted instead
 //! DISTINCT takes a key of ORDER BY only as it stands in the select list, whatever it is called there: t.x is x too
 class DistinctItems {
 public:
@@ -1814,6 +1813,7 @@ private:
 	identifier_map_t<idx_t> unqualified;
 };
 
+//! TOP n PERCENT rounds up, DuckDB's LIMIT n% down: the rows are numbered and counted instead
 class PercentTaker : public StatementWalk {
 protected:
 	void Visit(expr_ptr &) override {

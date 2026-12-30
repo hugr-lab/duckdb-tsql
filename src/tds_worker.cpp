@@ -829,9 +829,10 @@ private:
 				TdsInternal internal(duck);
 				duck.connection->Query("DROP TABLE IF EXISTS " + tables[i - 1]);
 			}
-			if (loan) {
-				loan->environment.Apply(duck.Context());
-				worker.session.ReturnTo(loan->database, duck);
+			if (loan && (!shares || !is_lent || worker.session.IsLast(*loan))) {
+				const auto found = worker.session.Found(*loan);
+				found.environment.Apply(duck.Context());
+				worker.session.ReturnTo(found.database, duck);
 			}
 		} catch (std::exception &) {
 			// the database is gone

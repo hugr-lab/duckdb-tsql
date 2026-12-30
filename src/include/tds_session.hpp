@@ -84,6 +84,10 @@ struct TdsWritten {
 	}
 };
 
+//! DuckDB refuses trees too deep for its stack by max_expression_depth. The door's threads are made for the default
+//! one, and an overflow takes the whole process: what a client SETs above it, for itself or for all, does not hold
+void LimitDepth(ClientContext &context);
+
 //! Marks a DuckDB connection that something opened while it worked for a door's client, such as
 //! json_execute_serialized_sql: the door's own functions are refused there as on the client's connection
 class TdsInnerConnection : public ClientContextState {
@@ -176,9 +180,6 @@ struct TdsDuckConnection {
 	void KeepText(SQLStatement &statement, const SQLStatement &written) const;
 	//! After an error a transaction can only be rolled back
 	bool Doomed() const;
-	//! DuckDB refuses trees too deep for its stack by max_expression_depth. The door's threads are made for the default
-	//! one, and an overflow takes the whole process: what a client SETs above it does not hold
-	void LimitDepth() const;
 	string Database() const;
 	//! USE, as the client's own statement: with a platform it decides. False when there is no such database
 	bool Use(const string &database) const;
@@ -282,8 +283,13 @@ private:
 	//! After the connection's environment was put back: a platform keeps the database of a USE itself
 	void ReturnTo(const string &database, const TdsDuckConnection &duck);
 	//! A call within the shared transaction has begun
-	void Lend(const TdsLoan &loan);
-	//! It is over. `put_back`: and so is its transaction, so what it has set is still in the shared connection
+	void Lend(TdsLoan &loan);
+	//! Whether no other call began after it, so that it is the one to put back what it found
+	bool IsLast(const TdsLoan &loan);
+	//! A copy: a call that ends may change it
+	TdsLoan Found(const TdsLoan &loan);
+	//! It is over. One that began after it and still runs now puts back what this one found. `put_back`: its
+	//! transaction is over too, so what it has set is still in the shared connection
 	void TakeBack(const TdsLoan &loan, bool put_back);
 	//! The client's environment for a connection beside the shared one, without what the calls of other sessions have
 	//! set there: a copy is written back, maybe after those calls are over
@@ -332,7 +338,7 @@ private:
 	//! Runs everything of a client without MARS, and with MARS the transaction of the client's library
 	unique_ptr<TdsDuckConnection> shared;
 	//! In the order of the calls. Guarded by the lock
-	vector<reference<const TdsLoan>> lent;
+	vector<reference<TdsLoan>> lent;
 	//! A reset kept the transaction, and a rollback would bring dropped temporary objects back
 	bool renew_after_rollback = false;
 

@@ -121,7 +121,8 @@ public:
 	}
 	//! Whether the client came before `moment` and has sent nothing, not even what its thread has yet to read
 	bool SilentSince(std::chrono::steady_clock::time_point moment) {
-		return silent && came <= moment && !channel.Socket().HasNews();
+		// the socket first: what its thread takes from there is no longer silence
+		return came <= moment && !channel.Socket().HasNews() && silent;
 	}
 	//! From another thread, again and again: disconnects a client whose session the platform ended
 	void CheckPlatform();

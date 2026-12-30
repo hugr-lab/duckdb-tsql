@@ -64,7 +64,7 @@ public:
 			}
 		}
 		if (duck) {
-			duck->LimitDepth();
+			LimitDepth(duck->Context());
 		}
 	}
 	~Place() {

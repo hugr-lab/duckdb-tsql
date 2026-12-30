@@ -45,7 +45,8 @@ CALL tsql_stop('tds://127.0.0.1:1433');
 - `tsql_stop` cancels running requests, rolls back and joins the threads. Closing the database does the same. A client's DuckDB
   connection keeps the database open, so the door looks several times a second whether only its own connections do.
 - A process that exits with a door open stops it too (not on Windows, where its threads are gone by then). C++ destroys static objects made
-  after the door started before that, so what the door's threads use is never a static object with a destructor.
+  after the door started before that, so what the door's threads use is never a static object with a destructor. DuckDB's own
+  grammar is one: the first door makes it before it registers its end.
 - Requests run on threads with a stack of 16 MB: `max_expression_depth` lets through what overflows a default one. The stack is made for
   DuckDB's default of 1000, so on a door a larger value does not hold, whoever set it: a client could end the process otherwise.
 - A reset that keeps the open transaction (status 0x10, SqlClient's TransactionScope) drops the temporary tables within it and

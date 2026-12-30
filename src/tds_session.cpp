@@ -181,8 +181,16 @@ TdsWritten::TdsWritten(const SQLStatement &statement)
       computes(IsComputed(statement)) {
 }
 
+void LimitDepth(ClientContext &context) {
+	const auto limit = ParserOptions::Builtin().max_expression_depth;
+	if (Settings::Get<MaxExpressionDepthSetting>(context) > limit) {
+		context.config.user_settings.SetUserSetting(MaxExpressionDepthSetting::SettingIndex, Value::UBIGINT(limit));
+	}
+}
+
 void TdsInnerConnection::Note(ClientContext &context) {
 	if (IsDoorThread()) {
+		LimitDepth(context);
 		context.registered_state->Insert(NAME, make_shared_ptr<TdsInnerConnection>());
 	}
 }
@@ -271,14 +279,6 @@ bool TdsDuckConnection::Doomed() const {
 	auto &transaction = Context().transaction;
 	return InTransaction() && transaction.HasActiveTransaction() &&
 	       ValidChecker::IsInvalidated(transaction.ActiveTransaction());
-}
-
-void TdsDuckConnection::LimitDepth() const {
-	auto &context = Context();
-	const auto limit = ParserOptions::Builtin().max_expression_depth;
-	if (Settings::Get<MaxExpressionDepthSetting>(context) > limit) {
-		context.config.user_settings.SetUserSetting(MaxExpressionDepthSetting::SettingIndex, Value::UBIGINT(limit));
-	}
 }
 
 string TdsDuckConnection::Database() const {
@@ -430,18 +430,35 @@ void TdsSession::ReturnTo(const string &database, const TdsDuckConnection &duck)
 	NoteDatabase(duck);
 }
 
-void TdsSession::Lend(const TdsLoan &loan) {
+void TdsSession::Lend(TdsLoan &loan) {
 	lock_guard<mutex> guard(lock);
 	lent.push_back(loan);
+}
+
+bool TdsSession::IsLast(const TdsLoan &loan) {
+	lock_guard<mutex> guard(lock);
+	return !lent.empty() && &lent.back().get() == &loan;
+}
+
+TdsLoan TdsSession::Found(const TdsLoan &loan) {
+	lock_guard<mutex> guard(lock);
+	return loan;
 }
 
 void TdsSession::TakeBack(const TdsLoan &loan, bool put_back) {
 	lock_guard<mutex> guard(lock);
 	for (idx_t i = 0; i < lent.size(); i++) {
-		if (&lent[i].get() == &loan) {
-			lent.erase_at(i);
-			break;
+		if (&lent[i].get() != &loan) {
+			continue;
 		}
+		if (i + 1 < lent.size()) {
+			auto &next = lent[i + 1].get();
+			next.environment = loan.environment;
+			next.database = loan.database;
+			put_back = false;
+		}
+		lent.erase_at(i);
+		break;
 	}
 	if (!put_back) {
 		return;

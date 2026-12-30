@@ -13,6 +13,8 @@ An error, never another answer:
 - `UPDATE c SET ... FROM t c` and `DELETE c FROM t c` by an alias: write the table's name.
 - `TOP n PERCENT` with `*` cannot be ordered by a position (`ORDER BY 2`): write the name of the column.
 - `ROUND(x, n, 1)`, `FORMAT`, `OBJECT_ID`, the views of `sys`.
+- More than some 500 to 1000 tables in one `FROM`, joins or `EXCEPT`s in a row, or levels of parentheses: DuckDB's `max_expression_depth`,
+  1000 by default. `UNION ALL` is not limited. For a client of a door a larger value of the setting does not hold.
 - Savepoints and the isolation level SERIALIZABLE: DuckDB has neither.
 
 ## Other answers than SQL Server's

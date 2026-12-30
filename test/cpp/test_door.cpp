@@ -66,6 +66,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <deque>
 #include <functional>
 #include <iostream>
@@ -2220,6 +2221,27 @@ static void TestMars() {
 		}
 	}
 	{
+		// two calls beside one another: each keeps what it has set, whoever ends first, and nothing stays
+		for (uint16_t first : {0, 1}) {
+			MarsClient mars(door, 3);
+			mars.Transaction(2, 5);
+			const auto descriptor = mars.client.descriptor;
+			mars.Send(0, 3, Rpc(uint16_t(10)).Add(string("SET NOCOUNT ON; ") + MANY_ROWS).Message(descriptor));
+			std::this_thread::sleep_for(std::chrono::milliseconds(200));
+			mars.Send(
+			    1, 3,
+			    Rpc(uint16_t(10)).Add(string("USE sales; ") + MANY_ROWS + "; SELECT x FROM o").Message(descriptor));
+			std::this_thread::sleep_for(std::chrono::milliseconds(200));
+			mars.ReadAnswer(first);
+			auto other = mars.ReadAnswer(1 - first);
+			Check(other.errors.empty(), "a call keeps its database: " + other.error_text);
+			auto after = mars.Batch(2, "SELECT DB_NAME() AS x");
+			Check(after.values == vector<string> {"memory"}, "the database is the client's again");
+			Check(after.done == vector<uint16_t> {TDS_DONE_COUNT}, "and NOCOUNT is off");
+			mars.Transaction(2, 8);
+		}
+	}
+	{
 		// a COMMIT and a write of another session at the same moment
 		MarsClient mars(door);
 		mars.Batch(0, "CREATE TABLE sales.race (a int)");
@@ -3308,6 +3330,11 @@ static void TestInnerConnections() {
 	}
 	auto answer = client.Batch(inner("TSQL ''SELECT TOP 1 x FROM sales.main.o''"));
 	Check(answer.values == vector<string> {"7"}, "anything else runs: " + answer.error_text);
+	// what a client sets for all does not reach the stack of a door's thread this way either
+	client.Batch("QUACK SET GLOBAL max_expression_depth = 1000000");
+	auto depth = client.Batch(inner("SELECT current_setting(''max_expression_depth'')::VARCHAR AS x"));
+	Check(depth.values == vector<string> {"1000"}, "the depth of an expression: " + depth.error_text);
+	client.Batch("QUACK RESET GLOBAL max_expression_depth");
 	auto outside = Run(*server.con, inner("SELECT login FROM tsql_connections()"));
 	Check(outside->Fetch()->GetValue(0, 0).ToString() == "reader", "outside of the door it is open");
 }
@@ -6337,7 +6364,19 @@ int main(int argc, char **argv) {
 	// a process that exits with a door open must do so in peace
 	static auto *left_open = new Server();
 	static auto *client = new Client(left_open->port);
+	static auto *late = new Client(left_open->port);
+#ifndef _WIN32
+	// runs before the door stops, and after what its requests have made is destroyed: they must not need that. Under
+	// Guard Malloc it is a crash
+	std::atexit([] {
+		if (late->Batch("SELECT 42 AS x").values != vector<string> {"42"}) {
+			std::cerr << "FAILED: a request while the process exits" << std::endl;
+			std::_Exit(1);
+		}
+	});
+#endif
 	client->SignIn();
+	late->SignIn();
 	client->SendBatch(LONG_QUERY);
 	std::this_thread::sleep_for(std::chrono::milliseconds(100));
 	std::remove(certificate_path.c_str());
