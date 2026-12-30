@@ -60,10 +60,18 @@ CREATE SECRET x (TYPE tsql_login, USER 'x', PASSWORD repeat('x', 129))
 longer than 128 characters
 
 # settings
-query III
-SELECT current_setting('tsql_max_connections'), current_setting('tsql_login_timeout'), current_setting('tsql_token_timeout')
+query IIII
+SELECT current_setting('tsql_max_connections'), current_setting('tsql_max_logins_per_address'), current_setting('tsql_login_timeout'), current_setting('tsql_token_timeout')
 ----
-1000	15	300
+1000	0	15	300
+
+statement ok
+SET GLOBAL tsql_max_logins_per_address = 0
+
+statement error
+SET GLOBAL tsql_max_logins_per_address = 1000001
+----
+between 0 and 1000000
 
 statement ok
 SET GLOBAL tsql_max_connections = 10

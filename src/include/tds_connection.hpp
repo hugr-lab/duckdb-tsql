@@ -17,13 +17,15 @@ class TdsPasswordChecks {
 public:
 	static constexpr idx_t MAX_AT_ONCE = 4;
 
+	//! One of the cores is left for those who have signed in, if there are two
+	explicit TdsPasswordChecks(idx_t cores);
 	~TdsPasswordChecks();
 
-	//! Waits for a turn, which come in the order of the calls. TdsDisconnect when the socket is killed or its deadline
-	//! passes meanwhile
+	//! Waits for a turn, which come in the order of the calls. TdsDisconnect when the client leaves, the socket is
+	//! killed or its deadline passes meanwhile
 	void Begin(const TdsSocket &socket);
 	void End();
-	//! For who has a turn: does the work on one of MAX_AT_ONCE threads that stay, and waits for it. Where DuckDB's
+	//! For who has a turn: does the work on one of `at_once` threads that stay, and waits for it. Where DuckDB's
 	//! allocator is malloc, glibc keeps the 16 MB of a check for the thread that took them: on its own thread each
 	//! client would leave as much
 	void Run(const std::function<void()> &work);
@@ -43,6 +45,7 @@ private:
 	void Work();
 
 private:
+	const idx_t at_once;
 	mutex lock;
 	std::condition_variable ended;
 	//! For the threads: a job came, or the end
@@ -60,7 +63,7 @@ private:
 
 //! What a client's connection needs of its door
 struct TdsDoorServices {
-	TdsDoorServices(shared_ptr<TdsReferences> references, shared_ptr<TdsCertificate> certificate);
+	TdsDoorServices(shared_ptr<TdsReferences> references, shared_ptr<TdsCertificate> certificate, idx_t cores);
 
 	shared_ptr<TdsReferences> references;
 	const shared_ptr<TdsCertificate> certificate;
@@ -109,6 +112,16 @@ public:
 	void Kill();
 	//! From another thread. Nothing before the login and after the end
 	void Describe(vector<TdsClientInfo> &out);
+	const string &Address() const {
+		return address;
+	}
+	bool SignedIn() const {
+		return signed_in;
+	}
+	//! Whether the client came before `moment` and has sent nothing, not even what its thread has yet to read
+	bool SilentSince(std::chrono::steady_clock::time_point moment) {
+		return silent && came <= moment && !channel.Socket().HasNews();
+	}
 	//! From another thread, again and again: disconnects a client whose session the platform ended
 	void CheckPlatform();
 
@@ -142,7 +155,10 @@ private:
 	string address;
 	//! Whether the client may open MARS sessions
 	bool mars = false;
-	bool signed_in = false;
+	atomic<bool> signed_in {false};
+	const std::chrono::steady_clock::time_point came = std::chrono::steady_clock::now();
+	//! It has not sent a byte
+	atomic<bool> silent {true};
 	//! The door ends this connection
 	atomic<bool> stopped {false};
 	mutex info_lock;

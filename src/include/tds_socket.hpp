@@ -46,6 +46,10 @@ public:
 	idx_t Receive(data_ptr_t buffer, idx_t size);
 	//! The next byte, left where it is
 	uint8_t Peek();
+	//! Whether there is something to read, or the end. Waits for nothing
+	bool HasNews() const;
+	//! Whether the client has closed its side, though it may have sent something before. Waits for nothing
+	bool Left() const;
 	void Send(const_data_ptr_t buffer, idx_t size, optional_ptr<TdsReading> reading = nullptr);
 	//! Ends every read and write, now and later
 	void Kill();
@@ -75,6 +79,8 @@ public:
 	uint16_t Port() const {
 		return port;
 	}
+	//! Whether a connection waits to be accepted
+	bool HasNext() const;
 	//! The next connection, or nullptr after the time is up
 	unique_ptr<TdsSocket> Accept(idx_t milliseconds);
 

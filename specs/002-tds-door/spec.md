@@ -52,7 +52,7 @@ CALL tsql_stop('tds://127.0.0.1:1433');
   restores the login's environment.
 - Neither function can be called through a door, and `tsql_serve` obeys `enable_external_access`. The certificate and the key are
   read through DuckDB's file system. A renewed pair is taken while the door serves: spec 014.
-- Settings, all GLOBAL: `tsql_max_connections` (default 1000), `tsql_login_timeout` (15 s) and
+- Settings, all GLOBAL: `tsql_max_connections` (default 1000), `tsql_max_logins_per_address` (0: no limit), `tsql_login_timeout` (15 s) and
   `tsql_token_timeout` (300 s, spec 011); the sizes of spec 010.
 - `tsql_connections()` lists the signed-in connections of every door of the database: `id` (a counter, never reused), `spid`,
   `login`, `database`, `client` (the program's name), `address`, `state` (`idle` or `running`), `started`. Never a statement's text.
@@ -93,10 +93,15 @@ Mux does not know DuckDB and Request does not know SMP, so a front (docs/design.
   2022 and 2025 send and take the size the door gave.
 - `tsql_login` stores a scrypt verifier (docs/design.md 4.4): `$scrypt$ln=14,r=8,p=5$<salt>$<hash>`. Only these parameters are
   accepted: others would make a known login take another time than an unknown one. An unknown login costs the same work as a known one.
-- At most 100 connections may be before their login: the next ones wait in the listener's queue. At most 4 passwords are checked
-  at once: a check takes about 120 ms of one core (measured on an M4 Max) and 16 MB. The others wait their turn, in the order
-  they came, within the login's time (`tsql_login_timeout`). The hash runs on up to 4 threads that stay until the door ends, and not on the
-  client's: glibc keeps the 16 MB for the thread that took them (spec 010).
+- At most 100 connections may be before their login: the next ones wait in the listener's queue. When these places or those of
+  `tsql_max_connections` are taken, the one that has sent nothing for the longest time makes room (a client begins at once, so not one that came
+  within the last 0.2 s). `tsql_max_logins_per_address` limits the clients of one address that sign in at once, those that get a token among them.
+  It is off (0) by default: a linked server opens many connections from one address, and behind a proxy all clients have one.
+- What TLS answers by itself waits for the next answer; a client that makes it more than a packet is sent away.
+- At most 4 passwords are checked at once, and fewer than there are cores, but one at least; a client that has left loses its turn. A
+  check takes about 120 ms of one core (measured on an M4 Max) and 16 MB. The others wait their turn, in the order they came, within the
+  login's time (`tsql_login_timeout`). The hash runs on up to 4 threads that stay until the door ends, and not on the client's: glibc keeps
+  the 16 MB for the thread that took them (spec 010).
 - Every refusal is error 18456 with no reason; an unknown database is 4060. The reason goes to DuckDB's log.
 
 **Guessing passwords** is limited by the price of a check and nothing else: 4 at once are at most some 35 guesses a second for the

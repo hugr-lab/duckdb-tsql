@@ -516,6 +516,13 @@ public:
 		}
 	}
 
+	//! TLS 1.3: a message of a few bytes that the door has to answer with another. Nobody reads that one
+	void AskForNewKey() {
+		SSL_key_update(tls.get(), SSL_KEY_UPDATE_REQUESTED);
+		SSL_do_handshake(tls.get());
+		Flush();
+	}
+
 	//! Of the certificate the door showed
 	int64_t CertificateNumber() const {
 		int64_t number = 0;
@@ -1275,7 +1282,7 @@ static void TestLogin() {
 static void TestPasswordTurns() {
 	Server server;
 	auto socket = Dial(server.port);
-	TdsPasswordChecks checks;
+	TdsPasswordChecks checks(8);
 	for (idx_t i = 0; i < TdsPasswordChecks::MAX_AT_ONCE; i++) {
 		checks.Begin(*socket);
 	}
@@ -1318,7 +1325,7 @@ static void TestPasswordTurns() {
 static void TestPasswordThreads() {
 	Server server;
 	auto socket = Dial(server.port);
-	TdsPasswordChecks checks;
+	TdsPasswordChecks checks(8);
 	mutex lock;
 	set<std::thread::id> workers;
 	set<std::thread::id> clients;
@@ -2299,6 +2306,139 @@ static void TestMars() {
 	stuck.SendBatch(1, LONG_QUERY);
 	std::this_thread::sleep_for(std::chrono::milliseconds(100));
 	Check(Seconds([&] { server.Stop(); }) < 5, "a door with stuck sessions stops");
+}
+
+//! What TLS writes by itself waits for the next answer. One who asks for nothing else must not make it grow
+static void TestKeyUpdates() {
+	Server server;
+	for (auto signed_in : {false, true}) {
+		Client client(server.port);
+		LoginOptions options;
+		options.strict = true;
+		if (signed_in) {
+			client.SignIn(options);
+			for (idx_t i = 0; i < 20; i++) {
+				client.AskForNewKey();
+			}
+			Check(client.Batch("SELECT 1::INTEGER AS x").values == vector<string> {"1"},
+			      "a client that renews its keys");
+		} else {
+			client.StartTls(false, true);
+		}
+		bool ended = false;
+		auto time = Seconds([&] {
+			try {
+				for (idx_t i = 0; i < 100000; i++) {
+					client.AskForNewKey();
+				}
+				Check(client.Batch("SELECT 1::INTEGER AS x").values.empty(), "unreachable");
+			} catch (std::exception &) {
+				ended = true;
+			}
+		});
+		Check(ended && time < 10, "a client that only renews its keys is sent away: " + to_string(time));
+	}
+}
+
+//! Those who say nothing make room for those who do
+static void TestSilentClients() {
+	for (auto setup : {"SET GLOBAL tsql_max_connections = 3", "SET GLOBAL tsql_max_connections = 1000"}) {
+		// far longer than three logins take under a sanitizer
+		Server server(string("SET GLOBAL tsql_login_timeout = 60; ") + setup);
+		vector<unique_ptr<Client>> silent;
+		const idx_t places = StringUtil::EndsWith(setup, " 3") ? 3 : 100;
+		for (idx_t i = 0; i < places; i++) {
+			silent.push_back(make_uniq<Client>(server.port));
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(500));
+		vector<unique_ptr<Client>> guests;
+		auto time = Seconds([&] {
+			for (idx_t i = 0; i < 3; i++) {
+				guests.push_back(make_uniq<Client>(server.port));
+				try {
+					Check(guests.back()->SignIn().login_ack, string("a login beside silent clients: ") + setup);
+				} catch (std::exception &ex) {
+					Check(false, string("no login beside silent clients: ") + setup + ": " + ex.what());
+				}
+			}
+		});
+		Check(time < 25, "and it does not wait for their end: " + to_string(time));
+		Check(HangsUp(*silent[0]), "the oldest one went");
+		if (places == 100) {
+			// the others may still sign in
+			Check(silent.back()->SignIn().login_ack, "a client that was slow to begin");
+		}
+	}
+}
+
+static bool LogSays(Server &server, const string &text);
+
+static void TestAddressShare() {
+	Server server("SET GLOBAL tsql_max_logins_per_address = 2; CALL enable_logging(level := 'warning')");
+	auto begin = [&] {
+		auto client = make_uniq<Client>(server.port);
+		client->StartTls(false, true);
+		return client;
+	};
+	// those who have signed in do not count
+	Client first(server.port);
+	Check(first.SignIn().login_ack, "the first one");
+	auto one = begin();
+	auto two = begin();
+	Client third(server.port);
+	Check(HangsUp(third), "a third one at once");
+	Check(LogSays(server, "too many clients of this address"), "the log says why");
+	one.reset();
+	std::this_thread::sleep_for(std::chrono::milliseconds(100));
+	Client silent(server.port);
+	std::this_thread::sleep_for(std::chrono::milliseconds(500));
+	Client next(server.port);
+	Check(next.SignIn().login_ack, "a place of its own address, whose client was silent");
+	Check(HangsUp(silent), "that one went");
+}
+
+//! A client that left has no password to check any more
+static void TestPasswordOfNobody() {
+	TdsListener listener("127.0.0.1", 0);
+	for (auto says_something : {false, true}) {
+		auto client = Dial(listener.Port());
+		auto socket = listener.Accept(5000);
+		Check(!socket->Left(), "a client that waits");
+		if (says_something) {
+			uint8_t byte = 0x15;
+			client->Send(&byte, 1);
+			Check(socket->Peek() == byte && !socket->Left(), "a client that speaks");
+		}
+		TdsPasswordChecks checks(1);
+		checks.Begin(*socket);
+		std::string reason;
+		std::thread waiting([&] {
+			try {
+				checks.Begin(*socket);
+			} catch (TdsDisconnect &ex) {
+				reason = ex.what();
+			}
+		});
+		std::this_thread::sleep_for(std::chrono::milliseconds(100));
+		client.reset();
+		waiting.join();
+		Check(reason == "the client left", "one that leaves while it waits: " + reason);
+		checks.End();
+		bool had_turn = true;
+		try {
+			checks.Begin(*socket);
+		} catch (TdsDisconnect &) {
+			had_turn = false;
+		}
+		Check(!had_turn, "one that has left before its turn");
+	}
+}
+
+static void TestStrangers() {
+	TestPasswordOfNobody();
+	TestAddressShare();
+	TestKeyUpdates();
+	TestSilentClients();
 }
 
 static void TestLimits() {
@@ -6001,6 +6141,7 @@ int main(int argc, char **argv) {
 	                                                           {"mars", TestMars},
 	                                                           {"deep", TestDeep},
 	                                                           {"requests", TestRequests},
+	                                                           {"strangers", TestStrangers},
 	                                                           {"reset", TestReset},
 	                                                           {"temporary_schema", TestTemporarySchema},
 	                                                           {"descriptors", TestDescriptors},

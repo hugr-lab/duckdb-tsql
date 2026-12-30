@@ -51,8 +51,9 @@ string OtherGroupText(const vector<string> &groups, idx_t &told) {
 
 } // namespace
 
-TdsDoorServices::TdsDoorServices(shared_ptr<TdsReferences> references_p, shared_ptr<TdsCertificate> certificate_p)
-    : references(std::move(references_p)), certificate(std::move(certificate_p)),
+TdsDoorServices::TdsDoorServices(shared_ptr<TdsReferences> references_p, shared_ptr<TdsCertificate> certificate_p,
+                                 idx_t cores)
+    : references(std::move(references_p)), certificate(std::move(certificate_p)), password_checks(cores),
       meters(make_shared_ptr<TdsDoorMeters>(references->Memory(), certificate)) {
 }
 
@@ -133,14 +134,24 @@ void TdsConnection::Refuse(TdsWriter &errors, const string &reason) {
 	throw TdsDisconnect(reason);
 }
 
+TdsPasswordChecks::TdsPasswordChecks(idx_t cores) : at_once(cores < 3 ? 1 : MinValue<idx_t>(cores - 1, MAX_AT_ONCE)) {
+}
+
 void TdsPasswordChecks::Begin(const TdsSocket &socket) {
 	std::unique_lock<mutex> guard(lock);
 	const auto ticket = next_ticket++;
 	waiting.insert(ticket);
 	try {
 		// without an order the first to come could wait until its deadline while later ones pass
-		while (running >= MAX_AT_ONCE || *waiting.begin() != ticket) {
-			ended.wait_for(guard, std::chrono::milliseconds(socket.NextWait()));
+		while (true) {
+			auto wait = std::chrono::milliseconds(socket.NextWait());
+			if (socket.Left()) {
+				throw TdsDisconnect("the client left");
+			}
+			if (running < at_once && *waiting.begin() == ticket) {
+				break;
+			}
+			ended.wait_for(guard, wait);
 		}
 	} catch (...) {
 		waiting.erase(ticket);
@@ -184,9 +195,9 @@ void TdsPasswordChecks::Run(const std::function<void()> &work) {
 }
 
 bool TdsPasswordChecks::HasThread() {
-	if (!stopping && threads.size() < MinValue<idx_t>(running, MAX_AT_ONCE)) {
+	if (!stopping && threads.size() < MinValue<idx_t>(running, at_once)) {
 		// before there is a thread: one that has no place in the list could not be joined
-		threads.reserve(MAX_AT_ONCE);
+		threads.reserve(at_once);
 		try {
 			threads.push_back(TdsThread([this] {
 				MarkDoorThread();
@@ -357,6 +368,7 @@ void TdsConnection::SignIn() {
 	channel.Socket().SetDeadline(services.login_timeout);
 	auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(services.login_timeout);
 	bool strict = channel.StartsWithTls();
+	silent = false;
 	if (strict) {
 		AcceptTls(false);
 	}
