@@ -2105,7 +2105,8 @@ static void TestMars() {
 		Check(batch.errors.empty() && batch.environment.empty(), "a transaction inside a batch");
 		auto left = mars.Batch(0, "BEGIN TRAN INSERT INTO sales.o VALUES (1)");
 		Check(left.errors == numbers {3997} && left.environment.empty() && left.done.back() == TDS_DONE_ERROR, "3997");
-		Check(mars.Batch(0, "BEGIN TRAN SELECT 1/0").errors.back() == 3997, "3997 after an error");
+		auto broken = mars.Batch(0, "BEGIN TRAN INSERT INTO sales.o VALUES (1) SELECT CAST('x' AS int) COMMIT");
+		Check(broken.errors == numbers {245} && broken.done.back() == TDS_DONE_ERROR, "the error alone, no 3997");
 		Check(mars.Batch(1, "SELECT count(*)::INTEGER AS x FROM sales.o").values[0] == "2", "is rolled back");
 		mars.Transaction(0, 5);
 		Check(mars.Batch(1, "BEGIN TRAN COMMIT").errors.empty() && mars.client.descriptor != 0, "nested in T-SQL");

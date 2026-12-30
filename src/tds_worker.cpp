@@ -707,8 +707,11 @@ TdsWorker::Done TdsWorker::EndRequest(Done done, TdsAnswer &answer) {
 	if (own_ready && own->InTransaction()) {
 		RunTransactionStatement(*own, TransactionType::ROLLBACK, nullptr);
 		own->state->transactions = 0;
-		fail(3997, "A transaction that was started in a MARS batch is still active at the end of the batch. The "
-		           "transaction is rolled back.");
+		// an error ends the batch and its transaction, as with XACT_ABORT ON. A client keeps the last error it reads
+		if (!(done.status & TDS_DONE_ERROR)) {
+			fail(3997, "A transaction that was started in a MARS batch is still active at the end of the batch. The "
+			           "transaction is rolled back.");
+		}
 	}
 	if (LostTransaction()) {
 		fail(3998, "Uncommittable transaction is detected at the end of the batch. The transaction is rolled back.");

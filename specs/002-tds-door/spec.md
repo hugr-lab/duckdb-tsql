@@ -178,7 +178,8 @@ The rest is as recorded from SQL Server 2025:
   when it starts and gives it back when it ends. What a call sets ends with the call: a request beside it copies the environment
   the call found.
 - Only the client's library (a transaction manager request) opens the shared transaction. `BEGIN TRANSACTION` in a MARS batch is the
-  batch's own; one left open is rolled back with error 3997.
+  batch's own; one left open is rolled back with error 3997. After an error it is rolled back too, and the client gets that
+  error alone, as with `SET XACT_ABORT ON`.
 - A transaction cannot begin beside running requests (3988). `COMMIT` beside them rolls back (3981), a rollback beside them ends
   them (3998). Every request names its transaction, and a wrong one is refused (3989).
 
