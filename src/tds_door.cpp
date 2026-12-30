@@ -454,7 +454,7 @@ string FixedPath(ClientContext &context, const string &path) {
 
 void CheckOutsideDoor(ClientContext &context, const char *function) {
 	// a door that waits for its own request to end would wait for ever
-	if (TdsConnectionState::Get(context)) {
+	if (TdsConnectionState::Get(context) || TdsInnerConnection::Is(context)) {
 		throw PermissionException("%s cannot be called through a door", function);
 	}
 }

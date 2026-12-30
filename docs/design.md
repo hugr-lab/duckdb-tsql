@@ -292,12 +292,13 @@ identity, duckdb-acl as the platform; four-part names, `OPENQUERY`, `EXEC ... AT
 ```sql
 EXEC sp_addlinkedserver @server = N'HUGR', @srvproduct = N'', @provider = N'MSOLEDBSQL',
      @datasrc = N'<door address>', @provstr = N'Authentication=ActiveDirectoryMSI;Encrypt=Mandatory';
-EXEC sp_addlinkedsrvlogin N'HUGR', N'FALSE', NULL, NULL, NULL;
+EXEC sp_addlinkedsrvlogin N'HUGR', N'FALSE', NULL, NULL, NULL;  -- for every login, see below
 EXEC sp_serveroption N'HUGR', 'rpc out', 'true';
 ```
 
 - The bench's door had a self-signed certificate, so its provider string also had `TrustServerCertificate=Yes`.
-- This mapping is for every login of the SQL Server: whoever may use the linked server signs in as the identity.
+- This mapping is for every login of the SQL Server: whoever may use the linked server signs in as the identity. To let only
+  some in, drop it (`sp_droplinkedsrvlogin N'HUGR', NULL`) and name them.
 - Before it, on the VM: register SQL Server with the SQL IaaS Agent extension, give the identity the Entra role Directory Readers (without it
   Azure does not finish the next step), `az sql vm enable-azure-ad-auth`, and restart the SQL Server service (error 37563 until then).
 - **The token is not made for the door.** The driver sends it in LOGIN7 and does not wait for FEDAUTHINFO: `aud`

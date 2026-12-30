@@ -28,6 +28,8 @@
 #include "duckdb/main/extension_callback_manager.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
 
+#include <openssl/crypto.h>
+
 namespace duckdb {
 namespace tsql {
 
@@ -152,7 +154,16 @@ void CheckNotLoaded(DatabaseInstance &db) {
 	}
 }
 
+//! The configuration file of OpenSSL is a path of the machine that built it, or OPENSSL_CONF: it could load a library
+//! into the process or take algorithms away. Nothing to do where another user of the same OpenSSL was first
+void IgnoreOpensslConfiguration() {
+	if (OPENSSL_init_crypto(OPENSSL_INIT_NO_LOAD_CONFIG, nullptr) != 1) {
+		throw IOException("tsql: OpenSSL does not start");
+	}
+}
+
 void Register(ExtensionLoader &loader) {
+	IgnoreOpensslConfiguration();
 	auto &config = DBConfig::GetConfig(loader.GetDatabaseInstance());
 	UseAllocatorOf(config);
 	DialectExtension::Register(config, make_shared_ptr<parser::TsqlDialect>());

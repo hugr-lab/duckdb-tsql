@@ -135,7 +135,9 @@ private:
 	Done Statement(unique_ptr<SQLStatement> statement, const TdsWritten &written, const TdsValues &values,
 	               TdsAnswer &answer);
 	using submit_t = std::function<unique_ptr<QueryResult>(Connection &)>;
-	Done Execute(Place &place, StatementType type, bool begins_implicitly, const submit_t &submit, TdsAnswer &answer);
+	//! `works`: TdsWritten::Works
+	Done Execute(Place &place, StatementType type, bool begins_implicitly, bool works, const submit_t &submit,
+	             TdsAnswer &answer);
 	Done Rows(Place &place, Running &query, TdsPlatformRun &run, unique_ptr<QueryResult> result, StatementType type,
 	          TdsAnswer &answer);
 

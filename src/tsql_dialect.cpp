@@ -1,6 +1,7 @@
 #include "tsql_dialect.hpp"
 #include "tsql_depth.hpp"
 #include "tsql_types.hpp"
+#include "tds_call.hpp"
 #include "tds_session.hpp"
 #include "tsql_convert.hpp"
 #include "tsql_number.hpp"
@@ -16,6 +17,7 @@
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/extension_callback_manager.hpp"
 #include "duckdb/parser/expression/cast_expression.hpp"
+#include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/type_expression.hpp"
@@ -767,6 +769,42 @@ arena_ptr<TransformResultValue> FinalizeProcedureOfDatabase(PEGTransformer &tran
 	return transformer.MakeResult<QualifiedName>(QualifiedName(database, Identifier(DEFAULT_SCHEMA), name));
 }
 
+//! What SQL Server takes as an argument: a constant, a number with a minus, a variable or a bare word
+bool IsArgument(const ParsedExpression &expr) {
+	switch (expr.GetExpressionClass()) {
+	case ExpressionClass::CONSTANT:
+	case ExpressionClass::PARAMETER:
+		return true;
+	case ExpressionClass::COLUMN_REF:
+		return !expr.Cast<ColumnRefExpression>().IsQualified();
+	case ExpressionClass::CAST: // N'...', {d '...'}
+		return IsArgument(expr.Cast<CastExpression>().Child());
+	case ExpressionClass::FUNCTION: {
+		auto &function = expr.Cast<FunctionExpression>();
+		auto &arguments = function.GetArguments();
+		auto &name = function.FunctionName();
+		return arguments.size() == 1 &&
+		       arguments[0].GetExpression().GetExpressionClass() == ExpressionClass::CONSTANT &&
+		       (name == "from_hex" || (function.IsOperator() && name == "-")); // 0x1F, -1
+	}
+	default:
+		return false;
+	}
+}
+
+//! The door's own procedures compute nothing: no query runs for their arguments
+void CheckArguments(const QualifiedName &procedure, const vector<FunctionArgument> &arguments) {
+	if (door::TdsCall::SystemProcedure(procedure.Name().GetIdentifierName()).empty() && !TsqlIsMetadata(procedure)) {
+		return;
+	}
+	for (auto &argument : arguments) {
+		if (!IsArgument(argument.GetExpression())) {
+			throw ParserException("Incorrect syntax near '%s'. An argument of %s is a constant or a variable.",
+			                      argument.GetExpression().ToString(), procedure.Name().GetIdentifierName());
+		}
+	}
+}
+
 // TsqlExecStatement <- TsqlExecKeyword TsqlProcedure TsqlProcedureNumber? TsqlExecArgs?
 // TsqlProcedureNumber <- ';' NumberLiteral
 // TsqlExecArgs <- List(TsqlExecArg)
@@ -801,6 +839,7 @@ arena_ptr<TransformResultValue> FinalizeExec(PEGTransformer &transformer, ParseR
 			}
 		}
 	}
+	CheckArguments(name, arguments);
 	auto call = make_uniq<CallStatement>();
 	auto function = make_uniq<FunctionExpression>(name, std::move(arguments));
 	call->function = std::move(function);

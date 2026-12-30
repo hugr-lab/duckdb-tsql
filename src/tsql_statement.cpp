@@ -152,6 +152,7 @@ class GrammarCallback : public ExtensionCallback {
 public:
 	void OnConnectionOpened(ClientContext &context) override {
 		ActivateGrammar(context);
+		door::TdsInnerConnection::Note(context);
 	}
 };
 

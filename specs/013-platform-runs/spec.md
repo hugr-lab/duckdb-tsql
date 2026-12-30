@@ -42,7 +42,8 @@ class TdsPlatformSession {
   after another, all with the ticket of the request.
 - **Which not**: whatever a COMMIT, a rollback or the door itself needs - transactions, `SET` and `USE`, the arguments of an `EXEC`, the describe procedures
   and `SET FMTONLY`, which plan and do not run, everything between `BeginInternal` and `EndInternal`, all requests without a place. For a platform: a hook
-  called on a connection without a run does not wait.
+  called on a connection without a run does not wait. `SET VARIABLE` whose value is computed - anything but a constant or a parameter - is a query and has a
+  run.
 - **Where**: after the door has the connection for the statement, and after the BEGIN of `SET IMPLICIT_TRANSACTIONS ON`; before `Submit`.
 - **The end**: when the answer is read to its end, cut short or failed. In the transaction of a MARS client, where the result is completed before it is
   sent, when it is complete: then the connection goes to the next one. Always before `Leave`.
@@ -87,7 +88,7 @@ class TdsTicket {
 - The platform calls it in the hook and throws. The client gets `why`, not the text of the exception, and nothing else of the request runs, as after
   a refusal of `Admit`. The outcome is `REFUSED`. When the statement does not fail, the call counts for nothing.
 - The error is 40501, class 17, after which libraries run the request again by themselves. It is 50000 when that would not be safe: a
-  statement other than `SET` or `USE` of the same request is done already, or the open transaction is lost.
+  statement other than `USE` or a `SET` without a run of the same request is done already, or the open transaction is lost.
 - Whether the transaction lives on is decided by the type of the exception (`Exception::InvalidatesTransaction` in DuckDB): `RESOURCE_IN_USE` leaves it alive,
   `INVALID_INPUT` and `INTERRUPT` do not.
 

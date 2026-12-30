@@ -491,6 +491,7 @@ TdsPlan &TdsWorker::Plan(TdsDuckConnection &duck, int32_t handle, const shared_p
 	}
 	unique_ptr<PreparedStatement> plan;
 	bool begins_implicitly = false;
+	const bool works = duck.state->written.size() != 1 || duck.state->written[0].Works();
 	if (CanPrepare(statements)) {
 		statement_type = statements[0]->type;
 		begins_implicitly = BeginsImplicitly(*statements[0]);
@@ -503,6 +504,7 @@ TdsPlan &TdsWorker::Plan(TdsDuckConnection &duck, int32_t handle, const shared_p
 	auto &result = duck.AddPlan(handle, prepared);
 	result.statement = std::move(plan);
 	result.begins_implicitly = begins_implicitly;
+	result.works = works;
 	return result;
 }
 
@@ -534,7 +536,7 @@ void TdsWorker::ExecutePrepared(int32_t handle, const shared_ptr<const TdsPrepar
 			auto &statement = *plan.statement;
 			statement_type = statement.GetStatementType();
 			auto done = Execute(
-			    place, statement_type, plan.begins_implicitly,
+			    place, statement_type, plan.begins_implicitly, plan.works,
 			    [&](Connection &) {
 				    auto used = UsedValues(statement.GetNamedParameterMap(), *values);
 				    return statement.Submit(used, QueryParameters(place.duck->format));

@@ -892,8 +892,7 @@ TdsWorker::Done TdsWorker::Statements(const string &text, const vector<parser::T
 			WithText(text, [&] { done = Statement(std::move(statements[i]), written[i], values, answer); });
 			done.token = token;
 		}
-		// SET and USE may be done twice
-		answer.ticket->worked = answer.ticket->worked || written[i].type != StatementType::SET_STATEMENT;
+		answer.ticket->worked = answer.ticket->worked || written[i].Works();
 		if (LostTransaction()) {
 			break;
 		}
@@ -934,7 +933,7 @@ TdsWorker::Done TdsWorker::Statement(unique_ptr<SQLStatement> statement, const T
 	const bool begins_implicitly = BeginsImplicitly(*statement);
 	auto table = scope ? TemporaryTable(*statement) : string();
 	auto done = Execute(
-	    place, type, begins_implicitly,
+	    place, type, begins_implicitly, written.Works(),
 	    [&](Connection &connection) {
 		    auto used = UsedValues(statement->named_param_map, values);
 		    const QueryParameters parameters(duck.format);
@@ -958,16 +957,16 @@ TdsWorker::Done TdsWorker::Statement(unique_ptr<SQLStatement> statement, const T
 	return done;
 }
 
-TdsWorker::Done TdsWorker::Execute(Place &place, StatementType type, bool begins_implicitly, const submit_t &submit,
-                                   TdsAnswer &answer) {
+TdsWorker::Done TdsWorker::Execute(Place &place, StatementType type, bool begins_implicitly, bool works,
+                                   const submit_t &submit, TdsAnswer &answer) {
 	auto &duck = *place.duck;
 	CheckDoomed(duck);
 	if (begins_implicitly && !duck.InTransaction() && OptionIsOn(duck.Context(), "implicit_transactions")) {
 		Begin(duck, string(), 1, answer);
 	}
 	Running query(*this, *duck.connection);
-	// SET and USE wait for nobody. A request without a place has no ticket here
-	TdsPlatformRun run(session.platform, duck.Context(), type == StatementType::SET_STATEMENT ? nullptr : Queued());
+	// SET and USE wait for nobody, unless SET runs a query. A request without a place has no ticket here
+	TdsPlatformRun run(session.platform, duck.Context(), works ? Queued() : nullptr);
 	auto result = submit(*duck.connection);
 	// an interrupt before the query began was forgotten when it began
 	if (answer.Cancelled()) {

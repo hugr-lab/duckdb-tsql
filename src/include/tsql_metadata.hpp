@@ -19,6 +19,9 @@ namespace parser {
 //! asks its metadata with (spec 006). Any other statement stays
 void TsqlReadMetadata(ClientContext &context, unique_ptr<SQLStatement> &statement, TsqlDbo &dbo);
 
+//! Is it one of the procedures that TsqlReadMetadata reads?
+bool TsqlIsMetadata(const QualifiedName &procedure);
+
 //! The procedure sends no rows: the first row of its SELECT holds the values of its OUTPUT parameters
 bool TsqlAnswersByOutput(const QualifiedName &procedure);
 

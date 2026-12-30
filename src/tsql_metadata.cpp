@@ -604,6 +604,10 @@ TsqlArguments BindParameters(const MetadataProcedure &procedure, vector<Function
 
 } // namespace
 
+bool TsqlIsMetadata(const QualifiedName &procedure) {
+	return FindProcedure(procedure) != nullptr;
+}
+
 bool TsqlAnswersByOutput(const QualifiedName &procedure) {
 	auto found = FindProcedure(procedure);
 	return found && found->by_output;

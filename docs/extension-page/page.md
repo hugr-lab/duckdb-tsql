@@ -62,8 +62,10 @@ EXEC sp_addlinkedserver @server = 'DUCK',
   @srvproduct = '', @provider = 'MSOLEDBSQL',
   @datasrc = 'duckdb.example.com,1433',
   @provstr = 'Encrypt=yes';
+-- only the logins named here may use it
+EXEC sp_droplinkedsrvlogin 'DUCK', NULL;
 EXEC sp_addlinkedsrvlogin 'DUCK', 'false',
-  NULL, 'mssql_reader', '...';
+  'analyst', 'mssql_reader', '...';
 EXEC sp_serveroption 'DUCK', 'rpc out', 'true';
 EXEC sp_serveroption 'DUCK',
   'remote proc transaction promotion', 'false';

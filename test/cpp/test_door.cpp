@@ -3258,6 +3258,60 @@ static void TestCalls() {
 }
 
 //! QUACK <text>: DuckDB's own SQL in every place of a T-SQL text
+//! As json_execute_serialized_sql: opens a connection of its own to plan a text, and runs it later
+struct InnerQuery : public TableFunctionData {
+	unique_ptr<Connection> connection;
+	string text;
+	bool done = false;
+};
+
+static unique_ptr<FunctionData> BindInner(ClientContext &context, TableFunctionBindInput &input,
+                                          vector<LogicalType> &types, vector<Identifier> &names) {
+	auto result = make_uniq<InnerQuery>();
+	result->connection = make_uniq<Connection>(*context.db);
+	result->text = input.inputs[0].ToString();
+	types.push_back(LogicalType::VARCHAR);
+	names.emplace_back("x");
+	return std::move(result);
+}
+
+static void RunInner(ClientContext &, TableFunctionInput &input, DataChunk &output) {
+	auto &data = input.bind_data->CastNoConst<InnerQuery>();
+	if (data.done) {
+		return;
+	}
+	data.done = true;
+	auto result = data.connection->Query(data.text);
+	result->ThrowIfError();
+	auto chunk = result->Fetch();
+	output.SetValue(0, 0, chunk->GetValue(0, 0).DefaultCastAs(LogicalType::VARCHAR));
+	output.SetCardinality(1);
+}
+
+//! The door's functions stay closed to its clients on a connection that a function opens for itself
+static void TestInnerConnections() {
+	Server server("", [](DuckDB &db) {
+		ExtensionLoader loader(*db.instance, "inner_test");
+		loader.RegisterFunction(TableFunction("inner_query", {LogicalType::VARCHAR}, RunInner, BindInner));
+	});
+	Client client(server.port);
+	client.SignIn();
+	auto inner = [&](const string &text) {
+		return "SELECT x FROM inner_query('" + text + "')";
+	};
+	for (auto &text :
+	     vector<string> {"SELECT login FROM tsql_connections()", "SELECT address FROM tsql_doors()",
+	                     "SELECT address FROM tsql_stop(''" + server.address + "'')",
+	                     "SELECT address FROM tsql_serve(''tds://127.0.0.1:0'', cert := ''c'', key := ''k'')"}) {
+		auto answer = client.Batch(inner(text));
+		Check(StringUtil::Contains(answer.error_text, "cannot be called through a door"), text + answer.error_text);
+	}
+	auto answer = client.Batch(inner("TSQL ''SELECT TOP 1 x FROM sales.main.o''"));
+	Check(answer.values == vector<string> {"7"}, "anything else runs: " + answer.error_text);
+	auto outside = Run(*server.con, inner("SELECT login FROM tsql_connections()"));
+	Check(outside->Fetch()->GetValue(0, 0).ToString() == "reader", "outside of the door it is open");
+}
+
 static void TestQuack() {
 	using numbers = vector<uint32_t>;
 	using texts = vector<string>;
@@ -3777,6 +3831,10 @@ struct ToyPlatform : public TdsPlatform {
 	atomic<bool> cancel_first {false};
 	//! The hook refuses what reads, with an exception of this type
 	atomic<bool> refuse {false};
+	//! QUACK of several statements: each has a text of its own
+	atomic<bool> any_text {false};
+	//! Beside INSERT, which it never refuses
+	atomic<bool> spare_set {false};
 	atomic<ExceptionType> refusal {ExceptionType::RESOURCE_IN_USE};
 	string refusal_text = "toy: no memory";
 
@@ -3906,7 +3964,7 @@ struct ToyConnection : public ClientContextState {
 			platform.own.push_back(text);
 			return;
 		}
-		if (!StringUtil::StartsWith(text, "TSQL $tsql")) {
+		if (!platform.any_text && !StringUtil::StartsWith(text, "TSQL $tsql")) {
 			platform.Wrong("not decided: \"" + text + "\"");
 			throw BinderException("a statement nobody decided");
 		}
@@ -3966,7 +4024,8 @@ static unique_ptr<PhysicalOperator> PlannedToy(ClientContext &context, PreparedS
 		platform.held--;
 		run->ticket->Waited(waited());
 	}
-	if (run && platform.refuse && data.statement_type != StatementType::INSERT_STATEMENT) {
+	if (run && platform.refuse && data.statement_type != StatementType::INSERT_STATEMENT &&
+	    !(platform.spare_set && data.statement_type == StatementType::SET_STATEMENT)) {
 		run->ticket->Refuse(platform.refusal_text);
 		throw Exception(platform.refusal, "toy: thrown by the hook");
 	}
@@ -5021,6 +5080,9 @@ static void TestRuns() {
 			fine(client.Transaction(5), "BEGIN of the library");
 			fine(client.Transaction(7), "COMMIT of the library");
 			fine(client.Batch("SET NOCOUNT ON SET NOCOUNT OFF"), "SET");
+			for (auto set : {"QUACK SET VARIABLE v = 1", "QUACK SET threads = 2", "QUACK RESET VARIABLE v"}) {
+				fine(client.Batch(set), set);
+			}
 			fine(client.Batch("USE sales"), "USE");
 			fine(client.Call(Rpc("sp_describe_first_result_set").Add("SELECT x FROM sales.o")), "a description");
 			fine(client.Batch("SET FMTONLY ON SELECT x FROM sales.o SET FMTONLY OFF"), "FMTONLY");
@@ -5029,6 +5091,16 @@ static void TestRuns() {
 		});
 		Check(runs.empty(), "what holds nobody up has none: " + to_string(runs.size()));
 		Check(toy->WithoutRun() > 0, "though the hook saw some of it");
+
+		// a query, though DuckDB calls it SET
+		const string computed = "QUACK SET VARIABLE v = (SELECT sum(x) FROM sales.o)";
+		const vector<types> set {{StatementType::SET_STATEMENT}};
+		runs = runs_of("a computed SET", [&] { fine(client.Batch(computed), "a computed SET"); });
+		Check(runs == set, "of a computed SET: " + to_string(runs.size()));
+		handle = static_cast<int32_t>(
+		    client.Call(Rpc("sp_prepare").AddNull("", 1).Add("").Add(computed)).handle.value_or(0));
+		runs = runs_of("a prepared SET", [&] { fine(client.Call(Rpc("sp_execute").Add(handle)), "a prepared SET"); });
+		Check(runs.size() == 1, "of a prepared one: " + to_string(runs.size()));
 
 		fine(client.Batch("SET IMPLICIT_TRANSACTIONS ON"), "SET");
 		runs = runs_of("implicit", [&] { fine(client.Batch("SELECT x FROM sales.o"), "implicit"); });
@@ -5253,6 +5325,17 @@ static void TestRefusedRuns() {
 	// what is done must not be done again
 	refused(client.Batch("INSERT INTO sales.o VALUES (8) SELECT x FROM sales.o"), 50000, "after another statement");
 	Check(count() == texts {"2"}, "which is done");
+
+	const string computed = "QUACK SET VARIABLE v = (SELECT max(x) FROM sales.o)";
+	refused(client.Batch(computed), 40501, "a computed SET");
+	toy->any_text = true;
+	refused(client.Batch(computed + "; SELECT 1 AS x"), 40501, "and what follows it");
+	refused(client.Batch("QUACK SET VARIABLE v = 1; SELECT x FROM sales.o"), 40501, "after a SET of a constant");
+	toy->spare_set = true;
+	refused(client.Batch("QUACK SET VARIABLE v = (SELECT count(*) FROM sales.o); SELECT x FROM sales.o"), 50000,
+	        "after a computed SET");
+	toy->spare_set = false;
+	toy->any_text = false;
 
 	// the transaction lives on
 	Check(client.Transaction(5).errors.empty(), "BEGIN");
@@ -6217,6 +6300,7 @@ int main(int argc, char **argv) {
 	                                                           {"declarations", TestDeclarations},
 	                                                           {"calls", TestCalls},
 	                                                           {"quack", TestQuack},
+	                                                           {"inner", TestInnerConnections},
 	                                                           {"dbo", TestDbo},
 	                                                           {"metadata", TestMetadata},
 	                                                           {"malformed", TestMalformed},

@@ -53,6 +53,8 @@ tsql_configure_targets(<static> <loadable>)    # -> tsql's own headers, the libr
   others.
 - `TSQL_EMBEDDED` leaves out the entry point and `TsqlExtension`. `tsql_version()` answers tsql's version, not the embedder's.
 - The embedder names `openssl` and `simdutf` in its own `vcpkg.json`, and its versions count. duckdb-acl builds with OpenSSL 3.6.3, we with 3.6.0.
+- `Load` starts OpenSSL without its configuration file, for all that use the same copy of it in the process. An embedder that wants the file
+  starts OpenSSL first.
 - **One list, with the door** (the owner, 2026-12-26). The dialect without the door is not a variant: they share types, the door is not open until somebody opens it, and
   each variant would have to be tested. An embedder without OpenSSL leaves tsql out as a whole.
 

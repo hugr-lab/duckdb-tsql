@@ -75,6 +75,24 @@ struct TdsWritten {
 
 	StatementType type;
 	bool uses_database;
+	//! SET VARIABLE x = (SELECT ...): a query like any other, unlike the rest of SET
+	bool computes;
+
+	//! The platform is told that it runs, and it is not done twice
+	bool Works() const {
+		return type != StatementType::SET_STATEMENT || computes;
+	}
+};
+
+//! Marks a DuckDB connection that something opened while it worked for a door's client, such as
+//! json_execute_serialized_sql: the door's own functions are refused there as on the client's connection
+class TdsInnerConnection : public ClientContextState {
+public:
+	static constexpr const char *NAME = "tsql_door_inner";
+
+	//! Every new connection comes here
+	static void Note(ClientContext &context);
+	static bool Is(ClientContext &context);
 };
 
 //! Marks a DuckDB connection that belongs to a door, and keeps what DuckDB does not know of its transaction
@@ -130,6 +148,8 @@ struct TdsPlan {
 	//! None when DuckDB cannot prepare the text, such as several statements: it is parsed each time
 	unique_ptr<PreparedStatement> statement;
 	bool begins_implicitly = false;
+	//! TdsWritten::Works of what the client wrote
+	bool works = true;
 };
 
 //! A DuckDB connection counted among the door's references to the database

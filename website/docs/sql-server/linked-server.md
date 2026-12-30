@@ -17,13 +17,17 @@ In SQL Server:
 ```sql
 EXEC sp_addlinkedserver @server = 'duckdb', @srvproduct = '', @provider = 'MSOLEDBSQL',
      @datasrc = 'duckdb.example.com,1433', @provstr = 'Encrypt=yes';
-EXEC sp_addlinkedsrvlogin 'duckdb', 'false', NULL, 'mssql_reader', '...';
+EXEC sp_droplinkedsrvlogin 'duckdb', NULL;                                     -- the mapping SQL Server made for everybody
+EXEC sp_addlinkedsrvlogin 'duckdb', 'false', 'analyst', 'mssql_reader', '...'; -- one for each login that may use it
 
 EXEC sp_serveroption 'duckdb', 'rpc out', 'true';                              -- EXEC ... AT
 EXEC sp_serveroption 'duckdb', 'remote proc transaction promotion', 'false';   -- INSERT ... EXEC ... AT
 EXEC sp_serveroption 'duckdb', 'collation compatible', 'true';                 -- see below
 ```
 
+- **Who may use it**: the logins of SQL Server that you name, `analyst` here. With `NULL` instead of a name the mapping is for every
+  login of that SQL Server, also those created later: each of them reads and writes in DuckDB as `mssql_reader`, and with `rpc out` runs any
+  statement there. Without a mapping a login gets error 7416.
 - **The certificate** has to be one that SQL Server's machine trusts, for the name in `@datasrc`. For a trial with a self-signed one add
   `TrustServerCertificate=yes` to `@provstr`.
 - **`collation compatible`** says that the other side compares text as this one does; without it SQL Server compares text itself and

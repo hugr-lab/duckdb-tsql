@@ -162,9 +162,33 @@ uint16_t TsqlSpid(ClientContext &context) {
 	return UnsafeNumericCast<uint16_t>(id == 0 ? largest : id);
 }
 
+static bool IsComputed(const SQLStatement &statement) {
+	if (statement.type != StatementType::SET_STATEMENT) {
+		return false;
+	}
+	auto &set = statement.Cast<SetStatement>();
+	if (set.set_type != SetType::SET || set.scope != SetScope::VARIABLE) {
+		return false;
+	}
+	auto &value = set.Cast<SetVariableStatement>().value;
+	return value->GetExpressionClass() != ExpressionClass::CONSTANT &&
+	       value->GetExpressionClass() != ExpressionClass::PARAMETER;
+}
+
 TdsWritten::TdsWritten(const SQLStatement &statement)
     : type(statement.type),
-      uses_database(type == StatementType::SET_STATEMENT && statement.Cast<SetStatement>().name == "schema") {
+      uses_database(type == StatementType::SET_STATEMENT && statement.Cast<SetStatement>().name == "schema"),
+      computes(IsComputed(statement)) {
+}
+
+void TdsInnerConnection::Note(ClientContext &context) {
+	if (IsDoorThread()) {
+		context.registered_state->Insert(NAME, make_shared_ptr<TdsInnerConnection>());
+	}
+}
+
+bool TdsInnerConnection::Is(ClientContext &context) {
+	return context.registered_state->Get<TdsInnerConnection>(NAME) != nullptr;
 }
 
 string InBrackets(const string &name) {
