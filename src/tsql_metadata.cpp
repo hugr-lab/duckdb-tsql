@@ -2,6 +2,7 @@
 #include "tds_session.hpp"
 #include "tsql_dialect.hpp"
 #include "tsql_row_stream.hpp"
+#include "tsql_schema.hpp"
 #include "tsql_types.hpp"
 #include "tsql_variables.hpp"
 
@@ -223,7 +224,7 @@ struct MetadataProcedure {
 	//! How many of them, from the first one, a call may not leave out
 	idx_t required;
 	bool by_output;
-	//! $database, $dbo - the schema shown as dbo - and the parameters stand for expressions
+	//! $database and the parameters stand for expressions
 	const char *query;
 };
 
@@ -245,7 +246,7 @@ struct MetadataProcedure {
 	"FROM parts JOIN paths ON parts.parent_schema_oid = paths.oid AND parts.database_oid = paths.database_oid), "      \
 	"shown_schemas AS ("                                                                                               \
 	"SELECT database_oid, oid, schema_name, "                                                                          \
-	"CASE WHEN nested THEN path WHEN lower(schema_name) = lower($dbo) THEN 'dbo' ELSE schema_name END AS shown, "      \
+	"CASE WHEN nested THEN path ELSE schema_name END AS shown, "                                                       \
 	"nested AND (length(path) > 128 OR lower(path) IN (SELECT lower(schema_name) FROM paths WHERE NOT nested)) "       \
 	"AS hidden FROM paths)"
 //! By the name too: a source may give its schemas no numbers of their own
@@ -613,7 +614,7 @@ bool TsqlAnswersByOutput(const QualifiedName &procedure) {
 	return found && found->by_output;
 }
 
-void TsqlReadMetadata(ClientContext &context, unique_ptr<SQLStatement> &statement, TsqlDbo &dbo) {
+void TsqlReadMetadata(ClientContext &context, unique_ptr<SQLStatement> &statement) {
 	if (statement->type != StatementType::CALL_STATEMENT) {
 		return;
 	}
@@ -637,7 +638,8 @@ void TsqlReadMetadata(ClientContext &context, unique_ptr<SQLStatement> &statemen
 		}
 		auto name = TsqlTableName(context, written.Cast<ConstantExpression>().GetLiteral().ToValue().ToString());
 		database = name.Catalog().empty() ? database : name.Catalog();
-		arguments.emplace(Identifier("table_schema"), Text(name.Schema().empty() ? Identifier("dbo") : name.Schema()));
+		arguments.emplace(Identifier("table_schema"),
+		                  Text(name.Schema().empty() ? Identifier(DEFAULT_SCHEMA) : name.Schema()));
 		arguments.emplace(Identifier("table_name"), Text(name.Name()));
 	}
 	if (procedure->query == COLUMNS) {
@@ -647,7 +649,6 @@ void TsqlReadMetadata(ClientContext &context, unique_ptr<SQLStatement> &statemen
 			arguments.emplace(Identifier("table_name"), ConstantExpression::FromValue(Value()));
 		}
 	}
-	arguments.emplace(Identifier("dbo"), Text(dbo.Schema(database)));
 	auto own_database = make_uniq<FunctionExpression>(
 	    QualifiedName(Identifier(SYSTEM_CATALOG), Identifier(DEFAULT_SCHEMA), Identifier("current_database")),
 	    vector<FunctionArgument>());

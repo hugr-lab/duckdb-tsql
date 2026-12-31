@@ -25,9 +25,9 @@ A client of the door writes T-SQL only. What the dialect cannot say, it cannot r
 
 ```sql
 EXEC ('QUACK FROM range(5) SELECT sum(range)::INT AS s') AT srv;
-EXEC ('QUACK INSERT INTO push.dbo.t FROM mssql_scan(''ms'', ''SELECT ...'')') AT srv;
+EXEC ('QUACK INSERT INTO push.main.t FROM mssql_scan(''ms'', ''SELECT ...'')') AT srv;
 EXEC ('QUACK SELECT ?::INT + 1 AS a', 41) AT srv;
-SELECT * FROM OPENQUERY(srv, 'QUACK SELECT ti, count(*) AS c FROM push.dbo.t1 GROUP BY ALL');
+SELECT * FROM OPENQUERY(srv, 'QUACK SELECT ti, count(*) AS c FROM push.main.t1 GROUP BY ALL');
 ```
 
 - `QUACK` in any case is the first word of the text, after spaces and comments, and a space or a comment follows it.
@@ -65,7 +65,8 @@ error, and `PIVOT` takes one only with its values listed (`ON k IN (...)`), as i
 
 `BEGIN`, `COMMIT` and `ROLLBACK` after `QUACK` are refused: "transactions are begun and ended in T-SQL, not after QUACK". The
 door keeps count of them and tells the client, and a text that ends a transaction must be recognised while another request
-has the turn. Both read the dialect's statements. A `QUACK` text runs inside a transaction that T-SQL or the client's library began.
+has the turn. Both read the dialect's statements. `ATOMIC QUACK ...` makes one transaction of the text
+(spec 017). A `QUACK` text runs inside a transaction that T-SQL or the client's library began.
 
 `USE` and `SET` work and end where they end today: with the call, or at a reset.
 

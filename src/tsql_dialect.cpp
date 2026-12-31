@@ -7,6 +7,7 @@
 #include "tsql_number.hpp"
 #include "tsql_metadata.hpp"
 #include "tsql_quack.hpp"
+#include "tsql_schema.hpp"
 #include "tsql_time.hpp"
 #include "tsql_tokenizer.hpp"
 
@@ -1408,7 +1409,7 @@ static vector<unique_ptr<SQLStatement>> ReadQuack(ClientContext &context, const 
 	return result;
 }
 
-vector<unique_ptr<SQLStatement>> TsqlParse(ClientContext &context, const string &batch) {
+static vector<unique_ptr<SQLStatement>> ReadBatch(ClientContext &context, const string &batch) {
 	if (TsqlIsQuack(batch)) {
 		return ReadQuack(context, batch);
 	}
@@ -1420,11 +1421,11 @@ vector<unique_ptr<SQLStatement>> TsqlParse(ClientContext &context, const string 
 	bool quotes_are_text = option != variables.end() && option->second.ToString() == "OFF";
 	auto grammar = Compiled(context, quotes_are_text ? TsqlDialect::NAME_QUOTED_IDENTIFIER_OFF : TsqlDialect::NAME);
 	auto result = Read(options, grammar, batch);
-	TsqlDbo dbo(context);
+	TsqlSchemas schemas(context);
 	for (auto &statement : result) {
-		TsqlNameSchemas(*statement, dbo);
-		TsqlReadMetadata(context, statement, dbo);
-		dbo.After(*statement);
+		TsqlNameSchemas(*statement, schemas);
+		TsqlReadMetadata(context, statement);
+		schemas.After(*statement);
 	}
 	if (!door::TdsConnectionState::Get(context)) {
 		for (auto &statement : result) {
@@ -1445,6 +1446,37 @@ vector<unique_ptr<SQLStatement>> TsqlParse(ClientContext &context, const string 
 		}
 	}
 	return result;
+}
+
+//! The door runs the text between a begin and a commit of its own, and rolls back at an error
+static vector<unique_ptr<SQLStatement>> ReadAtomic(ClientContext &context, const string &text) {
+	if (!door::TdsConnectionState::Get(context)) {
+		throw ParserException("ATOMIC is supported only through a door");
+	}
+	auto statements = ReadBatch(context, text);
+	if (statements.empty()) {
+		return statements;
+	}
+	auto add = [](vector<unique_ptr<SQLStatement>> &list, TransactionType type) {
+		auto statement = make_uniq<TsqlTransactionStatement>(type);
+		statement->of_text = true;
+		list.push_back(std::move(statement));
+	};
+	vector<unique_ptr<SQLStatement>> result;
+	add(result, TransactionType::BEGIN_TRANSACTION);
+	for (auto &statement : statements) {
+		if (statement->type == StatementType::TRANSACTION_STATEMENT) {
+			throw ParserException(TsqlTransactionStatement::REFUSED_IN_ATOMIC);
+		}
+		result.push_back(std::move(statement));
+	}
+	add(result, TransactionType::COMMIT);
+	return result;
+}
+
+vector<unique_ptr<SQLStatement>> TsqlParse(ClientContext &context, const string &batch) {
+	const char *word = "ATOMIC";
+	return TsqlBeginsWith(batch, word) ? ReadAtomic(context, TsqlWithoutWord(batch, word)) : ReadBatch(context, batch);
 }
 
 } // namespace parser

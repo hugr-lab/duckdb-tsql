@@ -186,7 +186,7 @@ TSQL 'SELECT CASE WHEN CAST({t ''10:11:12''} AS date) = CAST(GETDATE() AS date) 
 query T
 SELECT tsql_transpile('SELECT * FROM a WITH (NOLOCK) JOIN b x (NOLOCK) ON 1 = 1 LEFT JOIN dbo.c AS y WITH (INDEX(1), FORCESEEK (ix (a, b)), HOLDLOCK) ON 1 = 1')
 ----
-SELECT * FROM ((a INNER JOIN b AS x ON ((1 = 1))) LEFT JOIN main.c AS y ON ((1 = 1)))
+SELECT * FROM ((a INNER JOIN b AS x ON ((1 = 1))) LEFT JOIN dbo.c AS y ON ((1 = 1)))
 
 query T
 TSQL 'SELECT COUNT(*) FROM a (NOLOCK) JOIN a AS b WITH (INDEX = ix ROWLOCK) ON a.k = b.k'

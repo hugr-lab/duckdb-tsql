@@ -14,7 +14,7 @@ Iceberg, Delta, DuckLake, Parquet files on S3.
 ```sql
 SELECT c.name, SUM(o.amount) AS total
 FROM dbo.customers c
-JOIN DUCK.lake.dbo.orders o ON o.customer_id = c.id
+JOIN DUCK.lake.main.orders o ON o.customer_id = c.id
 GROUP BY c.name;
 ```
 
@@ -30,7 +30,18 @@ SELECT * FROM OPENQUERY(DUCK, 'QUACK
 ### Write back, with parameters
 
 ```sql
-EXEC ('INSERT INTO lake.dbo.totals VALUES (?, ?)', @day, @total) AT DUCK;
+EXEC ('INSERT INTO lake.main.totals VALUES (?, ?)', @day, @total) AT DUCK;
+```
+
+### Several writes, all or nothing
+
+With `ATOMIC` as its first word a text is one transaction in DuckDB: if the `INSERT` fails, the old rows stay.
+
+```sql
+EXEC ('ATOMIC
+  DELETE FROM lake.main.totals WHERE day = ?;
+  INSERT INTO lake.main.totals VALUES (?, ?)',
+  @day, @day, @total) AT DUCK;
 ```
 
 ![Object Explorer of SSMS: under Server Objects and Linked Servers, the server DUCK with its databases mart, memory and shop, their tables and views](images/ssms.png "DuckDB's databases, tables and views in the Object Explorer of SSMS")
@@ -80,13 +91,13 @@ SQL Server has to trust the certificate. More on this, and on what to set for te
 
 - Tested as a linked server with SQL Server 2019, 2022 and 2025: reading Iceberg, Delta, DuckLake and Parquet, and
   writing to DuckLake and Iceberg.
-- `dbo` is the default schema of a DuckDB database. An Iceberg catalog has none: write the name of its namespace,
-  as in `DUCK.ice.sales.orders`.
+- A schema is written by its own name in DuckDB: `main` in its own files and in DuckLake, the namespace in an
+  Iceberg catalog, as in `DUCK.ice.sales.orders`. `dbo` works where the database has such a schema.
 - airport and vgi were tested with small test services, not with the connectors of Orchard.
 - `INSERT` goes through `EXEC ... AT`; `UPDATE` and `DELETE` also work with
   four-part names.
 - There are no distributed transactions: a rollback in SQL Server does not undo a write made with
-  `EXEC ... AT`.
+  `EXEC ... AT`. `ATOMIC` covers the text it stands in, and one database of DuckDB.
 - `sqlcmd` and Microsoft's ODBC driver connect to DuckDB directly. SSMS shows it as a linked server, but cannot
   connect to it directly.
 - The source is available, and it is free for your own internal use, in production too. Offering it to others, as a

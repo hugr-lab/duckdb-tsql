@@ -91,6 +91,10 @@ SqlServerError MapError(const ErrorData &error, StatementType statement) {
 			}
 			return {extra("type") == "Scalar Function" ? 195U : 208U, 16};
 		}
+		// a table in a schema that is not there: DuckDB says it in the text only
+		if (StringUtil::Contains(error.RawMessage(), "does not exist because schema")) {
+			return {208, 16};
+		}
 		break;
 	case ExceptionType::INVALID_INPUT:
 		if (StringUtil::StartsWith(error.RawMessage(), "Division by zero")) {
@@ -268,6 +272,11 @@ uint16_t CommandOf(StatementType type) {
 bool OptionIsOn(ClientContext &context, const char *name) {
 	Value value;
 	return context.config.GetUserVariable(string("tsql_set_") + name, value) && value.ToString() == "ON";
+}
+
+bool IsOfText(const SQLStatement &statement) {
+	return statement.type == StatementType::TRANSACTION_STATEMENT &&
+	       statement.Cast<parser::TsqlTransactionStatement>().of_text;
 }
 
 bool BeginsImplicitly(const SQLStatement &statement) {
@@ -511,6 +520,7 @@ TdsWorker::Done TdsWorker::RunInSession(TdsRequest &request, TdsAnswer &answer) 
 	own_ready = false;
 	descriptor = 0;
 	scope = nullptr;
+	whole_text = nullptr;
 	TdsPlatformUse use(session.platform, used);
 	Place place {*this, answer.ticket};
 	Done done;
@@ -672,6 +682,7 @@ TdsWorker::Done TdsWorker::Dispatch(TdsRequest &request, TdsAnswer &answer) {
 
 void TdsWorker::Reset(bool keep_transaction, TdsAnswer &answer) {
 	session.DropPrepared();
+	session.ForgetOwed();
 	auto &shared = *session.shared;
 	if (keep_transaction && shared.InTransaction()) {
 		session.login_environment->Apply(shared.Context());
@@ -707,8 +718,11 @@ TdsWorker::Done TdsWorker::EndRequest(Done done, TdsAnswer &answer) {
 	if (own_ready && own->InTransaction()) {
 		RunTransactionStatement(*own, TransactionType::ROLLBACK, nullptr);
 		own->state->transactions = 0;
-		fail(3997, "A transaction that was started in a MARS batch is still active at the end of the batch. The "
-		           "transaction is rolled back.");
+		// an error ends the batch and its transaction, as with XACT_ABORT ON. A client keeps the last error it reads
+		if (!(done.status & TDS_DONE_ERROR)) {
+			fail(3997, "A transaction that was started in a MARS batch is still active at the end of the batch. The "
+			           "transaction is rolled back.");
+		}
 	}
 	if (LostTransaction()) {
 		fail(3998, "Uncommittable transaction is detected at the end of the batch. The transaction is rolled back.");
@@ -804,7 +818,7 @@ public:
 		}
 		if (is_lent) {
 			try {
-				worker.session.TakeBack(*loan, !shares || worker.LostTransaction());
+				worker.session.TakeBack(*loan, !shares || worker.LostTransaction(), !ends);
 			} catch (std::exception &) {
 				// the database is gone
 			}
@@ -847,6 +861,97 @@ private:
 	bool is_lent = false;
 };
 
+//! A text that runs whole or not at all: from its begin on, whatever ends it but Commit undoes it
+class TdsWorker::WholeText {
+public:
+	WholeText(TdsWorker &worker_p, TdsAnswer &answer_p)
+	    : worker(worker_p), answer(answer_p), outer(worker_p.whole_text) {
+	}
+	~WholeText() {
+		if (!runs) {
+			return;
+		}
+		worker.whole_text = outer;
+		try {
+			Undo();
+		} catch (std::exception &) {
+			// the database is gone
+		}
+		if (outer) {
+			outer->failed = true;
+		}
+	}
+
+	//! A call within the text failed and has told the client: calls end with an answer, not with an exception
+	bool failed = false;
+
+public:
+	void Begin(const SQLStatement &written) {
+		Place place(worker, answer);
+		if (!place.duck || OptionIsOn(place.duck->Context(), OPTION_FORMAT_ONLY)) {
+			return;
+		}
+		if (!place.duck->InTransaction()) {
+			worker.Begin(*place.duck, string(), 1, answer, written);
+			// no other session works on it: with MARS it is the worker's own
+			begun = place.duck;
+		}
+		runs = true;
+		worker.whole_text = this;
+	}
+	void Commit(const SQLStatement &written) {
+		if (!runs) {
+			return;
+		}
+		if (begun) {
+			worker.Commit(*begun, answer, written);
+		}
+		runs = false;
+		worker.whole_text = outer;
+	}
+
+private:
+	void Undo() {
+		if (begun) {
+			if (begun->InTransaction()) {
+				worker.Rollback(*begun, string(), answer);
+			}
+			return;
+		}
+		// it ran in a transaction that was open: DuckDB has no savepoints, so the client has to roll that back
+		const bool shares = worker.mars && worker.descriptor != 0;
+		if (shares && !worker.session.TakeTurn(
+		                  worker, [] { return false; }, [&] { return answer.Over(); })) {
+			worker.session.DoomLater(worker.descriptor);
+			return;
+		}
+		try {
+			if (!worker.LostTransaction()) {
+				worker.session.Doom(worker.mars && !shares ? worker.Own() : *worker.session.shared);
+			}
+		} catch (std::exception &) {
+			// the database is gone
+		}
+		if (shares) {
+			worker.session.EndTurn();
+		}
+	}
+
+private:
+	TdsWorker &worker;
+	TdsAnswer &answer;
+	optional_ptr<WholeText> outer;
+	//! The connection whose transaction is the text's
+	optional_ptr<TdsDuckConnection> begun;
+	bool runs = false;
+};
+
+void TdsWorker::FailAtomic() {
+	if (whole_text) {
+		whole_text->failed = true;
+	}
+}
+
 TdsWorker::Done TdsWorker::Statements(const string &text, const vector<parser::TsqlVariable> &variables,
                                       const TdsValues &values, TdsDone token, TdsAnswer &answer) {
 	Done done {0, COMMAND_NONE, 0, token};
@@ -876,12 +981,33 @@ TdsWorker::Done TdsWorker::Statements(const string &text, const vector<parser::T
 	if (token == TdsDone::IN_PROCEDURE) {
 		scope_of_text = make_uniq<CallScope>(*this, answer, sets);
 	}
-	for (idx_t i = 0; i < statements.size() && !answer.Cancelled() && !answer.ticket->refused; i++) {
-		if (i > 0) {
+	// before the scope of the text ends
+	WholeText whole(*this, answer);
+	bool answered = false;
+	auto write_done = [&] {
+		if (answered) {
 			answer.tokens.WriteDone(done.status | TDS_DONE_MORE, done.command, done.rows, done.token);
 			answer.Flush();
 		}
+	};
+	for (idx_t i = 0; i < statements.size() && !answer.Cancelled() && !answer.ticket->refused; i++) {
 		statement_type = written[i].type;
+		if (IsOfText(*statements[i])) {
+			session.shared->KeepText(*statements[i], text);
+			if (i == 0) {
+				whole.Begin(*statements[i]);
+				continue;
+			}
+			try {
+				whole.Commit(*statements[i]);
+			} catch (std::exception &) {
+				write_done();
+				throw;
+			}
+			break;
+		}
+		write_done();
+		answered = true;
 		session.shared->KeepText(*statements[i], text);
 		if (statements[i]->type == StatementType::CALL_STATEMENT &&
 		    IsSystemCall(statements[i]->Cast<CallStatement>())) {
@@ -897,6 +1023,10 @@ TdsWorker::Done TdsWorker::Statements(const string &text, const vector<parser::T
 		if (LostTransaction()) {
 			break;
 		}
+		if (whole_text && whole_text->failed) {
+			done.status |= TDS_DONE_ERROR;
+			break;
+		}
 	}
 	return done;
 }
@@ -906,6 +1036,9 @@ TdsWorker::Done TdsWorker::Statement(unique_ptr<SQLStatement> statement, const T
 	const auto type = written.type;
 	const bool uses = written.uses_database;
 	if (statement->type == StatementType::TRANSACTION_STATEMENT) {
+		if (whole_text) {
+			throw ParserException(parser::TsqlTransactionStatement::REFUSED_IN_ATOMIC);
+		}
 		{
 			Place place(*this, answer, [&] { return IsRollback(*statement); });
 			if (place.duck && OptionIsOn(place.duck->Context(), OPTION_FORMAT_ONLY)) {

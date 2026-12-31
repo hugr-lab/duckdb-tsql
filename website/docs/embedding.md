@@ -34,7 +34,7 @@ With one the door checks no login itself. The platform
 - gets the password or the token of each client, and opens a session or refuses. It may tell a front that the client belongs to other
   resource groups (error 50100 with their names) or that this node has no room (40501 with the state 2);
 - is told of every DuckDB connection the door opens for that client, before anything runs on it;
-- may name a database's `dbo`, and where a client gets a token;
+- may say where a client gets a token;
 - may refuse that a door starts: `tsql_serve` then ends with the platform's reason;
 - may follow the files of a door's certificate and give the door the renewed one; otherwise the door does it itself;
 - hears of a door that stopped;

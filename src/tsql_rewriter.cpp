@@ -1,5 +1,5 @@
 #include "tds_wire.hpp"
-#include "tsql_dbo.hpp"
+#include "tsql_schema.hpp"
 #include "tsql_dialect.hpp"
 #include "tsql_row_stream.hpp"
 #include "tsql_text.hpp"
@@ -2040,16 +2040,16 @@ protected:
 	}
 };
 
-//! dbo.t -> main.t, or whatever schema dbo is; [a.b].t -> a.b.t
+//! [a.b].t -> a.b.t
 class SchemaNamer : public StatementWalk {
 public:
-	explicit SchemaNamer(TsqlDbo &dbo_p) : dbo(dbo_p) {
+	explicit SchemaNamer(TsqlSchemas &schemas_p) : schemas(schemas_p) {
 	}
 
 protected:
 	void Name(QualifiedName &name) override {
-		if (name.Path().size() <= 3 && TsqlDbo::IsSpecial(name.Schema())) {
-			name = QualifiedName(dbo.Qualification(name.Catalog(), name.Schema()), name.Name());
+		if (name.Path().size() <= 3 && TsqlSchemas::IsSpecial(name.Schema())) {
+			name = QualifiedName(schemas.Qualification(name.Catalog(), name.Schema()), name.Name());
 		}
 	}
 
@@ -2057,12 +2057,12 @@ protected:
 		if (expr->GetExpressionClass() == ExpressionClass::FUNCTION) {
 			Name(expr->Cast<FunctionExpression>().GetQualifiedNameMutable());
 		} else if (expr->GetExpressionClass() == ExpressionClass::COLUMN_REF) {
-			// dbo.t.x and db.dbo.t.x
+			// [a.b].t.x and db.[a.b].t.x
 			auto &names = expr->Cast<ColumnRefExpression>().ColumnNamesMutable();
-			if (names.size() >= 3 && TsqlDbo::IsSpecial(names[0])) {
-				Replace(names, 1, dbo.Qualification(Identifier(), names[0]));
-			} else if (names.size() >= 4 && TsqlDbo::IsSpecial(names[1])) {
-				Replace(names, 2, dbo.Qualification(names[0], names[1]));
+			if (names.size() >= 3 && TsqlSchemas::IsSpecial(names[0])) {
+				Replace(names, 1, schemas.Qualification(Identifier(), names[0]));
+			} else if (names.size() >= 4 && TsqlSchemas::IsSpecial(names[1])) {
+				Replace(names, 2, schemas.Qualification(names[0], names[1]));
 			}
 		}
 	}
@@ -2074,7 +2074,7 @@ private:
 	}
 
 private:
-	TsqlDbo &dbo;
+	TsqlSchemas &schemas;
 };
 
 class FunctionNamer : public StatementWalk {
@@ -2094,8 +2094,8 @@ void TsqlNameFunctions(SQLStatement &statement) {
 	namer.Statement(statement);
 }
 
-void TsqlNameSchemas(SQLStatement &statement, TsqlDbo &dbo) {
-	SchemaNamer namer(dbo);
+void TsqlNameSchemas(SQLStatement &statement, TsqlSchemas &schemas) {
+	SchemaNamer namer(schemas);
 	namer.Statement(statement);
 }
 

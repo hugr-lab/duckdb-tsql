@@ -15,6 +15,7 @@ namespace door {
 //! The passwords a door checks at once: a check takes a core for 0.1 s, and anyone may ask for one
 class TdsPasswordChecks {
 public:
+	//! Each takes a core and 16 MB for a moment: more at once would take them from the queries
 	static constexpr idx_t MAX_AT_ONCE = 4;
 
 	//! One of the cores is left for those who have signed in, if there are two
@@ -72,7 +73,7 @@ struct TdsDoorServices {
 	idx_t login_timeout = 0;
 	//! Seconds a client may take to get a token: a person types a password and a second factor meanwhile
 	idx_t token_timeout = 0;
-	//! Those who do so at once. The rest of a door's connections is for the others
+	//! Those who do so at once. By default half of a door's connections: the rest is for the others
 	idx_t max_without_token = 0;
 	TdsSizes sizes;
 	//! Connections that have not signed in yet

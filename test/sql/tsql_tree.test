@@ -37,8 +37,8 @@ query TTTTTTTTT
 TSQL 'EXEC [shop].[sys].sp_tables_rowset2 {arguments}'
 ----
 shop	a.b	t	TABLE	NULL	NULL	NULL	NULL	NULL
-shop	dbo	T2	TABLE	NULL	NULL	NULL	NULL	NULL
-shop	dbo	v	VIEW	NULL	NULL	NULL	NULL	NULL
+shop	main	T2	TABLE	NULL	NULL	NULL	NULL	NULL
+shop	main	v	VIEW	NULL	NULL	NULL	NULL	NULL
 
 endloop
 
@@ -48,9 +48,9 @@ SELECT tsql_transpile('EXEC [shop].[sys].sp_tables_rowset2') = tsql_transpile('E
 true
 
 query TTTTTTTTT
-TSQL 'EXEC [SHOP].[sys].sp_tables_rowset2 N''DBO'', N''view'''
+TSQL 'EXEC [SHOP].[sys].sp_tables_rowset2 N''MAIN'', N''view'''
 ----
-shop	dbo	v	VIEW	NULL	NULL	NULL	NULL	NULL
+shop	main	v	VIEW	NULL	NULL	NULL	NULL	NULL
 
 query TTTTTTTTT
 TSQL 'EXEC [shop].[sys].sp_tables_rowset2 NULL, N''SYSTEM TABLE'''
@@ -68,7 +68,7 @@ TSQL 'EXEC [shop].[sys].sp_columns_100_rowset2 N''A.B'', NULL'
 query TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT
 TSQL 'EXEC [shop].[sys].sp_columns_100_rowset2 @column_name = N''Z'''
 ----
-shop	dbo	T2	z	NULL	NULL	1	false	NULL	116	true	3	NULL	NULL	NULL	10	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	false	NULL	NULL	NULL	NULL	NULL	NULL	NULL	false	false
+shop	main	T2	z	NULL	NULL	1	false	NULL	116	true	3	NULL	NULL	NULL	10	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	false	NULL	NULL	NULL	NULL	NULL	NULL	NULL	false	false
 
 # a table that is NULL is no table
 query TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT

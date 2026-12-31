@@ -10,6 +10,8 @@ on:
     paths:
       - "website/**"
       - "scripts/ci/check_docs_links.py"
+      - "scripts/ci/check_docs_version.py"
+      - "description.yml"
       - ".github/workflows/docs-build.yml"
   workflow_dispatch:
 
@@ -33,6 +35,10 @@ jobs:
       # page that exists in the released version, so onBrokenLinks sees nothing.
       - name: No absolute internal doc links
         run: python3 scripts/ci/check_docs_links.py
+
+      # a tag freezes the pages: they have to name the version before it
+      - name: The pages name the version of description.yml
+        run: python3 scripts/ci/check_docs_version.py
 
       - uses: actions/setup-node@v4
         with:

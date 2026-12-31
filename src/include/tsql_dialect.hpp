@@ -79,11 +79,15 @@ struct TsqlGrammars {
 //! What DuckDB's transaction statement has no words for. The door acts on it, elsewhere it is DuckDB's own
 class TsqlTransactionStatement : public TransactionStatement {
 public:
+	static constexpr const char *REFUSED_IN_ATOMIC = "a transaction is not begun or ended within an ATOMIC text";
+
 	explicit TsqlTransactionStatement(TransactionType type);
 
 	string name;
 	//! IF @@TRANCOUNT > 0 before it
 	bool only_if_open = false;
+	//! Not the client's: ATOMIC puts it around the text (spec 017)
+	bool of_text = false;
 
 public:
 	unique_ptr<SQLStatement> Copy() const override;

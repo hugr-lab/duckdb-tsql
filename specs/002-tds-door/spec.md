@@ -55,7 +55,7 @@ CALL tsql_stop('tds://127.0.0.1:1433');
   while it works for a client, and `tsql_serve` obeys `enable_external_access`. The certificate and the key are
   read through DuckDB's file system. A renewed pair is taken while the door serves: spec 014.
 - Settings, all GLOBAL: `tsql_max_connections` (default 1000), `tsql_max_logins` (100), `tsql_max_logins_per_address` (0: no limit), `tsql_login_timeout` (15 s) and
-  `tsql_token_timeout` (300 s, spec 011); the sizes of spec 010.
+  `tsql_token_timeout` (300 s) with `tsql_max_token_waits` (0: half of the connections), spec 011; the sizes of spec 010.
 - `tsql_connections()` lists the signed-in connections of every door of the database: `id` (a counter, never reused), `spid`,
   `login`, `database`, `client` (the program's name), `address`, `state` (`idle` or `running`), `started`. Never a statement's text.
   It cannot be called through a door. `client` is what the program says of itself; `database` follows `USE`. A client is listed
@@ -178,7 +178,8 @@ The rest is as recorded from SQL Server 2025:
   when it starts and gives it back when it ends. What a call sets ends with the call: a request beside it copies the environment
   the call found.
 - Only the client's library (a transaction manager request) opens the shared transaction. `BEGIN TRANSACTION` in a MARS batch is the
-  batch's own; one left open is rolled back with error 3997.
+  batch's own; one left open is rolled back with error 3997. After an error it is rolled back too, and the client gets that
+  error alone, as with `SET XACT_ABORT ON`.
 - A transaction cannot begin beside running requests (3988). `COMMIT` beside them rolls back (3981), a rollback beside them ends
   them (3998). Every request names its transaction, and a wrong one is refused (3989).
 

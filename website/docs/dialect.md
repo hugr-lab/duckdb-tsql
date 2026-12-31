@@ -26,6 +26,7 @@ A client of the server writes plain T-SQL; `TSQL` is for the DuckDB side.
 - `INSERT`, `UPDATE`, `DELETE`, `MERGE`, `TRUNCATE`.
 - `CREATE TABLE` and `CREATE VIEW`, `#temporary` tables.
 - `BEGIN`, `COMMIT` and `ROLLBACK TRANSACTION`, `USE`, `SET` options, from a client of the server.
+- `ATOMIC` as the first word of a text, from a client of the server: the text is [one transaction](sql-server/recipes.md#all-or-nothing).
 - Functions: `ISNULL`, `IIF`, `LEN`, `DATALENGTH`, `CHARINDEX`, `STUFF`, `REPLICATE`, `DATEADD`, `DATEDIFF`, `DATEPART`, `EOMONTH`,
   `GETDATE`, `NEWID`, `STRING_AGG`, `STDEV`, `CHECKSUM_AGG`, `SOUNDEX` and others. A name the dialect does not know is looked up in
   DuckDB, so DuckDB's functions work too.
@@ -49,13 +50,10 @@ The dialect repeats SQL Server where a query would otherwise answer something el
 
 Text is UTF-8 and compared by its bytes, so `'A' = 'a'` is false, unless a collation in the query says otherwise.
 
-## What `dbo` means
+## Schemas
 
-SQL Server's users write `dbo`; DuckDB's default schema is `main`. So `dbo.t` is, in this order:
-
-1. the schema `dbo` of the database, if it has one;
-2. the default schema of the database, `main` in DuckDB's own files.
-
-Creating a schema `dbo` therefore changes what `dbo.t` means: the tables of `main` are then reached as `main.t`.
+A schema is the one you write. `dbo` is a schema like any other: `dbo.t` works if the database has a schema `dbo`. DuckDB's own files have
+`main`, so there it is `main.t`, or just `t`. Up to 0.1.1
+`dbo` also stood for the default schema of a database that has no `dbo`: write `main` there.
 
 A nested schema stands as one name with dots: `[a.b].t` is the table `t` in the schema `b` of `a`.

@@ -224,3 +224,18 @@ query I
 SELECT tsql_transpile('COPY (SELECT TOP 1 LEN(@a) FROM o ORDER BY id) TO ''x.csv''') LIKE 'COPY (SELECT length(rtrim($a)) FROM o ORDER BY id ASC NULLS FIRST LIMIT 1) TO %'
 ----
 true
+
+# ATOMIC needs a door, which rolls back (spec 017). The word is read as QUACK is
+foreach text ATOMIC_SELECT_1 /**/atomic/**/SELECT_1 Atomic_QUACK_SELECT_1
+
+statement error
+SELECT tsql_transpile(replace('{text}', '_', ' '))
+----
+ATOMIC is supported only through a door
+
+endloop
+
+query I
+TSQL 'SELECT 1 AS atomic'
+----
+1

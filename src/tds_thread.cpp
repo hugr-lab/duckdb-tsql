@@ -32,7 +32,7 @@ namespace {
 
 using Work = std::function<void()>;
 
-//! Reserved, not used: pages are taken as the stack grows
+//! For DuckDB's planner at the default max_expression_depth. Reserved, not used: pages are taken as the stack grows
 constexpr idx_t STACK_SIZE = 16ULL << 20;
 
 #if defined(__MINGW32__) && defined(__GLIBCXX__)

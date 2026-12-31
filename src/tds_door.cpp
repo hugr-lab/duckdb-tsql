@@ -32,6 +32,7 @@ const char *const LOGIN_TIMEOUT_SETTING = "tsql_login_timeout";
 const char *const MAX_LOGINS_SETTING = "tsql_max_logins";
 const char *const ADDRESS_LOGINS_SETTING = "tsql_max_logins_per_address";
 const char *const TOKEN_TIMEOUT_SETTING = "tsql_token_timeout";
+const char *const TOKEN_WAITS_SETTING = "tsql_max_token_waits";
 const char *const ANSWER_PIECE_SETTING = "tsql_answer_piece_size";
 const char *const SEND_BUFFER_SETTING = "tsql_send_buffer_size";
 const char *const CERTIFICATE_REFRESH_SETTING = "tsql_certificate_refresh";
@@ -51,13 +52,13 @@ public:
 	TdsDoor(shared_ptr<TdsReferences> references, shared_ptr<TdsCertificate> certificate,
 	        shared_ptr<TdsPlatform> platform, const string &host, uint16_t port, idx_t max_connections_p,
 	        idx_t max_logins_p, idx_t max_logins_per_address_p, idx_t login_timeout, idx_t token_timeout,
-	        const TdsSizes &sizes, idx_t cores)
+	        idx_t max_token_waits, const TdsSizes &sizes, idx_t cores)
 	    : services(std::move(references), std::move(certificate), cores), listener(make_uniq<TdsListener>(host, port)),
 	      port(listener->Port()), max_connections(max_connections_p), max_logins(max_logins_p),
 	      max_logins_per_address(max_logins_per_address_p) {
 		services.login_timeout = login_timeout;
 		services.token_timeout = token_timeout;
-		services.max_without_token = MaxValue<idx_t>(max_connections / 2, 1);
+		services.max_without_token = max_token_waits > 0 ? max_token_waits : MaxValue<idx_t>(max_connections / 2, 1);
 		services.sizes = sizes;
 		services.platform = std::move(platform);
 	}
@@ -608,7 +609,7 @@ void ServeFunction(ClientContext &context, TableFunctionInput &input, DataChunk 
 	    doors->references, make_shared_ptr<TdsCertificate>(std::move(tls)), std::move(platform), address.host,
 	    address.port, DoorSetting(context, MAX_CONNECTIONS_SETTING), DoorSetting(context, MAX_LOGINS_SETTING),
 	    DoorSetting(context, ADDRESS_LOGINS_SETTING), DoorSetting(context, LOGIN_TIMEOUT_SETTING),
-	    DoorSetting(context, TOKEN_TIMEOUT_SETTING), sizes,
+	    DoorSetting(context, TOKEN_TIMEOUT_SETTING), DoorSetting(context, TOKEN_WAITS_SETTING), sizes,
 	    DBConfig::GetSystemMaxThreads(FileSystem::GetFileSystem(context)));
 	address.port = door->Port();
 	door->Describe(address.ToString(), data.certificate, data.key);
@@ -842,6 +843,10 @@ void RegisterTsqlDoor(ExtensionLoader &loader) {
 	    "A door reads it when it starts",
 	    LogicalType::UBIGINT, Value::UBIGINT(300), CheckDoorSetting, SetScope::GLOBAL);
 
+	config.AddExtensionOption(TOKEN_WAITS_SETTING,
+	                          "Clients of a TDS door that may get a token at once, 0 for half of "
+	                          "tsql_max_connections. A door reads it when it starts",
+	                          LogicalType::UBIGINT, Value::UBIGINT(0), CheckOptionalSetting, SetScope::GLOBAL);
 	config.AddExtensionOption(CERTIFICATE_REFRESH_SETTING,
 	                          "Seconds after which a TDS door looks again for a renewed certificate, 0 for never. "
 	                          "A door reads it when it starts",

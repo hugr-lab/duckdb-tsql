@@ -28,7 +28,9 @@ the function catalog in `functions/`).
   without the vcpkg toolchain keeps taking the machine's own libraries: remove it (`smoke_load.sh` catches it).
 - **Platforms**: those of mssql-extension - linux_amd64, linux_arm64, osx_arm64, windows_amd64, windows_amd64_mingw;
   no wasm (the door needs sockets). `distribution.yml`, `release.yml` and `description.yml` name the excluded ones.
-- **Release**: set `version` and `ref` in `description.yml`, then tag `vX.Y.Z`: `release.yml` builds and publishes it.
+- **Release**: read `website/docs/` and `docs/extension-page/page.md` against the release first: the tag freezes both. Set `version` and
+  `ref` in `description.yml` and the version in `getting-started.md` and `index.md` (`check_docs_version.py` compares them), then tag
+  `vX.Y.Z`: `release.yml` builds and publishes it.
 
 ## Project structure
 
@@ -41,8 +43,8 @@ src/
   tsql_dialect.cpp       # the grammar delta on DuckDB's PEG grammar
   tsql_depth.cpp         # the depth of chains of tables, joins and set operations, counted by the grammar
   tsql_rewriter.cpp      # the AST rewrites: TOP, variables, collations, function mappings; types go outside of the query (spec 007)
-  tsql_quack.cpp         # QUACK <text>: DuckDB's own SQL, read by its built-in grammar (spec 005)
-  tsql_dbo.cpp           # which schema dbo is: the platform's answer, the database's own, its default one (spec 006); [a.b] as a path (spec 008)
+  tsql_quack.cpp         # QUACK <text>: DuckDB's own SQL, read by its built-in grammar (spec 005); the first word of a text, ATOMIC too (spec 017)
+  tsql_schema.cpp        # [a.b] as the path of a nested schema (spec 008); any other schema is the one written, dbo too (spec 006)
   tsql_convert.cpp       # what CONVERT with a style and + become: tsql_format, tsql_money_text, tsql_date_text, tsql_bytes, tsql_add (specs 003, 009)
   tsql_metadata.cpp      # what a linked server asks: sys.sp_..._rowset and the schema lock as SELECTs, tsql_wire_type (specs 006, 008)
   tsql_text.cpp          # tsql_text(x): the type of CASE, COALESCE, UPPER and the like, by what they are made of (spec 007)
@@ -89,7 +91,7 @@ website/                 # the docs site (Docusaurus): website/docs/*.md are the
                          #   website/corrections/X.Y.Z/ replaces pages of a released version, whose tag stays as it is
 docs/extension-page/     # tsql's page on hugr-lab.com/extensions, which the site takes from the latest release's tag
 specs/                   # one lightweight spec per feature, NNN-slug/spec.md (specs/README.md)
-scripts/ci/              # smoke_load.sh, assert_ran.sh, check_symbols.sh, sanitize.sh, prune_vcpkg_cache.sh, check_docs_links.py,
+scripts/ci/              # smoke_load.sh, assert_ran.sh, check_symbols.sh, sanitize.sh, prune_vcpkg_cache.sh, check_docs_links.py, check_docs_version.py,
                          #   package_release.sh (the archives of a release)
 design/                  # LOCAL, gitignored, Russian: research NNN-topic/, SESSION-KICKOFF.md, tools/
 ```

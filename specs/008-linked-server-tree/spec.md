@@ -19,7 +19,7 @@ Measured with SQL Server 2025, SSMS 22.13 and MSOLEDBSQL19 against the door:
 - **The tree is empty.** Expanding `Catalogs` calls `sp_catalogs_rowset2`, expanding `Tables` and `Views` also
   `sp_tables_rowset2`. The door has neither.
 - **Nested schemas are mixed up.** DuckDB 2.0 has `db.a.b.t`; its views give the last name only, `b`. The metadata looks a table up
-  by that name, so with `a.b.t` and `c.b.t` the answer for `b.t` holds the columns of both. `a.main.t` is taken for `dbo.t`. And
+  by that name, so with `a.b.t` and `c.b.t` the answer for `b.t` holds the columns of both. `a.main.t` is taken for `main.t`. And
   `srv.db.[a.b].t` is not found.
 - **A `decimal` parameter of `EXEC ... AT` fails** with error 7213, a literal `1.5` too: before the call the provider asks
   `select @@max_precision`, and the door answers NULL. The other 17 types tried work.
@@ -39,11 +39,10 @@ SQL Server has one place for the schema. There the path stands as one name, its 
 - **A schema whose own name has a dot comes first.** If the database has a schema `"a.b"`, that is what `[a.b]` means, and the lists
   leave out what is in `b` of `a`: they never show a name that leads to another table. The nested one is reached as
   `a.b.t` in `OPENQUERY` and `EXEC ... AT`.
-- The dialect looks this up as it looks up `dbo` (spec 006), and only for a name with a dot. **Under a platform the name is always a
+- The dialect looks this up, and only for a name with a dot. **Under a platform the name is always a
   path**: DuckDB does not know the platform's catalogs. So a platform's own schema with a dot in its name is listed and not
   reached by `[a.b]`, and without a database `[a.b].t` is read by DuckDB as `a.b.t`: a database `a` comes first.
 - A part of the path that has a dot or a quote itself is quoted in it: `[a."x.y"]`.
-- `dbo` is the default schema at the top level only.
 - A path longer than 128 characters is left out of the lists: `sysname` has no room for it.
 
 ### The rowsets of the tree

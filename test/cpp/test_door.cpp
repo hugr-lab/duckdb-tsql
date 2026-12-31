@@ -1401,22 +1401,24 @@ static void TestPasswords() {
 		return guests;
 	};
 	{
-		Server server;
+		// under a sanitizer a check takes a second and more, and all of them have to end before the login's time does
+		const idx_t guesses = 12;
+		Server server("SET GLOBAL tsql_login_timeout = 60");
 		auto time = Seconds([&] {
-			auto guests = guess(server.port, 24);
+			auto guests = guess(server.port, guesses);
 			Client client(server.port);
 			Check(client.SignIn().login_ack, "the right password among guesses");
 			for (auto &guest : guests) {
 				guest.join();
 			}
 		});
-		Check(answered == 24 && hung_up == 0, "every guess has its answer");
-		Check(time > check * 24 / at_once * 0.8, "no more than four at once: " + to_string(time / check));
+		Check(answered == guesses && hung_up == 0, "every guess has its answer");
+		Check(time > check * guesses / at_once * 0.8, "no more than four at once: " + to_string(time / check));
 
 		// those who wait for their turn do not hold the door up
 		auto guests = guess(server.port, 60);
 		std::this_thread::sleep_for(std::chrono::milliseconds(200));
-		Check(Seconds([&] { server.Stop(); }) < 3, "stopping with a queue");
+		Check(Seconds([&] { server.Stop(); }) < MaxValue(3.0, check * 10), "stopping with a queue");
 		for (auto &guest : guests) {
 			guest.join();
 		}
@@ -2105,7 +2107,8 @@ static void TestMars() {
 		Check(batch.errors.empty() && batch.environment.empty(), "a transaction inside a batch");
 		auto left = mars.Batch(0, "BEGIN TRAN INSERT INTO sales.o VALUES (1)");
 		Check(left.errors == numbers {3997} && left.environment.empty() && left.done.back() == TDS_DONE_ERROR, "3997");
-		Check(mars.Batch(0, "BEGIN TRAN SELECT 1/0").errors.back() == 3997, "3997 after an error");
+		auto broken = mars.Batch(0, "BEGIN TRAN INSERT INTO sales.o VALUES (1) SELECT CAST('x' AS int) COMMIT");
+		Check(broken.errors == numbers {245} && broken.done.back() == TDS_DONE_ERROR, "the error alone, no 3997");
 		Check(mars.Batch(1, "SELECT count(*)::INTEGER AS x FROM sales.o").values[0] == "2", "is rolled back");
 		mars.Transaction(0, 5);
 		Check(mars.Batch(1, "BEGIN TRAN COMMIT").errors.empty() && mars.client.descriptor != 0, "nested in T-SQL");
@@ -2258,6 +2261,20 @@ static void TestMars() {
 		}
 		Check(mars.Batch(0, "SELECT count(*)::INTEGER AS x FROM sales.race").values[0] == to_string(expected),
 		      "nothing is written outside of the transaction");
+	}
+	{
+		// a session is closed in a call, while another request has the turn: what the call has set does not stay
+		MarsClient mars(door);
+		mars.Transaction(1, 5);
+		mars.Send(0, 3, Rpc("sp_executesql").Add("USE sales " + MANY_ROWS).Message(mars.client.descriptor));
+		// its rows wait for the client
+		std::this_thread::sleep_for(std::chrono::milliseconds(300));
+		mars.SendBatch(1, "SELECT count(*)::INTEGER AS x FROM range(1000000000) r(i) WHERE i % 7 = 3");
+		std::this_thread::sleep_for(std::chrono::milliseconds(50));
+		mars.Frame(4, 0);
+		Check(mars.ReadAnswer(1).rows == 1, "a request beside it goes on");
+		Check(mars.Batch(1, "SELECT DB_NAME()").values == vector<string> {"memory"}, "the USE of a closed session");
+		mars.Transaction(1, 8);
 	}
 	{
 		// sessions come and go
@@ -3469,33 +3486,173 @@ static void TestQuack() {
 	Check(mars.ReadAnswer(0).rows == 100000, "which goes on");
 }
 
-//! dbo is the default schema of a database that has no dbo of its own
-static void TestDbo() {
+//! ATOMIC <text>: whole or not at all (spec 017)
+static void TestAtomic() {
+	using numbers = vector<uint32_t>;
+	using texts = vector<string>;
+	Server server;
+	Run(*server.con, "CREATE TABLE sales.k(x INTEGER PRIMARY KEY)");
+	Run(*server.con, "ATTACH ':memory:' AS second");
+	Run(*server.con, "CREATE TABLE second.o(x INTEGER)");
+	auto left = [&] {
+		auto result = Run(*server.con, "SELECT count(*)::INTEGER FROM sales.k")->Fetch()->GetValue(0, 0).ToString();
+		Run(*server.con, "DELETE FROM sales.k");
+		return result;
+	};
+	const string one = "ATOMIC INSERT INTO sales.k VALUES (1) ";
+	auto check = [&](const string &how, const std::function<Answer(const string &)> &batch,
+	                 const std::function<Answer(const Rpc &)> &call) {
+		auto good = batch("/* */ atomic INSERT INTO sales.k VALUES (1), (2) DELETE FROM sales.k WHERE x = 1");
+		Check(good.errors.empty() && good.commands == vector<uint16_t> {0xC3, 0xC4} && left() == "1",
+		      how + "the client's own statements are answered: " + good.error_text);
+		Check(batch("ATOMIC QUACK INSERT INTO sales.k VALUES (1); FROM sales.k").values == texts {"1"} && left() == "1",
+		      how + "QUACK after it");
+		// an error in any place, and only that error
+		const vector<std::pair<string, numbers>> broken = {
+		    {one + "INSERT INTO sales.k VALUES (1)", {2627}},
+		    {"ATOMIC QUACK INSERT INTO sales.k VALUES (1); INSERT INTO sales.k VALUES (1)", {2627}},
+		    {one + "SELECT x FROM sales.nosuch", {208}},
+		    {one + "SELECT CAST('x' AS int)", {245}},
+		    {one + "INSERT INTO second.o VALUES (1)", {50000}},
+		    {one + "EXEC sp_executesql N'SELECT x FROM sales.nosuch' SELECT 1", {208}},
+		    {one + "EXEC sp_executesql N'EXEC sp_executesql N''SELECT x FROM sales.nosuch''' SELECT 1", {208}},
+		    {one + "EXEC sp_executesql N'ATOMIC INSERT INTO sales.k VALUES (1)'", {2627}},
+		    {one + "EXEC sp_executesql N'COMMIT'", {102}},
+		    {one + "EXEC sp_executesql N'IF @@TRANCOUNT > 0 ROLLBACK'", {102}},
+		    {one + "COMMIT INSERT INTO sales.k VALUES (2)", {102}},
+		    {"ATOMIC BEGIN TRAN INSERT INTO sales.k VALUES (1)", {102}},
+		    {"ATOMIC QUACK INSERT INTO sales.k VALUES (1); ROLLBACK", {102}}};
+		for (auto &entry : broken) {
+			auto answer = batch(entry.first);
+			auto found = left();
+			Check(answer.errors == entry.second && answer.done.back() == TDS_DONE_ERROR && found == "0",
+			      how + entry.first + ": " + found + " rows, " + answer.error_text);
+			Check(batch("SELECT CAST(@@TRANCOUNT AS int) AS x").values == texts {"0"},
+			      how + "nothing is open after it");
+		}
+		// calls
+		const string text = "ATOMIC INSERT INTO sales.k VALUES (@a) INSERT INTO sales.k VALUES (@b)";
+		auto insert = [&](int32_t a, int32_t b) {
+			return call(Rpc("sp_executesql").Add(text).Add("@a int, @b int").Add(a).Add(b));
+		};
+		Check(insert(1, 2).errors.empty() && left() == "2", how + "parameters");
+		Check(insert(1, 1).errors == numbers {2627} && left() == "0", how + "a call that fails");
+		auto prepared = call(Rpc("sp_prepare").AddNull("", 1).Add("@a int").Add("ATOMIC SELECT @a + 1 AS x"));
+		Check(prepared.columns == texts {"x"} && prepared.handle, how + "sp_prepare: " + prepared.error_text);
+		auto handle = static_cast<int32_t>(prepared.handle.value_or(0));
+		Check(call(Rpc("sp_execute").Add(handle).Add(4)).values == texts {"5"}, how + "sp_execute");
+		auto described = call(Rpc("sp_describe_first_result_set").Add("ATOMIC SELECT x FROM sales.k"));
+		Check(described.rows == 1 && described.errors.empty(), how + "a description: " + described.error_text);
+		batch("SET FMTONLY ON");
+		auto format = batch("ATOMIC SELECT x FROM sales.k");
+		Check(format.columns == texts {"x"} && format.environment.empty(), how + "FMTONLY");
+		batch("SET FMTONLY OFF");
+		batch("SET IMPLICIT_TRANSACTIONS ON");
+		Check(batch("ATOMIC INSERT INTO sales.k VALUES (1)").errors.empty() && left() == "1",
+		      how + "beside implicit transactions");
+		batch("SET IMPLICIT_TRANSACTIONS OFF");
+	};
+	Client client(server.port);
+	client.SignIn();
+	check(
+	    "", [&](const string &sql) { return client.Batch(sql); }, [&](const Rpc &rpc) { return client.Call(rpc); });
+	Check(client.Batch("SELECT 1::INTEGER AS atomic").values == texts {"1"}, "elsewhere it is a name");
+	auto wrong = client.Batch("ATOMIC\nSELEC 1");
+	Check(wrong.errors == numbers {102} && StringUtil::Contains(wrong.error_text, "LINE 2"),
+	      "the place of an error: " + wrong.error_text);
+	auto told = client.Batch(one + "SELECT CAST('x' AS int)");
+	Check(told.environment == vector<string> {"8", "10"} && client.descriptor == 0, "the library is told");
+
+	// within the client's transaction
+	client.Transaction(5);
+	Check(client.Batch(one).errors.empty() &&
+	          client.Batch("SELECT CAST(@@TRANCOUNT AS int) AS x").values == texts {"1"},
+	      "a text joins an open transaction");
+	Check(client.Batch("ATOMIC INSERT INTO sales.k VALUES (2) SELECT x FROM sales.nosuch").errors == numbers {208} &&
+	          client.Transaction(7).errors == numbers {3930},
+	      "and an error dooms it");
+	client.Transaction(8);
+	Check(left() == "0", "so nothing stays");
+
+	// the commit itself fails: the key has come from elsewhere meanwhile
+	client.SendBatch(one + "SELECT count(*)::INTEGER AS x FROM range(3000000000) r(i) WHERE i % 7 = 3");
+	std::this_thread::sleep_for(std::chrono::milliseconds(100));
+	Run(*server.con, "INSERT INTO sales.k VALUES (1)");
+	auto late = client.ReadAnswer();
+	Check(late.rows == 1 && late.errors == numbers {2627} && late.done.back() == TDS_DONE_ERROR &&
+	          late.environment == vector<string> {"8", "10"} && left() == "1",
+	      "an error of the commit: " + late.error_text);
+
+	// a cancel, and a client that is gone
+	client.SendBatch(one + LONG_QUERY);
+	std::this_thread::sleep_for(std::chrono::milliseconds(200));
+	client.SendPacket(6, TdsBytes());
+	Check(client.ReadAnswer().done.back() == TDS_DONE_ATTENTION && client.descriptor == 0, "a cancel");
+	Check(client.Batch("SELECT CAST(@@TRANCOUNT AS int) AS x").values == texts {"0"} && left() == "0", "rolls back");
+	{
+		Client gone(server.port);
+		gone.SignIn();
+		gone.SendBatch(one + LONG_QUERY);
+		std::this_thread::sleep_for(std::chrono::milliseconds(200));
+	}
+	for (idx_t i = 0; i < 100 && Run(*server.con, "SELECT 1 FROM tsql_connections()")->Collection().Count() > 1; i++) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(50));
+	}
+	Check(left() == "0" && client.Batch(one).errors.empty() && left() == "1", "a lost client");
+
+	MarsClient mars(server.port);
+	check(
+	    "MARS: ", [&](const string &sql) { return mars.Batch(0, sql); },
+	    [&](const Rpc &rpc) { return mars.Call(0, rpc); });
+	mars.Transaction(0, 5);
+	Check(mars.Batch(1, "ATOMIC INSERT INTO sales.k VALUES (2) SELECT x FROM sales.nosuch").errors == numbers {208} &&
+	          mars.Transaction(0, 7).errors == numbers {3930},
+	      "MARS: an error dooms the transaction of all sessions");
+	mars.Transaction(0, 8);
+	Check(left() == "0", "MARS: so nothing stays");
+	{
+		// a session is closed in the text, while another request has the turn
+		MarsClient closed(server.port);
+		closed.Transaction(1, 5);
+		closed.SendBatch(0, one + MANY_ROWS);
+		std::this_thread::sleep_for(std::chrono::milliseconds(300));
+		closed.SendBatch(1, "SELECT count(*)::INTEGER AS x FROM range(1000000000) r(i) WHERE i % 7 = 3");
+		std::this_thread::sleep_for(std::chrono::milliseconds(50));
+		closed.Frame(4, 0);
+		Check(closed.ReadAnswer(1).rows == 1, "MARS: a request beside it goes on");
+		Check(closed.Transaction(1, 7).errors == numbers {3930}, "MARS: half a text is not committed");
+		closed.Transaction(1, 8);
+		Check(left() == "0", "MARS: nothing of a closed session stays");
+	}
+}
+
+//! A schema is the one that is written: dbo only where there is one
+static void TestSchema() {
 	using numbers = vector<uint32_t>;
 	using texts = vector<string>;
 	Server server;
 	Client client(server.port);
 	client.SignIn();
-	Check(client.Batch("SELECT x FROM sales.dbo.o").values == texts {"7"}, "a named database");
-	Check(client.Batch("USE sales SELECT x FROM dbo.o").values == texts {"7"}, "USE in the same text");
-	Check(client.Call(Rpc("sp_executesql").Add("SELECT x FROM dbo.o WHERE x = @a").Add("@a int").Add(7)).values ==
+	auto missing = client.Batch("SELECT x FROM sales.dbo.o");
+	Check(missing.errors == numbers {208} && StringUtil::Contains(missing.error_text, "dbo"),
+	      "no schema dbo: " + missing.error_text);
+	Check(client.Batch("USE sales SELECT x FROM main.o").values == texts {"7"}, "its name");
+	Check(client.Call(Rpc("sp_executesql").Add("SELECT x FROM main.o WHERE x = @a").Add("@a int").Add(7)).values ==
 	          texts {"7"},
 	      "a call");
-	auto prepared = client.Call(Rpc("sp_prepare").AddNull("", 1).Add("").Add("SELECT x FROM dbo.o"));
-	auto handle = static_cast<int32_t>(prepared.handle.value_or(0));
-	Check(client.Call(Rpc("sp_execute").Add(handle)).values == texts {"7"}, "a handle: " + prepared.error_text);
 
-	// looking for the schema leaves nothing of a transaction behind
-	Check(client.Batch("SELECT @@TRANCOUNT AS x FROM dbo.o").values == texts {"0"}, "no transaction");
-	client.Batch("BEGIN TRANSACTION INSERT dbo.o VALUES (8)");
-	Check(client.Batch("SELECT count(*)::INTEGER AS x FROM dbo.o").values == texts {"2"}, "in a transaction");
+	// looking for a nested schema leaves nothing of a transaction behind
+	Run(*server.con, "CREATE SCHEMA sales.a; CREATE SCHEMA sales.a.b; CREATE TABLE sales.a.b.o AS SELECT 9 AS x");
+	Check(client.Batch("SELECT @@TRANCOUNT AS x FROM [a.b].o").values == texts {"0"}, "no transaction");
+	client.Batch("BEGIN TRANSACTION INSERT [a.b].o VALUES (8)");
+	Check(client.Batch("SELECT count(*)::INTEGER AS x FROM [a.b].o").values == texts {"2"}, "in a transaction");
 	client.Batch("SELECT 1 / 0 FROM nosuch");
-	client.Batch("SELECT x FROM dbo.o");
-	Check(client.Batch("IF @@TRANCOUNT > 0 ROLLBACK SELECT x FROM dbo.o").values == texts {"7"}, "rolled back");
+	client.Batch("SELECT x FROM [a.b].o");
+	Check(client.Batch("IF @@TRANCOUNT > 0 ROLLBACK SELECT x FROM [a.b].o").values == texts {"9"}, "rolled back");
 
-	client.Batch("CREATE SCHEMA dbo");
-	Check(client.Batch("SELECT x FROM dbo.o").errors == numbers {208}, "its own dbo comes first");
-	Check(client.Batch("SELECT x FROM main.o").values == texts {"7"}, "and main stays");
+	client.Batch("CREATE SCHEMA dbo CREATE TABLE dbo.o (x int) INSERT dbo.o VALUES (1)");
+	Check(client.Batch("SELECT x FROM dbo.o").values == texts {"1"}, "a schema dbo");
+	Check(client.Batch("SELECT x FROM main.o").values == texts {"7"}, "beside main");
 }
 
 //! What a linked server of SQL Server asks before it queries a table
@@ -3514,20 +3671,20 @@ static void TestMetadata() {
 		rpc.body.WriteUInt16(0xFFFF);
 		return rpc;
 	};
-	auto table = client.Call(null_text(Rpc("[sales].[sys].sp_tables_info_90_rowset_64").Add("kinds").Add("dbo")));
+	auto table = client.Call(null_text(Rpc("[sales].[sys].sp_tables_info_90_rowset_64").Add("kinds").Add("main")));
 	Check(table.rows == 1 && table.columns.size() == 15 && table.statuses == numbers {0} && table.errors.empty(),
 	      "a table: " + table.error_text);
 	Check(texts(table.values.begin(), table.values.begin() + 6) ==
-	          texts {"sales", "dbo", "kinds", "TABLE", "NULL", "0"},
+	          texts {"sales", "main", "kinds", "TABLE", "NULL", "0"},
 	      "its names and no bookmarks");
 	// though the client takes UTF-8: the provider reads names only so
 	Check(table.types[0] == 0xE7 && table.types[2] == 0xE7 && client.Batch("SELECT 'a' AS x").types[0] == 0xA7,
 	      "names are nvarchar");
 	Check(!table.required[0] && table.required[2], "NOT NULL in a description");
-	Check(client.Call(Rpc("[sales].[sys].sp_tables_info_90_rowset_64").Add("nosuch").Add("dbo")).rows == 0,
+	Check(client.Call(Rpc("[sales].[sys].sp_tables_info_90_rowset_64").Add("nosuch").Add("main")).rows == 0,
 	      "a missing table");
 
-	auto columns = client.Call(null_text(Rpc("[sales].[sys].sp_columns_100_rowset").Add("kinds").Add("dbo")));
+	auto columns = client.Call(null_text(Rpc("[sales].[sys].sp_columns_100_rowset").Add("kinds").Add("main")));
 	Check(columns.rows == 2 && columns.columns.size() == 42 && columns.values[3] == "id" && columns.values[11] == "3" &&
 	          columns.values[42 + 3] == "name" && columns.values[42 + 11] == "129",
 	      "its columns: " + columns.error_text);
@@ -3550,7 +3707,7 @@ static void TestMetadata() {
 	Check(tree.errors.empty() && tree.columns.size() == 9 && tree.types[0] == 0xE7 && tree.required[2] &&
 	          std::find(tree.values.begin(), tree.values.end(), "kinds") != tree.values.end(),
 	      "tables and views: " + tree.error_text);
-	auto every = client.Call(Rpc("[sales].[sys].sp_columns_100_rowset2").Add("dbo").Add("name"));
+	auto every = client.Call(Rpc("[sales].[sys].sp_columns_100_rowset2").Add("main").Add("name"));
 	Check(every.errors.empty() && every.columns.size() == 42 && every.values[2] == "kinds" && every.values[3] == "name",
 	      "columns of all tables: " + every.error_text);
 	auto known = client.Batch("exec [sys].sp_provider_types_100_rowset NULL,NULL");
@@ -3559,25 +3716,25 @@ static void TestMetadata() {
 	auto lock = [&](const string &name, Client &from) {
 		return from.Call(Rpc("[sys].sp_getschemalock").AddNull("", 1).AddNull("", 1, 8).Add(name));
 	};
-	const string kinds = "\"sales\".\"dbo\".\"kinds\"";
+	const string kinds = "\"sales\".\"main\".\"kinds\"";
 	auto locked = lock(kinds, client);
 	Check(locked.outputs == texts {"0:4=1", "1:8=" + table.values[10]} && locked.columns.empty() &&
 	          locked.statuses == numbers {0} && locked.errors.empty(),
 	      "the lock tells the table's version: " + locked.error_text);
 	auto named = client.Call(
-	    Rpc("[sales].[sys].sp_getschemalock").AddNull("@handle", 1).AddNull("@version", 1, 8).Add("[dbo].[kinds]"));
+	    Rpc("[sales].[sys].sp_getschemalock").AddNull("@handle", 1).AddNull("@version", 1, 8).Add("[main].[kinds]"));
 	Check(named.outputs == texts {"0@handle:4=1", "1@version:8=" + table.values[10]},
 	      "its parameters by position, with names");
 	auto turned = client.Call(Rpc("[sales].[sys].sp_getschemalock")
 	                              .AddNull("@VERSION", 1, 8)
 	                              .AddNull("@handle", 1)
-	                              .Add("[dbo].[kinds]", "@tabname"));
+	                              .Add("[main].[kinds]", "@tabname"));
 	Check(turned.outputs == texts {"0@VERSION:8=" + table.values[10], "1@handle:4=1"}, "and by name");
 	auto released = client.Call(Rpc("[sys].sp_releaseschemalock").Add(1));
 	Check(released.errors.empty() && released.columns.empty() && released.outputs.empty() &&
 	          released.statuses == numbers {0},
 	      "and is released");
-	Check(lock("\"sales\".\"dbo\".\"it's gone\"", client).outputs == texts {"0:4=1", "1:8=NULL"},
+	Check(lock("\"sales\".\"main\".\"it's gone\"", client).outputs == texts {"0:4=1", "1:8=NULL"},
 	      "a table that is gone has no version");
 	auto wrong = lock("a b", client);
 	Check(wrong.errors.size() == 1 && wrong.outputs.empty(), "no name");
@@ -3597,7 +3754,7 @@ static void TestMetadata() {
 	LoginOptions options;
 	options.utf8 = false;
 	old.SignIn(options);
-	auto text = old.Call(Rpc("[sales].[sys].sp_columns_100_rowset").Add("kinds").Add("dbo").Add("name"));
+	auto text = old.Call(Rpc("[sales].[sys].sp_columns_100_rowset").Add("kinds").Add("main").Add("name"));
 	Check(text.rows == 1 && text.values[11] == "130" && old.Batch("SELECT 'a' AS x").types[0] == 0xE7,
 	      "a client without UTF-8");
 }
@@ -3886,8 +4043,6 @@ struct ToyPlatform : public TdsPlatform {
 	vector<string> catalogs;
 	//! What Bind sets, a setting of an extension and one of DuckDB: 0 for nothing
 	atomic<idx_t> budget {0};
-	//! The databases it was asked about: which schema is dbo there
-	vector<string> asked;
 	//! Its queue: what it answers, and after which time it wants to be asked again
 	atomic<TdsAdmission> admission {TdsAdmission::READY};
 	atomic<bool> admit_throws {false};
@@ -4340,20 +4495,6 @@ struct ToySession : public TdsPlatformSession {
 	void EndInternal(ClientContext &context) override {
 		context.registered_state->Get<ToyConnection>("toy")->internal--;
 	}
-	bool DboSchema(ClientContext &context, const string &database, string &schema) override {
-		{
-			lock_guard<mutex> guard(platform.lock);
-			platform.asked.push_back(database);
-		}
-		if (platform.throws) {
-			throw IOException("toy: no answer");
-		}
-		if (platform.catalogs.empty() || database == "mart") {
-			return false;
-		}
-		schema = "dbo_of_" + (database.empty() ? *catalog : database);
-		return true;
-	}
 	bool Ended(string &why) override {
 		if (closed) {
 			platform.Wrong("asked after the end");
@@ -4615,8 +4756,9 @@ static void TestPlatform() {
 			          toy->Has(toy->written, "TSQL $tsql$QUACK FROM o$tsql$"),
 			      "DuckDB's own SQL");
 			Check(client.Batch("QUACK SELECT 1 AS forbidden").errors == numbers {50000}, "is decided too");
-			Check(client.Batch("SELECT x FROM sales.dbo.o").errors.size() == 1 && toy->Has(toy->asked, "sales"),
-			      "dbo stays as written when the platform does not know");
+			Check(client.Batch("SELECT x FROM sales.dbo.o").errors == numbers {208} &&
+			          client.Batch("SELECT x FROM sales.main.o").values == texts {"7"},
+			      "a schema is the one that is written");
 			Run(*server.con,
 			    "CREATE SCHEMA sales.p; CREATE SCHEMA sales.p.q; CREATE SCHEMA sales.\"p.q\"; "
 			    "CREATE TABLE sales.p.q.o AS SELECT 8 AS x; CREATE TABLE sales.\"p.q\".o AS SELECT 9 AS x");
@@ -4645,6 +4787,11 @@ static void TestPlatform() {
 			auto own = toy->own.size();
 			Check(client.Batch("BEGIN TRANSACTION INSERT INTO sales.o VALUES (8) COMMIT").errors.empty(),
 			      "a transaction in one batch");
+			Check(client.Batch("ATOMIC INSERT INTO sales.o VALUES (8) SELECT 1 AS forbidden").errors ==
+			              numbers {50000} &&
+			          client.Batch("SELECT count(*)::INTEGER AS x FROM sales.o WHERE x = 8").values == texts {"1"},
+			      "a refusal rolls an ATOMIC text back");
+			own = toy->own.size();
 			client.Batch("BEGIN TRANSACTION");
 			client.Batch("IF @@TRANCOUNT > 0 ROLLBACK");
 			Check(toy->own.size() == own && toy->Has(toy->written, "TSQL $tsql$BEGIN TRANSACTION$tsql$"),
@@ -4798,8 +4945,6 @@ static void TestPlatform() {
 		auto listed = [&] {
 			return Run(*server.con, "SELECT database FROM tsql_connections()")->Fetch()->GetValue(0, 0).ToString();
 		};
-		Run(*server.con, "CREATE SCHEMA dbo_of_home; CREATE TABLE dbo_of_home.v AS SELECT 11 AS x; "
-		                 "CREATE SCHEMA dbo_of_stock; CREATE TABLE dbo_of_stock.v AS SELECT 12 AS x");
 		auto sign_in = [&](Client &client, const string &database) {
 			LoginOptions options;
 			options.database = database;
@@ -4828,16 +4973,6 @@ static void TestPlatform() {
 			Check(client.Batch("SELECT count(*)::INTEGER AS x FROM sales.o WHERE x = 200").values == texts {"0"} &&
 			          client.Batch("SELECT @@TRANCOUNT AS x").values == texts {"0"},
 			      "rolls back, and forgets the options");
-			if (at_login == "home") {
-				Check(client.Batch("SELECT x FROM dbo.v USE stock SELECT x FROM dbo.v").values == texts {"11", "12"} &&
-				          client.Batch("SELECT x FROM dbo.v").values == texts {"12"} &&
-				          platform->Has(platform->asked, ""),
-				      "the platform says what dbo is, in its default database too");
-				auto unknown = client.Batch("USE mart SELECT x FROM dbo.v");
-				Check(unknown.errors.size() == 1 && StringUtil::Contains(unknown.error_text, "dbo.v"),
-				      "or that it does not know: " + unknown.error_text);
-				client.Batch("USE home");
-			}
 			client.Transaction(5);
 			client.Batch("USE stock");
 			auto kept = client.Batch("SELECT DB_NAME()", TDS_STATUS_LAST | 0x10);
@@ -5621,7 +5756,7 @@ static void TestCertificates() {
 	Client open(server.port);
 	open.SignIn();
 	Check(open.CertificateNumber() == 1 && open.CertificatesShown() == 1, "the first certificate");
-	open.Batch("BEGIN TRANSACTION; CREATE TABLE sales.dbo.t (x INT)");
+	open.Batch("BEGIN TRANSACTION; CREATE TABLE sales.main.t (x INT)");
 	auto expires = DoorColumn(server, "certificate_expires");
 	auto taken = DoorColumn(server, "certificate_taken");
 
@@ -5634,7 +5769,7 @@ static void TestCertificates() {
 	Check(next.CertificatesShown() == 2, "with its chain");
 	Check(DoorColumn(server, "certificate_expires") > expires && DoorColumn(server, "certificate_taken") > taken,
 	      "tsql_doors() tells of it");
-	Check(open.Batch("INSERT INTO sales.dbo.t VALUES (1); COMMIT; SELECT x FROM sales.dbo.t").values ==
+	Check(open.Batch("INSERT INTO sales.main.t VALUES (1); COMMIT; SELECT x FROM sales.main.t").values ==
 	          vector<string> {"1"},
 	      "an open connection goes on, with its transaction");
 
@@ -6118,6 +6253,14 @@ static void TestTokens() {
 		      "no token in the log");
 		Check(!toy->doors[0]->Read().open && toy->doors[0]->Read().bytes_held == 0, "nothing is left");
 	}
+	{
+		// or as many as the setting says
+		Server server("SET GLOBAL tsql_max_token_waits = 1", [&](DuckDB &db) { Register(db, toy); });
+		Client one(server.port);
+		one.TokenSource(gets);
+		Client two(server.port);
+		Check(two.SignIn(gets).errors == numbers {40501}, "one place for a client that gets a token");
+	}
 	Check(toy->AllWrong().empty(), toy->AllWrong());
 }
 
@@ -6390,6 +6533,7 @@ int main(int argc, char **argv) {
 	                                                           {"transactions", TestTransactions},
 	                                                           {"durable", TestDurable},
 	                                                           {"mars", TestMars},
+	                                                           {"atomic", TestAtomic},
 	                                                           {"deep", TestDeep},
 	                                                           {"requests", TestRequests},
 	                                                           {"strangers", TestStrangers},
@@ -6406,7 +6550,7 @@ int main(int argc, char **argv) {
 	                                                           {"calls", TestCalls},
 	                                                           {"quack", TestQuack},
 	                                                           {"inner", TestInnerConnections},
-	                                                           {"dbo", TestDbo},
+	                                                           {"schema", TestSchema},
 	                                                           {"metadata", TestMetadata},
 	                                                           {"malformed", TestMalformed},
 	                                                           {"stop", TestStop},

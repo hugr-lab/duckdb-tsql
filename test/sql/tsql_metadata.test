@@ -16,7 +16,7 @@ CREATE VIEW shop.main.v AS SELECT id FROM shop.main.t
 # the calls become queries over DuckDB's own views, and a platform sees them
 query I
 SELECT s LIKE '%duckdb_tables()%' AND s LIKE '%duckdb_views()%' AND s LIKE '%''shop''%' AND s NOT LIKE '%CALL%'
-FROM (SELECT tsql_transpile('EXEC [shop].[sys].sp_tables_info_90_rowset_64 N''t'', N''dbo'', NULL') AS s)
+FROM (SELECT tsql_transpile('EXEC [shop].[sys].sp_tables_info_90_rowset_64 N''t'', N''main'', NULL') AS s)
 ----
 true
 
@@ -34,59 +34,69 @@ CALL own.sp_columns_100_rowset(1);
 
 # a table and a view, whatever the case of the names
 query TTTTTTTTTTTTTTT
-TSQL 'EXEC [SHOP].[sys].sp_tables_info_90_rowset_64 N''T'', N''DBO'', NULL'
+TSQL 'EXEC [SHOP].[sys].sp_tables_info_90_rowset_64 N''T'', N''MAIN'', NULL'
 ----
-shop	dbo	t	TABLE	NULL	false	NULL	NULL	NULL	NULL	<REGEX>:\d+	0	NULL	NULL	0
+shop	main	t	TABLE	NULL	false	NULL	NULL	NULL	NULL	<REGEX>:\d+	0	NULL	NULL	0
 
 query TTTTTTTTTTTTTTT
 TSQL 'EXEC [shop].[sys].sp_tables_info_90_rowset_64 N''v'''
 ----
-shop	dbo	v	VIEW	NULL	false	NULL	NULL	NULL	NULL	<REGEX>:\d+	NULL	NULL	NULL	0
+shop	main	v	VIEW	NULL	false	NULL	NULL	NULL	NULL	<REGEX>:\d+	NULL	NULL	NULL	0
 
 query TTTTTTTTTTTTTTT
 TSQL 'EXEC [shop].[sys].sp_tables_info_90_rowset_64 N''t'', NULL, N''view'''
 ----
 
 query TTTTTTTTTTTTTTT
-TSQL 'EXEC [shop].[sys].sp_tables_info_90_rowset_64 N''nosuch'', N''dbo'', NULL'
+TSQL 'EXEC [shop].[sys].sp_tables_info_90_rowset_64 N''nosuch'', N''main'', NULL'
 ----
+
+# there is no schema dbo to answer for
+query TTTTTTTTTTTTTTT
+TSQL 'EXEC [shop].[sys].sp_tables_info_90_rowset_64 N''t'', N''dbo'', NULL'
+----
+
+query II
+TSQL 'EXEC sys.sp_getschemalock NULL, NULL, N''"shop"."dbo"."t"'''
+----
+1	NULL
 
 # without a database it is the current one
 query TTTTTTTTTTTTTTT
-TSQL 'EXEC sys.sp_tables_info_90_rowset_64 N''t'', N''dbo'''
+TSQL 'EXEC sys.sp_tables_info_90_rowset_64 N''t'', N''main'''
 ----
 
 statement ok
 USE shop
 
 query TTTTTTTTTTTTTTT
-TSQL 'EXEC sys.sp_tables_info_90_rowset_64 N''t'', N''dbo'''
+TSQL 'EXEC sys.sp_tables_info_90_rowset_64 N''t'', N''main'''
 ----
-shop	dbo	t	TABLE	NULL	false	NULL	NULL	NULL	NULL	<REGEX>:\d+	0	NULL	NULL	0
+shop	main	t	TABLE	NULL	false	NULL	NULL	NULL	NULL	<REGEX>:\d+	0	NULL	NULL	0
 
 # a number and a text
 query TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT
-TSQL 'EXEC sys.sp_columns_100_rowset N''t'', N''dbo'', NULL'
+TSQL 'EXEC sys.sp_columns_100_rowset N''t'', N''main'', NULL'
 ----
-shop	dbo	t	id	NULL	NULL	1	false	NULL	20	false	3	NULL	NULL	NULL	10	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	false	NULL	NULL	NULL	NULL	NULL	NULL	NULL	false	false
-shop	dbo	t	name	NULL	NULL	2	true	'x'	230	true	129	NULL	0	0	NULL	NULL	NULL	master	dbo	utf8	master	dbo	Latin1_General_100_BIN2_UTF8	NULL	NULL	NULL	NULL	1033	4194304	NULL	\x09\x04\x00&\x00	false	NULL	NULL	NULL	NULL	NULL	NULL	NULL	false	false
+shop	main	t	id	NULL	NULL	1	false	NULL	20	false	3	NULL	NULL	NULL	10	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	false	NULL	NULL	NULL	NULL	NULL	NULL	NULL	false	false
+shop	main	t	name	NULL	NULL	2	true	'x'	230	true	129	NULL	0	0	NULL	NULL	NULL	master	dbo	utf8	master	dbo	Latin1_General_100_BIN2_UTF8	NULL	NULL	NULL	NULL	1033	4194304	NULL	\x09\x04\x00&\x00	false	NULL	NULL	NULL	NULL	NULL	NULL	NULL	false	false
 
 query TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT
 TSQL 'EXEC sys.sp_columns_100_rowset @table_name = N''v'', @column_name = N''ID'''
 ----
-shop	dbo	v	id	NULL	NULL	1	false	NULL	116	true	3	NULL	NULL	NULL	10	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	false	NULL	NULL	NULL	NULL	NULL	NULL	NULL	false	false
+shop	main	v	id	NULL	NULL	1	false	NULL	116	true	3	NULL	NULL	NULL	10	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	NULL	false	NULL	NULL	NULL	NULL	NULL	NULL	NULL	false	false
 
 # no indexes, checks or statistics
 query TTTTTTTTTTTTTTTTTTTTTTTTTT
-TSQL 'EXEC sys.sp_indexes_100_rowset N''t'', NULL, N''dbo'''
+TSQL 'EXEC sys.sp_indexes_100_rowset N''t'', NULL, N''main'''
 ----
 
 query TTTTTTTT
-TSQL 'EXEC sys.sp_check_constbytable_rowset N''t'', N''dbo'', NULL, NULL'
+TSQL 'EXEC sys.sp_check_constbytable_rowset N''t'', N''main'', NULL, NULL'
 ----
 
 query TTTTTTTTTTTTTTTTTT
-TSQL 'EXEC sys.sp_table_statistics2_rowset N''t'', N''dbo'', N''shop'', NULL, NULL, NULL'
+TSQL 'EXEC sys.sp_table_statistics2_rowset N''t'', N''main'', N''shop'', NULL, NULL, NULL'
 ----
 
 # the arguments
@@ -171,11 +181,11 @@ FROM duckdb_columns() WHERE database_name = 'shop' AND table_name = 't'
 ----
 
 query II nosort lock
-TSQL 'EXEC sys.sp_getschemalock NULL, NULL, N''"shop"."dbo"."t"'''
+TSQL 'EXEC sys.sp_getschemalock NULL, NULL, N''"shop"."main"."t"'''
 ----
 
 query II nosort lock
-TSQL 'EXEC [memory].[sys].sp_getschemalock NULL, NULL, N''[SHOP].[DBO].[T]'''
+TSQL 'EXEC [memory].[sys].sp_getschemalock NULL, NULL, N''[SHOP].[MAIN].[T]'''
 ----
 
 query II nosort lock
@@ -187,11 +197,11 @@ statement ok
 INSERT INTO t VALUES (1, 'one')
 
 query II nosort lock
-TSQL 'EXEC sys.sp_getschemalock NULL, NULL, N''"shop"."dbo"."t"'''
+TSQL 'EXEC sys.sp_getschemalock NULL, NULL, N''"shop"."main"."t"'''
 ----
 
 query II
-TSQL 'EXEC sys.sp_getschemalock NULL, NULL, N''"shop"."dbo"."gone"'''
+TSQL 'EXEC sys.sp_getschemalock NULL, NULL, N''"shop"."main"."gone"'''
 ----
 1	NULL
 
@@ -267,10 +277,10 @@ FROM duckdb_columns() WHERE database_name = 'shop' AND table_name = 't'
 ----
 
 query II nosort changed
-TSQL 'EXEC sys.sp_getschemalock NULL, NULL, N''"shop"."dbo"."t"'''
+TSQL 'EXEC sys.sp_getschemalock NULL, NULL, N''"shop"."main"."t"'''
 ----
 
-# a dbo of its own: the default schema goes by its name
+# a schema dbo beside it
 statement ok
 CREATE SCHEMA shop.dbo
 
@@ -283,10 +293,10 @@ TSQL 'EXEC sys.sp_tables_info_90_rowset_64 N''t'''
 shop	dbo	t	TABLE	NULL	false	NULL	NULL	NULL	NULL	<REGEX>:\d+	0	NULL	NULL	0
 shop	main	t	TABLE	NULL	false	NULL	NULL	NULL	NULL	<REGEX>:\d+	1	NULL	NULL	0
 
-query T
-SELECT count(*) FROM (SELECT tsql_transpile('EXEC sys.sp_columns_100_rowset N''t'', N''dbo''') AS s) WHERE s LIKE '%lower(''dbo'')%'
+query TTTTTTTTTTTTTTT
+TSQL 'EXEC sys.sp_tables_info_90_rowset_64 N''t'', N''dbo'''
 ----
-1
+shop	dbo	t	TABLE	NULL	false	NULL	NULL	NULL	NULL	<REGEX>:\d+	0	NULL	NULL	0
 
 # TSQL_NVARCHAR(n) and TSQL_VARCHAR(n): how the door sends a text; how they cut is in tsql_text.test
 query TTTTT

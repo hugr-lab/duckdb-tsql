@@ -2,7 +2,7 @@
 
 ## Load the extension
 
-A release is for one version of DuckDB, which its notes name: 2.0.1 for 0.1.0. Install it from hugr lab's extension repository, which DuckDB
+A release is for one version of DuckDB, which its notes name: 2.0.1 for 0.1.2. Install it from hugr lab's extension repository, which DuckDB
 has to be told about once:
 
 ```sql
@@ -19,8 +19,17 @@ LOAD tsql FROM hugr;
 
 Keep `FROM hugr`: a plain `LOAD tsql` does not look in this repository. DuckDB does not need `-unsigned` for it.
 
-The extension is not in DuckDB's community repository yet. Release candidates and early access builds are available only from our
-repository, and only by their version: `INSTALL tsql FROM hugr VERSION '<version>'`.
+Release candidates and early access builds are available only from this repository, and only by their version:
+`INSTALL tsql FROM hugr VERSION '<version>'`.
+
+### From the community repository
+
+DuckDB knows its community repository without any setting. A new release appears there later than in ours:
+
+```sql
+INSTALL tsql FROM community;   -- once
+LOAD tsql;
+```
 
 ### From an archive
 
@@ -29,7 +38,7 @@ Without access to the repository, download the archive for your platform from th
 platform it is. DuckDB has not signed this file, so it takes it only when started with `-unsigned`:
 
 ```sh
-unzip tsql-0.1.0-linux_amd64.zip
+unzip tsql-0.1.2-linux_amd64.zip
 duckdb -unsigned
 ```
 
@@ -47,7 +56,7 @@ CREATE TABLE customers (id INTEGER, name VARCHAR, region VARCHAR, total DOUBLE);
 INSERT INTO customers VALUES (1, 'Ann', 'north', 150), (2, 'Bob', 'north', NULL), (3, 'Cid', 'south', 20);
 
 TSQL $$SELECT TOP 2 [name], ISNULL(total, 0) AS total, IIF(total > 100, 'vip', 'regular') AS tier
-FROM dbo.customers WHERE region = @region ORDER BY total DESC$$ (region := 'north');
+FROM customers WHERE region = @region ORDER BY total DESC$$ (region := 'north');
 ```
 
 | name | total | tier |
@@ -58,7 +67,7 @@ FROM dbo.customers WHERE region = @region ORDER BY total DESC$$ (region := 'nort
 `tsql_transpile` shows what a text becomes in DuckDB's SQL:
 
 ```sql
-SELECT tsql_transpile('SELECT TOP 5 * FROM [dbo].[orders] WHERE created >= DATEADD(month, -1, GETDATE())');
+SELECT tsql_transpile('SELECT TOP 5 * FROM [main].[orders] WHERE created >= DATEADD(month, -1, GETDATE())');
 -- SELECT * FROM main.orders WHERE (created >= (current_localtimestamp() + to_months(-1))) LIMIT 5
 ```
 
@@ -82,7 +91,7 @@ Everybody who signs in has all the rights of this DuckDB process, its files and 
 Connect with [sqlcmd](https://github.com/microsoft/go-sqlcmd) from another terminal. `-C` accepts the self-signed certificate:
 
 ```sh
-SQLCMDPASSWORD='a long password' sqlcmd -S tcp:127.0.0.1,1433 -U reader -C -Q "SELECT TOP 1 name FROM dbo.customers ORDER BY id"
+SQLCMDPASSWORD='a long password' sqlcmd -S tcp:127.0.0.1,1433 -U reader -C -Q "SELECT TOP 1 name FROM customers ORDER BY id"
 ```
 
 Back in DuckDB:

@@ -1,22 +1,18 @@
-#include "tsql_dbo.hpp"
+#include "tsql_schema.hpp"
 #include "tds_session.hpp"
 
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
-#include "duckdb/parser/parsed_data/create_schema_info.hpp"
 #include "duckdb/parser/qualified_name.hpp"
-#include "duckdb/parser/statement/create_statement.hpp"
 #include "duckdb/parser/statement/set_statement.hpp"
 
 namespace duckdb {
 namespace tsql {
 namespace parser {
 
-static const char *const DBO = "dbo";
-
-TsqlDbo::~TsqlDbo() {
+TsqlSchemas::~TsqlSchemas() {
 	if (own_transaction) {
 		try {
 			context.transaction.Rollback(nullptr);
@@ -25,46 +21,17 @@ TsqlDbo::~TsqlDbo() {
 	}
 }
 
-Identifier TsqlDbo::Schema(const Identifier &database) {
-	auto name = Database(database);
-	auto entry = known.find(name);
-	if (entry == known.end()) {
-		entry = known.emplace(name, Find(name)).first;
-	}
-	return entry->second;
-}
-
-shared_ptr<door::TdsPlatformLink> TsqlDbo::Platform() const {
+shared_ptr<door::TdsPlatformLink> TsqlSchemas::Platform() const {
 	auto door = door::TdsConnectionState::Get(context);
 	return door ? door->platform.lock() : nullptr;
 }
 
-Identifier TsqlDbo::Database(const Identifier &written) const {
+Identifier TsqlSchemas::Database(const Identifier &written) const {
 	auto &name = written.empty() ? used : written;
 	return name.empty() && !Platform() ? DatabaseManager::TryGetDefaultDatabase(context) : name;
 }
 
-Identifier TsqlDbo::Find(const Identifier &database) {
-	Identifier written(DBO);
-	if (auto platform = Platform()) {
-		string schema;
-		return platform->DboSchema(context, database.GetIdentifierName(), schema) ? Identifier(schema) : written;
-	}
-	auto catalog = Attached(database);
-	if (!catalog) {
-		return written;
-	}
-	auto exists = [&](const Identifier &schema) {
-		return catalog->GetSchema(context, schema, OnEntryNotFound::RETURN_NULL) != nullptr;
-	};
-	if (exists(written)) {
-		return written;
-	}
-	auto by_default = catalog->GetDefaultSchema();
-	return by_default && exists(*by_default) ? *by_default : written;
-}
-
-optional_ptr<Catalog> TsqlDbo::Attached(const Identifier &database) {
+optional_ptr<Catalog> TsqlSchemas::Attached(const Identifier &database) {
 	auto attached = DatabaseManager::Get(context).GetDatabase(database);
 	if (!attached) {
 		return nullptr;
@@ -77,18 +44,14 @@ optional_ptr<Catalog> TsqlDbo::Attached(const Identifier &database) {
 	return attached->GetCatalog();
 }
 
-bool TsqlDbo::IsSpecial(const Identifier &schema) {
-	return schema == Identifier(DBO) || StringUtil::Contains(schema.GetIdentifierName(), ".");
+bool TsqlSchemas::IsSpecial(const Identifier &schema) {
+	return StringUtil::Contains(schema.GetIdentifierName(), ".");
 }
 
-vector<Identifier> TsqlDbo::Qualification(const Identifier &database, const Identifier &schema) {
+vector<Identifier> TsqlSchemas::Qualification(const Identifier &database, const Identifier &schema) {
 	vector<Identifier> result;
 	if (!database.empty()) {
 		result.push_back(database);
-	}
-	if (schema == Identifier(DBO)) {
-		result.push_back(Schema(database));
-		return result;
 	}
 	vector<Identifier> path;
 	try {
@@ -116,17 +79,7 @@ vector<Identifier> TsqlDbo::Qualification(const Identifier &database, const Iden
 	return result;
 }
 
-void TsqlDbo::After(const SQLStatement &statement) {
-	if (statement.type == StatementType::CREATE_STATEMENT) {
-		auto &info = *statement.Cast<CreateStatement>().info;
-		if (info.type == CatalogType::SCHEMA_ENTRY) {
-			auto &schema = info.Cast<CreateSchemaInfo>();
-			if (!schema.IsNested() && schema.SchemaName() == Identifier(DBO)) {
-				known[Database(schema.SchemaCatalog())] = Identifier(DBO);
-			}
-		}
-		return;
-	}
+void TsqlSchemas::After(const SQLStatement &statement) {
 	if (statement.type != StatementType::SET_STATEMENT || statement.Cast<SetStatement>().name != "schema" ||
 	    statement.Cast<SetStatement>().set_type != SetType::SET) {
 		return;

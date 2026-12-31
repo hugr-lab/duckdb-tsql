@@ -33,6 +33,7 @@ jobs:
             echo "::error::description.yml says version '$DESC_VERSION' ref '$DESC_REF', the tag is '$TAG'"
             exit 1
           fi
+          python3 scripts/ci/check_docs_version.py
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
   build:
@@ -96,6 +97,8 @@ jobs:
             INSTALL tsql FROM hugr;
             LOAD tsql FROM hugr;
             ```
+
+            DuckDB's community repository gets a release later: `INSTALL tsql FROM community`.
 
             Or from an archive below: `SELECT platform FROM pragma_platform()` says which one is yours. Unpack it and
             start DuckDB with `-unsigned`, since the file is not signed by DuckDB:

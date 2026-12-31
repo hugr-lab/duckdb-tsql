@@ -15,7 +15,7 @@ FROM OPENQUERY(duckdb, 'QUACK SELECT customer_id, sum(amount) AS total
 The columns get their types from DuckDB. A `VARCHAR` becomes `varchar(max)`; for another length say
 `CAST(name AS varchar(100)) AS name` in the outer list.
 
-From a table a four-part name is enough: `SELECT * INTO dbo.t FROM duckdb.sales.dbo.orders WHERE id < 10`.
+From a table a four-part name is enough: `SELECT * INTO dbo.t FROM duckdb.sales.main.orders WHERE id < 10`.
 
 ## Keep an answer of EXEC ... AT, with parameters
 
@@ -79,13 +79,34 @@ The same source works in a `MERGE`. 100 000 rows of three columns took about a s
 [`tsql_max_request_size`](../reference/settings.md). For more, let DuckDB read SQL Server itself, with the
 [mssql extension](https://hugr-lab.github.io/mssql-extension/).
 
+## All or nothing
+
+Several statements in one text are separate: when the second fails, the first one stays, and a `ROLLBACK` in SQL Server does not reach
+DuckDB. With `ATOMIC` as its first word the text is one transaction:
+
+```sql
+BEGIN TRY
+  EXEC ('ATOMIC QUACK DELETE FROM sales.main.target WHERE id < ?;
+         INSERT INTO sales.main.target FROM sales.main.staging', 10) AT duckdb;
+END TRY
+BEGIN CATCH
+  SELECT ERROR_MESSAGE();   -- DuckDB has undone both
+END CATCH;
+```
+
+- `ATOMIC` stands before T-SQL or before [`QUACK`](../quack.md). Any error, a cancel or a lost connection undoes the text.
+- The text has no `BEGIN`, `COMMIT` or `ROLLBACK` of its own.
+- It writes to one attached database, as every transaction of DuckDB. Files that `COPY` has written and what was sent to other servers
+  stay.
+- If the client has a transaction open already, the text runs inside of it, and an error leaves only `ROLLBACK` for all of it.
+
 ## Write and convert
 
 A value stored without a cast is converted by DuckDB, which rounds where SQL Server cuts. Say it in the statement:
 
 ```sql
-EXEC ('INSERT INTO sales.dbo.t (qty) SELECT CAST(amount AS int) FROM sales.dbo.s') AT duckdb;    -- 12.75 becomes 12
-EXEC ('INSERT INTO sales.dbo.t (qty) SELECT ROUND(amount, 0) FROM sales.dbo.s') AT duckdb;       -- 13
+EXEC ('INSERT INTO sales.main.t (qty) SELECT CAST(amount AS int) FROM sales.main.s') AT duckdb;    -- 12.75 becomes 12
+EXEC ('INSERT INTO sales.main.t (qty) SELECT ROUND(amount, 0) FROM sales.main.s') AT duckdb;       -- 13
 EXEC ('QUACK INSERT INTO sales.main.t (qty) SELECT trunc(amount) FROM sales.main.s') AT duckdb;  -- 12
 ```
 
