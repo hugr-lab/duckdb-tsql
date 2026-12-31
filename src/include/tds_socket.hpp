@@ -56,6 +56,10 @@ public:
 	//! How many milliseconds to wait for something before asking again. TdsDisconnect after Kill or the deadline
 	int NextWait() const;
 	string PeerAddress() const;
+	//! Whether its thread waits for bytes of the client right now. From any thread
+	bool AwaitsClient() const {
+		return awaits_client && !killed;
+	}
 
 private:
 	void Wait(bool for_write);
@@ -63,6 +67,7 @@ private:
 private:
 	handle_t handle;
 	atomic<bool> killed {false};
+	atomic<bool> awaits_client {false};
 	//! Steady-clock milliseconds; 0: none
 	atomic<int64_t> deadline {0};
 };

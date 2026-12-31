@@ -62,6 +62,36 @@ private:
 	set<idx_t> waiting;
 };
 
+//! Clients that get a token, each for as long as a person needs. When all places are taken, the address that has the
+//! most of them gives its first one up, unless the next client's address would then have more itself
+class TdsTokenWaits {
+public:
+	class Place {
+	public:
+		//! Without a place `taken` is false
+		Place(TdsTokenWaits &waits, const string &host, TdsSocket &socket, idx_t places);
+		~Place();
+		Place(const Place &) = delete;
+		Place &operator=(const Place &) = delete;
+
+		bool taken = false;
+
+	private:
+		TdsTokenWaits &waits;
+		TdsSocket &socket;
+	};
+
+private:
+	struct Wait {
+		string host;
+		reference<TdsSocket> socket;
+	};
+
+	mutex lock;
+	//! The first to come first
+	vector<Wait> clients;
+};
+
 //! What a client's connection needs of its door
 struct TdsDoorServices {
 	TdsDoorServices(shared_ptr<TdsReferences> references, shared_ptr<TdsCertificate> certificate, idx_t cores);
@@ -78,8 +108,8 @@ struct TdsDoorServices {
 	TdsSizes sizes;
 	//! Connections that have not signed in yet
 	atomic<idx_t> before_login {0};
-	//! Of them, but not counted there: clients that get a token
-	atomic<idx_t> without_token {0};
+	//! Not counted there
+	TdsTokenWaits token_waits;
 	TdsPasswordChecks password_checks;
 	shared_ptr<TdsDoorMeters> meters;
 
@@ -125,6 +155,13 @@ public:
 		// the socket first: what its thread takes from there is no longer silence
 		return came <= moment && !channel.Socket().HasNews() && silent;
 	}
+	//! From another thread: how long ago the client came that has yet to sign in, 0 while the door is what it waits for
+	int64_t MillisecondsInTheWay() const;
+	//! From another thread: ends a sign-in that has not come to its end. Serve returns soon after
+	void GiveUpLogin();
+	bool GaveUpLogin() const {
+		return gave_up;
+	}
 	//! From another thread, again and again: disconnects a client whose session the platform ended
 	void CheckPlatform();
 
@@ -162,6 +199,9 @@ private:
 	const std::chrono::steady_clock::time_point came = std::chrono::steady_clock::now();
 	//! It has not sent a byte
 	atomic<bool> silent {true};
+	//! Counted in `before_login`
+	atomic<bool> signs_in {true};
+	atomic<bool> gave_up {false};
 	//! The door ends this connection
 	atomic<bool> stopped {false};
 	mutex info_lock;

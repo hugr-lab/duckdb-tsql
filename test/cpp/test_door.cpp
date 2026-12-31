@@ -2464,6 +2464,7 @@ static void TestPlacesBeforeLogin() {
 	Check(is_in, "and gets the place of one that left");
 }
 
+static string DoorLog(Server &server);
 static bool LogSays(Server &server, const string &text);
 
 static void TestAddressShare() {
@@ -2546,12 +2547,95 @@ static void TestDamageBesideAnswer() {
 	Check(is_in, "it leaves its place, though nobody reads the answer");
 }
 
+//! Who says something and then nothing, at each step of a login, keeps nobody out either
+static void TestSlowClients() {
+	using begin_t = std::function<void(Client &)>;
+	const vector<pair<string, begin_t>> beginnings {{"a byte",
+	                                                 [](Client &client) {
+		                                                 client.Send(TdsBytes {0x12});
+	                                                 }},
+	                                                {"a part of TLS",
+	                                                 [](Client &client) {
+		                                                 client.Send(TdsBytes {0x16, 3, 1, 2, 0, 1});
+	                                                 }},
+	                                                {"PRELOGIN and TLS", [](Client &client) {
+		                                                 client.StartTls(false, true);
+	                                                 }}};
+	for (const string places : {"tsql_max_logins = 3", "tsql_max_connections = 3"}) {
+		for (auto &beginning : beginnings) {
+			const auto what = beginning.first + ", " + places;
+			Server server("SET GLOBAL tsql_login_timeout = 120; SET GLOBAL " + places +
+			              "; CALL enable_logging(level := 'warning')");
+			vector<unique_ptr<Client>> slow;
+			for (idx_t i = 0; i < 3; i++) {
+				slow.push_back(make_uniq<Client>(server.port));
+				beginning.second(*slow.back());
+			}
+			std::this_thread::sleep_for(std::chrono::milliseconds(300));
+			Client next(server.port);
+			auto time = Seconds([&] {
+				try {
+					Check(next.SignIn().login_ack, "a login beside slow clients: " + what);
+				} catch (std::exception &ex) {
+					Check(false, "no login beside slow clients: " + what + ": " + ex.what());
+				}
+			});
+			Check(time < 40, "long before the end of their time: " + what + " " + to_string(time));
+			// not only because it waits for an answer in vain
+			time = Seconds([&] { Check(HangsUp(*slow[0]), "the first one hangs up: " + what); });
+			Check(time < 10, "the first one went: " + what);
+			Check(LogSays(server, "made room for another client"), "the log says why");
+			Check(next.Batch("SELECT 1::INTEGER AS x").rows == 1, "who has signed in stays");
+		}
+	}
+	// nobody waits: nobody has to go
+	Server calm("SET GLOBAL tsql_login_timeout = 120; SET GLOBAL tsql_max_logins = 2; "
+	            "CALL enable_logging(level := 'warning')");
+	Client one(calm.port);
+	one.StartTls(false, true);
+	Client two(calm.port);
+	two.StartTls(false, true);
+	std::this_thread::sleep_for(std::chrono::milliseconds(3000));
+	Check(!StringUtil::Contains(DoorLog(calm), "made room"), "a slow client that is in nobody's way");
+}
+
+//! When all places for clients that get a token are taken, the address with the most gives one up
+static void TestTokenPlaces() {
+	Server server;
+	TdsTokenWaits waits;
+	vector<unique_ptr<TdsSocket>> sockets;
+	vector<unique_ptr<TdsTokenWaits::Place>> places;
+	auto takes = [&](const string &host) {
+		sockets.push_back(Dial(server.port));
+		places.push_back(make_uniq<TdsTokenWaits::Place>(waits, host, *sockets.back(), 4));
+		return places.back()->taken;
+	};
+	auto killed = [&](idx_t i) {
+		try {
+			sockets[i]->NextWait();
+			return false;
+		} catch (TdsDisconnect &) {
+			return true;
+		}
+	};
+	Check(takes("fe80::1") && takes("a") && takes("a") && takes("a"), "there are places");
+	Check(!takes("a") && !killed(1), "one more of the same address is refused");
+	Check(takes("b") && killed(1) && !killed(0) && !killed(2), "another takes the place of the first of them");
+	Check(!takes("b"), "who would have as many as it is refused");
+	Check(takes("c") && killed(2), "until everybody has one");
+	Check(!takes("d") && !killed(3), "then nobody gives one up");
+	places[0].reset();
+	Check(takes("d"), "a place that is free again");
+}
+
 static void TestStrangers() {
 	TestPasswordOfNobody();
 	TestAddressShare();
 	TestKeyUpdates();
 	TestSilentClients();
 	TestPlacesBeforeLogin();
+	TestSlowClients();
+	TestTokenPlaces();
 	TestDamageBesideAnswer();
 }
 

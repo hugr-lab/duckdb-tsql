@@ -258,17 +258,18 @@ void TdsConnection::FetchToken(TdsLogin &login, const string &refusal, const str
 		Refuse(18456, refusal, who + "the platform names no source of tokens: " + why);
 	}
 	struct Waiting {
-		explicit Waiting(TdsDoorServices &services_p) : services(services_p), allowed(++services.without_token) {
-			services.before_login--;
+		explicit Waiting(TdsConnection &connection_p) : connection(connection_p) {
+			connection.signs_in = false;
+			connection.services.before_login--;
 		}
 		~Waiting() {
-			services.before_login++;
-			services.without_token--;
+			connection.services.before_login++;
+			connection.signs_in = true;
 		}
-		TdsDoorServices &services;
-		const idx_t allowed;
-	} waiting(services);
-	if (waiting.allowed > services.max_without_token) {
+		TdsConnection &connection;
+	} waiting(*this);
+	TdsTokenWaits::Place place(services.token_waits, address, channel.Socket(), services.max_without_token);
+	if (!place.taken) {
 		Refuse(TdsError::BUSY, TdsError::BUSY_TEXT, who + "too many clients that get a token");
 	}
 	TdsWriter info;
@@ -278,6 +279,41 @@ void TdsConnection::FetchToken(TdsLogin &login, const string &refusal, const str
 	auto message = ReadLoginMessage(TdsPacketType::FEDERATED_TOKEN, MAX_LOGIN);
 	login.token = TdsLogin::ParseToken(message);
 	OPENSSL_cleanse(message.data(), message.size());
+}
+
+TdsTokenWaits::Place::Place(TdsTokenWaits &waits_p, const string &host, TdsSocket &socket_p, idx_t places)
+    : waits(waits_p), socket(socket_p) {
+	lock_guard<mutex> guard(waits.lock);
+	auto &clients = waits.clients;
+	if (clients.size() >= places) {
+		unordered_map<string, idx_t> by_host;
+		for (auto &client : clients) {
+			by_host[client.host]++;
+		}
+		idx_t most = 0;
+		for (idx_t i = 1; i < clients.size(); i++) {
+			if (by_host[clients[i].host] > by_host[clients[most].host]) {
+				most = i;
+			}
+		}
+		if (clients.empty() || by_host[clients[most].host] <= by_host[host] + 1) {
+			return;
+		}
+		clients[most].socket.get().Kill();
+		clients.erase_at(most);
+	}
+	clients.push_back({host, socket});
+	taken = true;
+}
+
+TdsTokenWaits::Place::~Place() {
+	lock_guard<mutex> guard(waits.lock);
+	for (idx_t i = 0; i < waits.clients.size(); i++) {
+		if (&waits.clients[i].socket.get() == &socket) {
+			waits.clients.erase_at(i);
+			return;
+		}
+	}
 }
 
 bool TdsConnection::CheckPassword(const TdsLogin &login) {
@@ -492,6 +528,7 @@ void TdsConnection::Serve() {
 		SignIn();
 		login_charge.Set(0);
 		signed_in = true;
+		signs_in = false;
 		services.before_login--;
 		ReadRequests();
 	} catch (TdsDisconnect &ex) {
@@ -540,6 +577,18 @@ void TdsConnection::CheckPlatform() {
 void TdsConnection::Kill() {
 	stopped = true;
 	lane_context.dead = true;
+	channel.Socket().Kill();
+}
+
+int64_t TdsConnection::MillisecondsInTheWay() const {
+	if (!signs_in || gave_up || !channel.Socket().AwaitsClient()) {
+		return 0;
+	}
+	return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - came).count();
+}
+
+void TdsConnection::GiveUpLogin() {
+	gave_up = true;
 	channel.Socket().Kill();
 }
 

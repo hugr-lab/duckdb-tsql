@@ -39,6 +39,8 @@ const char *const CERTIFICATE_REFRESH_SETTING = "tsql_certificate_refresh";
 const char *const MAX_REQUEST_SETTING = "tsql_max_request_size";
 //! How soon it looks again whether there is a place for a client to sign in
 constexpr idx_t BUSY_MILLISECONDS = 5;
+//! How long a client that signs in may keep others waiting once all places are taken
+constexpr int64_t PATIENCE_MILLISECONDS = 2000;
 //! How often a door looks whether it should stop
 constexpr idx_t ACCEPT_MILLISECONDS = 200;
 
@@ -153,8 +155,14 @@ private:
 			RemoveLeft();
 			CheckPlatform();
 			try {
-				if (services.before_login >= max_logins && !(listener->HasNext() && MakeRoom())) {
-					// the next ones wait in the listener's queue: a pool that opens again is no attack
+				const bool no_place = services.before_login >= max_logins;
+				const bool is_full = clients.size() >= max_connections && services.before_login > 0;
+				if ((no_place || is_full) && !(listener->HasNext() && MakeRoom())) {
+					// the next ones wait in the listener's queue: a pool that opens again is no attack, and who signs
+					// in may yet fail
+					if (listener->HasNext()) {
+						EndSlowestLogin();
+					}
 					std::this_thread::sleep_for(std::chrono::milliseconds(BUSY_MILLISECONDS));
 					continue;
 				}
@@ -241,6 +249,29 @@ private:
 			return true;
 		}
 		return false;
+	}
+
+	//! When nobody is silent: the oldest of those that have had time to sign in and that the door waits for. One at a
+	//! time, and without waiting for its thread, which may just have gone on to the platform
+	void EndSlowestLogin() {
+		optional_ptr<TdsConnection> slowest;
+		// in the order they came: of two that came together the first
+		auto longest = PATIENCE_MILLISECONDS - 1;
+		for (auto &client : clients) {
+			auto &connection = *client->connection;
+			if (connection.GaveUpLogin() && !client->left) {
+				return;
+			}
+			const auto time = connection.MillisecondsInTheWay();
+			if (time > longest) {
+				longest = time;
+				slowest = connection;
+			}
+		}
+		if (slowest) {
+			slowest->GiveUpLogin();
+			services.Log(slowest->Address(), "took long to sign in and made room for another client");
+		}
 	}
 
 	//! Whether one more client of the address may sign in

@@ -97,7 +97,8 @@ Mux does not know DuckDB and Request does not know SMP, so a front (docs/design.
   accepted: others would make a known login take another time than an unknown one. An unknown login costs the same work as a known one.
 - At most `tsql_max_logins` connections (100) may be before their login: the next ones wait in the listener's queue. When these places or those of
   `tsql_max_connections` are taken, the one that has sent nothing for the longest time makes room (a client begins at once, so not one that came
-  within the last 0.2 s). `tsql_max_logins_per_address` limits the clients of one address that sign in at once, those that get a token among them.
+  within the last 0.2 s). When nobody is silent and another client asks, the one goes that came first, has had two seconds and is waited for by
+  the door: a byte must not be enough to keep a place. Who waits for its password to be checked, or gets a token, is not in the way. `tsql_max_logins_per_address` limits the clients of one address that sign in at once, those that get a token among them.
   It is off (0) by default: a linked server opens many connections from one address, and behind a proxy all clients have one.
 - What TLS answers by itself waits for the next answer; a client that makes it more than a packet is sent away.
 - At most 4 passwords are checked at once, and fewer than there are cores, but one at least; a client that has left loses its turn. A

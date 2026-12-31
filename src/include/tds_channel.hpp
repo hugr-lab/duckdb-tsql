@@ -59,6 +59,9 @@ public:
 	TdsSocket &Socket() {
 		return *socket;
 	}
+	const TdsSocket &Socket() const {
+		return *socket;
+	}
 	//! TDS 8 starts with a TLS record instead of PRELOGIN
 	bool StartsWithTls();
 	void AcceptTls(TdsTlsContext &context, bool inside_prelogin);

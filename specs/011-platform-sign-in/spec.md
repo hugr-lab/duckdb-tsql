@@ -99,7 +99,8 @@ class TdsPlatformSession {
 - `tsql_login_timeout` bounds the time a client keeps the door waiting. A person who types a password and a second factor needs longer than its 15 s, so
   the wait for FEDAUTH_TOKEN has a setting of its own, `tsql_token_timeout`. The default is 300 s. Those
   who wait do not take the places of others that sign in, and are at most `tsql_max_token_waits`, by default
-  half of `tsql_max_connections`; the next one gets `BUSY`.
+  half of `tsql_max_connections`. When these places are taken, the address that has the most of them gives up its first, if it still has
+  at least as many as the next client's address then: one machine cannot keep the others from signing in. Otherwise the next one gets `BUSY`.
 - A connection outlives its token: TDS cannot bring a new one. What ends it is the platform (`Ended`).
 
 ### MARS: one sign-in, one session
