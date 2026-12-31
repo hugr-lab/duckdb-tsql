@@ -1,5 +1,6 @@
 #include "tsql_statement.hpp"
 #include "tds_session.hpp"
+#include "tsql_depth.hpp"
 #include "tsql_dialect.hpp"
 #include "tsql_variables.hpp"
 
@@ -123,7 +124,8 @@ public:
 	}
 
 	vector<GrammarChange> GetChanges() const override {
-		vector<GrammarChange> changes;
+		// for the texts that DuckDB reads itself, such as that of query('...')
+		auto changes = TsqlDepthChanges();
 		changes.push_back(GrammarChange::AddRule("TsqlArgument <- TypeFuncName NamedParameterAssignment Expression"));
 		changes.push_back(GrammarChange::AddRule("TsqlStatement <- 'TSQL' StringLiteral Parens(List(TsqlArgument))?",
 		                                         StartStatement));
@@ -157,6 +159,13 @@ public:
 };
 
 } // namespace
+
+bool TsqlGrammarIsInUse(ClientContext &context) {
+	auto &config = ClientConfig::GetConfig(context);
+	return !config.current_dialect &&
+	       std::any_of(config.active_grammar_extensions.begin(), config.active_grammar_extensions.end(),
+	                   [](const string &name) { return StringUtil::CIEquals(name, GRAMMAR_NAME); });
+}
 
 string TsqlStatementOf(const string &text) {
 	const string word = "$tsql";

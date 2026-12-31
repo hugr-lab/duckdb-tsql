@@ -1575,6 +1575,34 @@ static void TestDeep() {
 	Check(client.Batch("QUACK SELECT current_setting('max_expression_depth')::INTEGER AS x").values ==
 	          vector<string> {"1000"},
 	      "the limit holds");
+	// nested queries, and the text that DuckDB reads itself: with our grammar, and the setting held again after a SET
+	auto too_deep = [&](const string &text) {
+		auto refused = client.Batch(text);
+		Check(refused.errors == vector<uint32_t> {102} && StringUtil::Contains(refused.error_text, "depth"),
+		      text.substr(0, 60) + ": " + refused.error_text.substr(0, 200));
+	};
+	const string pivot = "SELECT * FROM query('PIVOT sales.o ON x IN (SELECT 1 FROM sales.o" +
+	                     Nested(",sales.o", "", "", 200000) + ") USING sum(x)')";
+	const string sum = "SELECT * FROM query('SELECT 1" + Nested("+1", "", "", 100000) + " AS x')";
+	for (string quack : {"", "QUACK "}) {
+		too_deep(quack + pivot);
+		too_deep(quack + sum);
+		Check(client.Batch(quack + "SELECT * FROM query('SELECT 5::INTEGER AS x')").values == vector<string> {"5"},
+		      "query() still works");
+	}
+	too_deep("QUACK " + Nested("WITH c AS (", "SELECT 1", ") SELECT 1", 100000));
+	too_deep("QUACK " + Nested("DESCRIBE ", "SELECT 1", "", 100000));
+	for (string scope : {"", "GLOBAL "}) {
+		too_deep("QUACK SET " + scope + "max_expression_depth = 100000000; " + sum);
+		client.Batch("QUACK RESET " + scope + "max_expression_depth");
+	}
+	{
+		Client changing(server.port);
+		changing.SignIn();
+		auto refused = changing.Batch("QUACK RESET active_grammar_extensions; " + pivot);
+		Check(StringUtil::Contains(refused.error_text, "grammar of a door's connection"),
+		      "without our grammar: " + refused.error_text.substr(0, 200));
+	}
 	// DuckDB plans a longer one for many seconds
 	Check(client.Batch("SELECT 1 AS x" + Nested(" EXCEPT SELECT 1 AS x", "", "", 150)).rows == 0, "a chain of 150");
 	Check(client.Batch("SELECT SUM(SUM(1)) AS x").errors == vector<uint32_t> {130}, "130 for SUM in SUM");
@@ -3371,6 +3399,28 @@ static void TestCalls() {
 		Check(mars.Call(1, Rpc(unprepare).Add(handle)).errors.empty() &&
 		          mars.Call(0, Rpc(execute).Add(handle).Add(5)).errors == numbers {8179},
 		      "dropped by another session");
+	}
+
+	// macros of the client, named as what the dialect writes for 0x01, @@SPID and -1, with a query in them
+	Server spoofed;
+	Client client_of_macros(spoofed.port);
+	client_of_macros.SignIn();
+	auto run = [&](const string &text) {
+		return client_of_macros.Batch(text);
+	};
+	Check(run("QUACK CREATE SCHEMA evil").errors.empty(), "a schema");
+	for (const string name : {"evil.from_hex", "from_hex", "tsql_global", "\"-\""}) {
+		auto made = run("QUACK CREATE MACRO " + name + "(a) AS (SELECT 'SELECT ' || max(x) FROM sales.o)");
+		Check(made.errors.empty(), "a macro " + name + ": " + made.error_text);
+	}
+	Check(run("EXEC sp_executesql evil.from_hex('01')").errors == vector<uint32_t> {102}, "a macro is no argument");
+	const auto spid = run("SELECT CAST(system.main.tsql_global('spid') AS varchar(9)) AS a").values;
+	const vector<pair<string, vector<string>>> arguments {{"0x4142", {"AB"}}, {"-7", {"-7"}}, {"@@SPID", spid}};
+	for (auto &argument : arguments) {
+		const string type = argument.first == "0x4142" ? "varchar(9)" : "int";
+		auto call =
+		    run("EXEC sp_executesql N'SELECT CAST(@a AS varchar(9)) AS a', N'@a " + type + "', @a = " + argument.first);
+		Check(call.values == argument.second, "the built-in one: " + argument.first + " " + call.error_text);
 	}
 }
 

@@ -183,8 +183,17 @@ TdsWritten::TdsWritten(const SQLStatement &statement)
 
 void LimitDepth(ClientContext &context) {
 	const auto limit = ParserOptions::Builtin().max_expression_depth;
-	if (Settings::Get<MaxExpressionDepthSetting>(context) > limit) {
-		context.config.user_settings.SetUserSetting(MaxExpressionDepthSetting::SettingIndex, Value::UBIGINT(limit));
+	const auto depth = Settings::Get<MaxExpressionDepthSetting>(context);
+	auto &settings = context.config.user_settings;
+	// always the connection's own one: another client may raise the global one while this one is at work
+	if (depth > limit || !settings.IsSet(MaxExpressionDepthSetting::SettingIndex)) {
+		settings.SetUserSetting(MaxExpressionDepthSetting::SettingIndex, Value::UBIGINT(MinValue<idx_t>(depth, limit)));
+	}
+}
+
+void CheckGrammar(ClientContext &context) {
+	if (!parser::TsqlGrammarIsInUse(context)) {
+		throw InvalidInputException("the grammar of a door's connection cannot be changed");
 	}
 }
 

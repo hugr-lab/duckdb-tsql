@@ -93,6 +93,7 @@ private:
 class TdsWorker::Running {
 public:
 	Running(TdsWorker &worker_p, Connection &connection) : worker(worker_p) {
+		CheckGrammar(*connection.context);
 		lock_guard<mutex> guard(worker.lock);
 		worker.running = connection;
 	}

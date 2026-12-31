@@ -1,29 +1,24 @@
 #pragma once
 
-#include "duckdb/parser/peg/dialect_extension.hpp"
+#include "duckdb/parser/grammar_change.hpp"
 
 namespace duckdb {
 
-class ParsedGrammar;
+struct CompiledGrammar;
 
 namespace tsql {
 namespace parser {
 
 //! DuckDB's grammar counts how deep an expression is, and refuses above max_expression_depth. A chain of tables, joins
-//! or set operations is as deep a tree and is not counted: DuckDB notices it as it binds, after walks of ours, and
-//! destroys the tree by recursion too. Counted here before the tree is made, with the same limit and the same error
+//! or set operations, and a query inside of another, are as deep a tree and are not counted: DuckDB notices it as it
+//! binds, after walks of ours, and copies and destroys the tree by recursion too. Counted here before the tree is made,
+//! with the same limit and the same error
 void TsqlCountChains(ParsedGrammar &grammar);
+//! The same for a grammar extension of DuckDB's
+vector<GrammarChange> TsqlDepthChanges();
 
 //! DuckDB's own grammar for QUACK, with its chains counted
-class TsqlQuackDialect : public DialectExtension {
-public:
-	static constexpr const char *NAME = "tsql_quack";
-
-	TsqlQuackDialect() : DialectExtension(NAME) {
-	}
-
-	void ApplyGrammarChanges(GrammarChangesInput &input) override;
-};
+const shared_ptr<CompiledGrammar> &TsqlQuackGrammar();
 
 } // namespace parser
 } // namespace tsql
