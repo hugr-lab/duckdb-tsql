@@ -173,6 +173,20 @@ int TdsSocket::NextWait() const {
 }
 
 void TdsSocket::Wait(bool for_write) {
+	struct Awaits {
+		Awaits(atomic<bool> &flag_p, bool reads_p) : flag(flag_p), reads(reads_p) {
+			if (reads) {
+				flag = true;
+			}
+		}
+		~Awaits() {
+			if (reads) {
+				flag = false;
+			}
+		}
+		atomic<bool> &flag;
+		const bool reads;
+	} awaits(awaits_client, !for_write);
 	while (true) {
 		auto milliseconds = NextWait();
 		pollfd descriptor {};

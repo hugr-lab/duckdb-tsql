@@ -45,9 +45,11 @@ SELECT * FROM OPENQUERY(srv, 'QUACK SELECT ti, count(*) AS c FROM push.main.t1 G
 - **DuckDB's built-in grammar, without those of extensions.** So `TSQL` and what other extensions add is a syntax error in it, as
   it is in a T-SQL text. The connection's settings that a parser takes (`integer_division`, `preserve_identifier_case`,
   `max_expression_depth`, `regex_match_operator_semantics`) hold; on a door `max_expression_depth` is at most DuckDB's default.
-- A chain of tables, joins or set operations counts in `max_expression_depth`, here and in T-SQL. DuckDB notices one only as it
-  binds, and destroys its tree by recursion: some hundred thousand links take the process. `UNION`s of one kind stand side by side
-  and are no chain. A text inside of a function, as in `query('...')`, is read by DuckDB itself and not counted.
+- A chain of tables, joins or set operations, and queries inside of one another, count in `max_expression_depth`, here and in
+  T-SQL. DuckDB notices one only as it binds, and copies and destroys its tree by recursion.
+  `UNION`s of one kind stand side by side and are no chain. The text of `query('...')` DuckDB reads itself, with the
+  grammar of the connection: the extension that brings `TSQL` to every connection counts there too, and a door's
+  connection keeps this grammar.
 - An error's position is that in the whole text, the word included.
 
 ### Parameters

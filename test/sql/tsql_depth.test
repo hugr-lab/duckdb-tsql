@@ -62,6 +62,42 @@ SELECT tsql_transpile('SELECT 1 AS a FROM (SELECT 1 AS a FROM t' || repeat(',t',
 ----
 Max expression depth limit of 1000 exceeded
 
+# a query inside of another, whatever holds it
+statement error
+SELECT tsql_transpile('QUACK ' || repeat('DESCRIBE ', 1100) || 'SELECT 1')
+----
+Max expression depth limit of 1000 exceeded
+
+foreach quack QUACK_ EMPTY
+
+statement error
+SELECT tsql_transpile(replace(replace('{quack}', '_', ' '), 'EMPTY', '') || repeat('WITH c AS (', 1100) || 'SELECT 1 AS a' || repeat(') SELECT 1 AS a', 1100))
+----
+Max expression depth limit of 1000 exceeded
+
+endloop
+
+# DuckDB copies these while it reads them
+foreach holder CREATE_INDEX_i_ON_t((QUERY)) PIVOT_t_ON_a_IN_(QUERY)_USING_sum(a) WITH_RECURSIVE_c(x)_USING_KEY_(x)_AS_(QUERY_UNION_SELECT_1)_SELECT_1 PREPARE_p_AS_QUERY SET_VARIABLE_v_=_(QUERY)
+
+statement error
+SELECT tsql_transpile('QUACK ' || replace(replace('{holder}', '_', ' '), 'QUERY', 'SELECT 1 FROM t' || repeat(',t', 20000)))
+----
+Max expression depth limit of 1000 exceeded
+
+endloop
+
+# the texts that DuckDB reads itself
+statement error
+SELECT * FROM query('PIVOT t ON a IN (SELECT 1 FROM t' || repeat(',t', 200000) || ') USING sum(a)')
+----
+Max expression depth limit of 1000 exceeded
+
+query I
+SELECT * FROM query('SELECT t.a FROM t, t AS u WHERE t.a = u.a')
+----
+1
+
 # side by side they do not
 statement ok
 SELECT tsql_transpile('SELECT 1 AS a FROM t' || repeat(',t', 600) || ' EXCEPT SELECT 1 AS a FROM t' || repeat(',t', 600))

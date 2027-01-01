@@ -1575,6 +1575,34 @@ static void TestDeep() {
 	Check(client.Batch("QUACK SELECT current_setting('max_expression_depth')::INTEGER AS x").values ==
 	          vector<string> {"1000"},
 	      "the limit holds");
+	// nested queries, and the text that DuckDB reads itself: with our grammar, and the setting held again after a SET
+	auto too_deep = [&](const string &text) {
+		auto refused = client.Batch(text);
+		Check(refused.errors == vector<uint32_t> {102} && StringUtil::Contains(refused.error_text, "depth"),
+		      text.substr(0, 60) + ": " + refused.error_text.substr(0, 200));
+	};
+	const string pivot = "SELECT * FROM query('PIVOT sales.o ON x IN (SELECT 1 FROM sales.o" +
+	                     Nested(",sales.o", "", "", 200000) + ") USING sum(x)')";
+	const string sum = "SELECT * FROM query('SELECT 1" + Nested("+1", "", "", 100000) + " AS x')";
+	for (string quack : {"", "QUACK "}) {
+		too_deep(quack + pivot);
+		too_deep(quack + sum);
+		Check(client.Batch(quack + "SELECT * FROM query('SELECT 5::INTEGER AS x')").values == vector<string> {"5"},
+		      "query() still works");
+	}
+	too_deep("QUACK " + Nested("WITH c AS (", "SELECT 1", ") SELECT 1", 100000));
+	too_deep("QUACK " + Nested("DESCRIBE ", "SELECT 1", "", 100000));
+	for (string scope : {"", "GLOBAL "}) {
+		too_deep("QUACK SET " + scope + "max_expression_depth = 100000000; " + sum);
+		client.Batch("QUACK RESET " + scope + "max_expression_depth");
+	}
+	{
+		Client changing(server.port);
+		changing.SignIn();
+		auto refused = changing.Batch("QUACK RESET active_grammar_extensions; " + pivot);
+		Check(StringUtil::Contains(refused.error_text, "grammar of a door's connection"),
+		      "without our grammar: " + refused.error_text.substr(0, 200));
+	}
 	// DuckDB plans a longer one for many seconds
 	Check(client.Batch("SELECT 1 AS x" + Nested(" EXCEPT SELECT 1 AS x", "", "", 150)).rows == 0, "a chain of 150");
 	Check(client.Batch("SELECT SUM(SUM(1)) AS x").errors == vector<uint32_t> {130}, "130 for SUM in SUM");
@@ -2436,6 +2464,7 @@ static void TestPlacesBeforeLogin() {
 	Check(is_in, "and gets the place of one that left");
 }
 
+static string DoorLog(Server &server);
 static bool LogSays(Server &server, const string &text);
 
 static void TestAddressShare() {
@@ -2518,12 +2547,104 @@ static void TestDamageBesideAnswer() {
 	Check(is_in, "it leaves its place, though nobody reads the answer");
 }
 
+//! A slow client at each step of a login makes room too
+static void TestSlowClients() {
+	using begin_t = std::function<void(Client &)>;
+	const vector<pair<string, begin_t>> beginnings {{"a byte",
+	                                                 [](Client &client) {
+		                                                 client.Send(TdsBytes {0x12});
+	                                                 }},
+	                                                {"a part of TLS",
+	                                                 [](Client &client) {
+		                                                 client.Send(TdsBytes {0x16, 3, 1, 2, 0, 1});
+	                                                 }},
+	                                                {"PRELOGIN and TLS", [](Client &client) {
+		                                                 client.StartTls(false, true);
+	                                                 }}};
+	for (const string places : {"tsql_max_logins = 3", "tsql_max_connections = 3"}) {
+		for (auto &beginning : beginnings) {
+			const auto what = beginning.first + ", " + places;
+			Server server("SET GLOBAL tsql_login_timeout = 120; SET GLOBAL " + places +
+			              "; CALL enable_logging(level := 'warning')");
+			vector<unique_ptr<Client>> slow;
+			for (idx_t i = 0; i < 3; i++) {
+				slow.push_back(make_uniq<Client>(server.port));
+				beginning.second(*slow.back());
+			}
+			std::this_thread::sleep_for(std::chrono::milliseconds(300));
+			Client next(server.port);
+			auto time = Seconds([&] {
+				try {
+					Check(next.SignIn().login_ack, "a login beside slow clients: " + what);
+				} catch (std::exception &ex) {
+					Check(false, "no login beside slow clients: " + what + ": " + ex.what());
+				}
+			});
+			Check(time < 40, "long before the end of their time: " + what + " " + to_string(time));
+			// not only because it waits for an answer in vain
+			time = Seconds([&] { Check(HangsUp(*slow[0]), "the first one hangs up: " + what); });
+			Check(time < 10, "the first one went: " + what);
+			Check(LogSays(server, "made room for another client"), "the log says why");
+			Check(next.Batch("SELECT 1::INTEGER AS x").rows == 1, "who has signed in stays");
+		}
+	}
+	// nobody waits: nobody has to go
+	Server calm("SET GLOBAL tsql_login_timeout = 120; SET GLOBAL tsql_max_logins = 2; "
+	            "CALL enable_logging(level := 'warning')");
+	Client one(calm.port);
+	one.StartTls(false, true);
+	Client two(calm.port);
+	two.StartTls(false, true);
+	std::this_thread::sleep_for(std::chrono::milliseconds(3000));
+	Check(!StringUtil::Contains(DoorLog(calm), "made room"), "a slow client that is in nobody's way");
+	// 0: it may take all of its time
+	Server patient("SET GLOBAL tsql_login_timeout = 120; SET GLOBAL tsql_max_logins = 1; "
+	               "SET GLOBAL tsql_login_grace = 0; CALL enable_logging(level := 'warning')");
+	Client first(patient.port);
+	first.StartTls(false, true);
+	Client second(patient.port);
+	second.Send(TdsBytes {0x12});
+	std::this_thread::sleep_for(std::chrono::milliseconds(3000));
+	Check(!StringUtil::Contains(DoorLog(patient), "made room"), "without a grace nobody has to go");
+}
+
+//! When all places for clients that get a token are taken, the address with the most gives one up
+static void TestTokenPlaces() {
+	Server server;
+	TdsTokenWaits waits;
+	vector<unique_ptr<TdsSocket>> sockets;
+	vector<unique_ptr<TdsTokenWaits::Place>> places;
+	auto takes = [&](const string &host) {
+		sockets.push_back(Dial(server.port));
+		places.push_back(make_uniq<TdsTokenWaits::Place>(waits, host, *sockets.back(), 4));
+		return places.back()->taken;
+	};
+	auto killed = [&](idx_t i) {
+		try {
+			sockets[i]->NextWait();
+			return false;
+		} catch (TdsDisconnect &) {
+			return true;
+		}
+	};
+	Check(takes("fe80::1") && takes("a") && takes("a") && takes("a"), "there are places");
+	Check(!takes("a") && !killed(1), "one more of the same address is refused");
+	Check(takes("b") && killed(1) && !killed(0) && !killed(2), "another takes the place of the first of them");
+	Check(!takes("b"), "who would have as many as it is refused");
+	Check(takes("c") && killed(2), "until everybody has one");
+	Check(!takes("d") && !killed(3), "then nobody gives one up");
+	places[0].reset();
+	Check(takes("d"), "a place that is free again");
+}
+
 static void TestStrangers() {
 	TestPasswordOfNobody();
 	TestAddressShare();
 	TestKeyUpdates();
 	TestSilentClients();
 	TestPlacesBeforeLogin();
+	TestSlowClients();
+	TestTokenPlaces();
 	TestDamageBesideAnswer();
 }
 
@@ -3371,6 +3492,28 @@ static void TestCalls() {
 		Check(mars.Call(1, Rpc(unprepare).Add(handle)).errors.empty() &&
 		          mars.Call(0, Rpc(execute).Add(handle).Add(5)).errors == numbers {8179},
 		      "dropped by another session");
+	}
+
+	// what the dialect writes for 0x01, @@SPID and -1 is the built-in function, whatever else has its name
+	Server spoofed;
+	Client client_of_macros(spoofed.port);
+	client_of_macros.SignIn();
+	auto run = [&](const string &text) {
+		return client_of_macros.Batch(text);
+	};
+	Check(run("QUACK CREATE SCHEMA evil").errors.empty(), "a schema");
+	for (const string name : {"evil.from_hex", "from_hex", "tsql_global", "\"-\""}) {
+		auto made = run("QUACK CREATE MACRO " + name + "(a) AS (SELECT 'SELECT ' || max(x) FROM sales.o)");
+		Check(made.errors.empty(), "a macro " + name + ": " + made.error_text);
+	}
+	Check(run("EXEC sp_executesql evil.from_hex('01')").errors == vector<uint32_t> {102}, "a macro is no argument");
+	const auto spid = run("SELECT CAST(system.main.tsql_global('spid') AS varchar(9)) AS a").values;
+	const vector<pair<string, vector<string>>> arguments {{"0x4142", {"AB"}}, {"-7", {"-7"}}, {"@@SPID", spid}};
+	for (auto &argument : arguments) {
+		const string type = argument.first == "0x4142" ? "varchar(9)" : "int";
+		auto call =
+		    run("EXEC sp_executesql N'SELECT CAST(@a AS varchar(9)) AS a', N'@a " + type + "', @a = " + argument.first);
+		Check(call.values == argument.second, "the built-in one: " + argument.first + " " + call.error_text);
 	}
 }
 

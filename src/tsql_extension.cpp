@@ -170,7 +170,6 @@ void Register(ExtensionLoader &loader) {
 	DialectExtension::Register(
 	    config, make_shared_ptr<parser::TsqlDialect>(parser::TsqlDialect::NAME_QUOTED_IDENTIFIER_OFF, false));
 	DialectExtension::Register(config, make_shared_ptr<parser::TsqlDeclarationsDialect>());
-	DialectExtension::Register(config, make_shared_ptr<parser::TsqlQuackDialect>());
 
 	parser::RegisterTsqlStatement(loader);
 

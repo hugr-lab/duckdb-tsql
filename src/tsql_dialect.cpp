@@ -784,7 +784,8 @@ bool IsArgument(const ParsedExpression &expr) {
 		auto &function = expr.Cast<FunctionExpression>();
 		auto &arguments = function.GetArguments();
 		auto &name = function.FunctionName();
-		return arguments.size() == 1 &&
+		// one of a schema is a client's own. The door names the others as the built-in ones (CallOf)
+		return arguments.size() == 1 && function.GetQualifiedName().Schema().empty() &&
 		       arguments[0].GetExpression().GetExpressionClass() == ExpressionClass::CONSTANT &&
 		       (name == "from_hex" || (function.IsOperator() && name == "-")); // 0x1F, -1
 	}
@@ -1398,7 +1399,7 @@ QualifiedName TsqlTableName(ClientContext &context, const string &written) {
 //! The door counts transactions and tells the client of them by the dialect's own statements
 static vector<unique_ptr<SQLStatement>> ReadQuack(ClientContext &context, const string &text) {
 	vector<unique_ptr<SQLStatement>> result;
-	for (auto &statement : TsqlParseQuack(context, Compiled(context, TsqlQuackDialect::NAME), text)) {
+	for (auto &statement : TsqlParseQuack(context, TsqlQuackGrammar(), text)) {
 		Flatten(std::move(statement), result);
 	}
 	for (auto &statement : result) {

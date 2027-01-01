@@ -10,6 +10,7 @@
 #include "duckdb/parser/expression/cast_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
+#include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/parser/statement/call_statement.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
@@ -443,6 +444,15 @@ vector<Value> TdsWorker::CallForOutput(const TdsCall &call, TdsAnswer &answer) {
 	return result;
 }
 
+//! Its functions are the built-in ones
+static void NameBuiltIn(ParsedExpression &expr) {
+	if (expr.GetExpressionClass() == ExpressionClass::FUNCTION) {
+		auto &name = expr.Cast<FunctionExpression>().GetQualifiedNameMutable();
+		name = QualifiedName(Identifier(SYSTEM_CATALOG), Identifier(DEFAULT_SCHEMA), name.Name());
+	}
+	ParsedExpressionIterator::EnumerateChildren(expr, [](ParsedExpression &child) { NameBuiltIn(child); });
+}
+
 TdsCall TdsWorker::CallOf(CallStatement &statement, const TdsValues &values, TdsAnswer &answer) {
 	auto &function = statement.function->Cast<FunctionExpression>();
 	TdsCall result;
@@ -455,12 +465,14 @@ TdsCall TdsWorker::CallOf(CallStatement &statement, const TdsValues &values, Tds
 	if (arguments.empty()) {
 		return result;
 	}
-	// constants and variables: DuckDB knows their values
+	// constants and variables: DuckDB knows their values. The dialect writes 0x01 and @@SPID as calls: of the built-in
+	// functions, whatever else has their names
 	auto node = make_uniq<SelectNode>();
 	node->from_table = make_uniq<EmptyTableRef>();
 	for (auto &argument : arguments) {
 		result.arguments.emplace_back();
 		result.arguments.back().name = argument.GetName().GetIdentifierName();
+		NameBuiltIn(*argument.GetExpressionMutable());
 		node->select_list.push_back(std::move(argument.GetExpressionMutable()));
 	}
 	auto select = make_uniq<SelectStatement>();
