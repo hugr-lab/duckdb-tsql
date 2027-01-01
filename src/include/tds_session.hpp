@@ -87,8 +87,8 @@ struct TdsWritten {
 //! DuckDB refuses trees too deep for its stack by max_expression_depth. The door's threads are made for the default
 //! one, and an overflow takes the whole process: what a client SETs above it, for itself or for all, does not hold
 void LimitDepth(ClientContext &context);
-//! The limit counts tables and queries by our grammar, also in the text of query('...'). An error when the statement
-//! before took the grammar away from the connection
+//! The limit counts tables and queries by our grammar, also in the text of query('...'): an error when the
+//! connection does not have it
 void CheckGrammar(ClientContext &context);
 
 //! Marks a DuckDB connection that something opened while it worked for a door's client, such as

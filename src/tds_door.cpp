@@ -29,6 +29,7 @@ namespace {
 
 const char *const MAX_CONNECTIONS_SETTING = "tsql_max_connections";
 const char *const LOGIN_TIMEOUT_SETTING = "tsql_login_timeout";
+const char *const LOGIN_GRACE_SETTING = "tsql_login_grace";
 const char *const MAX_LOGINS_SETTING = "tsql_max_logins";
 const char *const ADDRESS_LOGINS_SETTING = "tsql_max_logins_per_address";
 const char *const TOKEN_TIMEOUT_SETTING = "tsql_token_timeout";
@@ -39,8 +40,6 @@ const char *const CERTIFICATE_REFRESH_SETTING = "tsql_certificate_refresh";
 const char *const MAX_REQUEST_SETTING = "tsql_max_request_size";
 //! How soon it looks again whether there is a place for a client to sign in
 constexpr idx_t BUSY_MILLISECONDS = 5;
-//! How long a client that signs in may keep others waiting once all places are taken
-constexpr int64_t PATIENCE_MILLISECONDS = 2000;
 //! How often a door looks whether it should stop
 constexpr idx_t ACCEPT_MILLISECONDS = 200;
 
@@ -53,11 +52,11 @@ class TdsDoor : public enable_shared_from_this<TdsDoor> {
 public:
 	TdsDoor(shared_ptr<TdsReferences> references, shared_ptr<TdsCertificate> certificate,
 	        shared_ptr<TdsPlatform> platform, const string &host, uint16_t port, idx_t max_connections_p,
-	        idx_t max_logins_p, idx_t max_logins_per_address_p, idx_t login_timeout, idx_t token_timeout,
-	        idx_t max_token_waits, const TdsSizes &sizes, idx_t cores)
+	        idx_t max_logins_p, idx_t max_logins_per_address_p, idx_t login_timeout, idx_t login_grace_p,
+	        idx_t token_timeout, idx_t max_token_waits, const TdsSizes &sizes, idx_t cores)
 	    : services(std::move(references), std::move(certificate), cores), listener(make_uniq<TdsListener>(host, port)),
 	      port(listener->Port()), max_connections(max_connections_p), max_logins(max_logins_p),
-	      max_logins_per_address(max_logins_per_address_p) {
+	      max_logins_per_address(max_logins_per_address_p), login_grace(std::chrono::seconds(login_grace_p)) {
 		services.login_timeout = login_timeout;
 		services.token_timeout = token_timeout;
 		services.max_without_token = max_token_waits > 0 ? max_token_waits : MaxValue<idx_t>(max_connections / 2, 1);
@@ -254,9 +253,12 @@ private:
 	//! When nobody is silent: the oldest of those that have had time to sign in and that the door waits for. One at a
 	//! time, and without waiting for its thread, which may just have gone on to the platform
 	void EndSlowestLogin() {
+		if (login_grace.count() == 0) {
+			return;
+		}
 		optional_ptr<TdsConnection> slowest;
 		// in the order they came: of two that came together the first
-		auto longest = PATIENCE_MILLISECONDS - 1;
+		auto longest = login_grace.count() - 1;
 		for (auto &client : clients) {
 			auto &connection = *client->connection;
 			if (connection.GaveUpLogin() && !client->left) {
@@ -326,6 +328,8 @@ private:
 	const idx_t max_logins;
 	//! 0: as many as there are places
 	const idx_t max_logins_per_address;
+	//! How long a client that signs in may keep others waiting once all places are taken. 0: until its time is up
+	const std::chrono::milliseconds login_grace;
 	//! For the listening thread to change the list and for others to read it
 	mutex clients_lock;
 	//! Changed by the listening thread alone
@@ -640,7 +644,8 @@ void ServeFunction(ClientContext &context, TableFunctionInput &input, DataChunk 
 	    doors->references, make_shared_ptr<TdsCertificate>(std::move(tls)), std::move(platform), address.host,
 	    address.port, DoorSetting(context, MAX_CONNECTIONS_SETTING), DoorSetting(context, MAX_LOGINS_SETTING),
 	    DoorSetting(context, ADDRESS_LOGINS_SETTING), DoorSetting(context, LOGIN_TIMEOUT_SETTING),
-	    DoorSetting(context, TOKEN_TIMEOUT_SETTING), DoorSetting(context, TOKEN_WAITS_SETTING), sizes,
+	    DoorSetting(context, LOGIN_GRACE_SETTING), DoorSetting(context, TOKEN_TIMEOUT_SETTING),
+	    DoorSetting(context, TOKEN_WAITS_SETTING), sizes,
 	    DBConfig::GetSystemMaxThreads(FileSystem::GetFileSystem(context)));
 	address.port = door->Port();
 	door->Describe(address.ToString(), data.certificate, data.key);
@@ -868,6 +873,11 @@ void RegisterTsqlDoor(ExtensionLoader &loader) {
 	config.AddExtensionOption(LOGIN_TIMEOUT_SETTING,
 	                          "Seconds a client of a TDS door has to sign in. A door reads it when it starts",
 	                          LogicalType::UBIGINT, Value::UBIGINT(15), CheckDoorSetting, SetScope::GLOBAL);
+	config.AddExtensionOption(
+	    LOGIN_GRACE_SETTING,
+	    "Seconds after which a client of a TDS door that has not signed in makes room for another "
+	    "one, when all places are taken, 0 for never. A door reads it when it starts",
+	    LogicalType::UBIGINT, Value::UBIGINT(2), CheckOptionalSetting, SetScope::GLOBAL);
 	config.AddExtensionOption(
 	    TOKEN_TIMEOUT_SETTING,
 	    "Seconds a client of a TDS door has to get a token, when it signs in by one and has none. "

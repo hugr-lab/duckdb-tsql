@@ -2547,7 +2547,7 @@ static void TestDamageBesideAnswer() {
 	Check(is_in, "it leaves its place, though nobody reads the answer");
 }
 
-//! Who says something and then nothing, at each step of a login, keeps nobody out either
+//! A slow client at each step of a login makes room too
 static void TestSlowClients() {
 	using begin_t = std::function<void(Client &)>;
 	const vector<pair<string, begin_t>> beginnings {{"a byte",
@@ -2597,6 +2597,15 @@ static void TestSlowClients() {
 	two.StartTls(false, true);
 	std::this_thread::sleep_for(std::chrono::milliseconds(3000));
 	Check(!StringUtil::Contains(DoorLog(calm), "made room"), "a slow client that is in nobody's way");
+	// 0: it may take all of its time
+	Server patient("SET GLOBAL tsql_login_timeout = 120; SET GLOBAL tsql_max_logins = 1; "
+	               "SET GLOBAL tsql_login_grace = 0; CALL enable_logging(level := 'warning')");
+	Client first(patient.port);
+	first.StartTls(false, true);
+	Client second(patient.port);
+	second.Send(TdsBytes {0x12});
+	std::this_thread::sleep_for(std::chrono::milliseconds(3000));
+	Check(!StringUtil::Contains(DoorLog(patient), "made room"), "without a grace nobody has to go");
 }
 
 //! When all places for clients that get a token are taken, the address with the most gives one up
@@ -3485,7 +3494,7 @@ static void TestCalls() {
 		      "dropped by another session");
 	}
 
-	// macros of the client, named as what the dialect writes for 0x01, @@SPID and -1, with a query in them
+	// what the dialect writes for 0x01, @@SPID and -1 is the built-in function, whatever else has its name
 	Server spoofed;
 	Client client_of_macros(spoofed.port);
 	client_of_macros.SignIn();
